@@ -1,0 +1,13 @@
+#profile-title: Raydikalx Fast
+#profile-update-interval: 1
+#profile-channel: Raydikalx
+#profile-tested-from: US
+#support-url: https://t.me/ConfigExBot
+#profile-report-bot: ConfigExBot
+#announce: Tested 3x through a real Telegram request, every 15 minutes
+#profile-mirror: https://cdn.jsdelivr.net/gh/0xRadikal/Free-Telegram-Proxy@main/subscription/fast.txt
+tg://proxy?server=melli.sincevidaokthen.co.uk&port=8443&secret=838619267a919dacbdef5e65f34a1043&name=%F0%9F%87%B3%F0%9F%87%B1%20NL%20%C2%B7%20Classic%20%231
+tg://proxy?server=66.63.162.192&port=9443&secret=eeaf476670f9161514e051899e390297aa7777772e636c6f7564666c6172652e636f6d&name=%F0%9F%87%BA%F0%9F%87%B8%20US%20%C2%B7%20FakeTLS%20%232
+tg://proxy?server=91.234.147.35&port=2020&secret=00000000000000000000000000000000&name=%F0%9F%87%AE%F0%9F%87%B7%20IR%20%C2%B7%20Classic%20%233
+tg://proxy?server=91.234.147.19&port=443&secret=00000000000000000000000000000000&name=%F0%9F%87%AE%F0%9F%87%B7%20IR%20%C2%B7%20Classic%20%234
+tg://proxy?server=ams2.tlgfast.com&port=443&secret=ee2a4905e52c0b5fa1b009ec835de0e9b6616d73322e746c67666173742e636f6d&name=%F0%9F%87%B3%F0%9F%87%B1%20NL%20%C2%B7%20FakeTLS%20%235
