@@ -1,0 +1,111 @@
+# GitHub Actions workflow for the fork 0xRadikal/Telegram-Android.
+# Lives in the fork as .github/workflows/proxy-lists-debug.yml, next to .github/scripts/ci-build-tweaks.sh.
+# Facts it relies on (checked 2026-12-06 against upstream 13.4.4 `7606ec2`):
+#   - ./gradlew with Gradle 9.9.2; no upstream workflows; NDK 27.2.12479018, SDK 36, CMake 3.22.1 (Dockerfile);
+#   - debug build type: applicationIdSuffix ".beta", signed with the repo's dummy keystore + RELEASE_* in gradle.properties;
+#   - TMessagesProj_App/google-services.json contains org.telegram.messenger.beta;
+#   - action versions as used by a working Telegram-Android fork (NextAlone/Nagram debug.yml).
+# The real build time is measured in M0 (⏳). Secrets: TG_API_ID, TG_API_HASH (Settings → Secrets → Actions).
+name: proxy-lists debug build
+
+on:
+  push:
+    branches: [ci-baseline, proxy-lists]
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "Native ABIs: arm64-v8a (fast) or all"
+        required: false
+        default: arm64-v8a
+
+concurrency:
+  group: proxy-lists-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_MAXSIZE: "5G"
+      ABIS: ${{ github.event.inputs.abis || 'arm64-v8a' }}
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 cmake;3.22.1'
+
+      - name: NDK 27.2.12479018
+        run: |
+          yes | sdkmanager --install "ndk;27.2.12479018" > /dev/null
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+
+      - name: ccache (native code)
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: native-${{ env.ABIS }}
+          max-size: 5G
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: CI-only build tweaks (ABIs, ccache launcher)
+        run: bash .github/scripts/ci-build-tweaks.sh "$ABIS"
+
+      - name: Own api_id/api_hash (if provided)
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          F=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          if [ -n "$TG_API_ID" ] && [ -n "$TG_API_HASH" ]; then
+            sed -i -E "s/(public static int APP_ID = )[0-9]+;/\1${TG_API_ID};/" "$F"
+            sed -i -E "s/(public static String APP_HASH = )\"[0-9a-f]+\";/\1\"${TG_API_HASH}\";/" "$F"
+            grep -q "APP_ID = ${TG_API_ID};" "$F" && echo "api credentials injected"
+          else
+            echo "::warning::TG_API_ID/TG_API_HASH not set: the build keeps the repository's values"
+          fi
+
+      - name: Core unit tests (only on branches that carry the core)
+        run: |
+          if [ -d TMessagesProj/src/test/java/org/telegram/utils/proxy/lists ]; then
+            ./gradlew :TMessagesProj:testDebugUnitTest --tests 'org.telegram.utils.proxy.lists.*' --stacktrace
+          else
+            echo "no proxy-lists core on this branch (baseline): skipped"
+          fi
+
+      - name: Debug APK
+        run: ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace
+
+      - name: ccache statistics
+        if: always()
+        run: ccache -s || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: proxy-lists-debug-apk-${{ github.ref_name }}
+          path: TMessagesProj_App/build/outputs/apk/**/*.apk
+          retention-days: 7
+
+      - name: Upload unit-test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-reports-${{ github.ref_name }}
+          path: TMessagesProj/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7
