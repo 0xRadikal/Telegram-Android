@@ -153,6 +153,7 @@ import com.google.android.gms.tasks.Task;
 import org.telegram.PhoneFormat.PhoneFormat;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.utils.proxy.ProxySettings;
+import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.messenger.utils.CustomHtml;
 import org.telegram.messenger.utils.DebugRecordingCanvas;
 import org.telegram.tgnet.ConnectionsManager;
@@ -4709,6 +4710,12 @@ public class AndroidUtilities {
             }
             Uri data = intent.getData();
             if (data != null) {
+                // A list link must be matched exactly and first: "proxylist" starts with "proxy" (SPEC §3).
+                final String link = data.toString();
+                if (ProxyListLink.isListLink(link)) {
+                    if (invoked) ProxyListsController.showAddListAlert(activity, ProxyListLink.parse(link));
+                    return true;
+                }
                 final ProxySettings proxySettings = ProxySettings.fromUri(data);
                 if (proxySettings != null && proxySettings.isValid()) {
                     if (invoked) showProxyAlert(activity, proxySettings);

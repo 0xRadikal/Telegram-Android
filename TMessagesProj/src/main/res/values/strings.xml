@@ -12135,4 +12135,18 @@
     <string name="AdsInfoCompactLaunchTitle">Easy to Launch</string>
     <string name="AdsInfoCompactLaunchText">Anyone can launch ads — even with minimal budgets.</string>
     <string name="AdsInfoCompactButton">Launch your Ad</string>
+    <string name="ProxyListAddTitle">Add proxy list?</string>
+    <string name="ProxyListAddText">%1$s\nfrom %2$s\n\nProxies in this list will be checked automatically. Checking a proxy shows your IP address to its owner.</string>
+    <string name="ProxyListAddButton">Add List</string>
+    <string name="ProxyListAdded">%1$s added. Proxies: %2$d</string>
+    <string name="ProxyListAlreadyAdded">%1$s is already in your lists.</string>
+    <string name="ProxyListInvalidLink">This proxy list link is not valid.</string>
+    <string name="ProxyListChannelNotYet">Channel lists are not supported in this version yet.</string>
+    <string name="ProxyListErrorNetwork">Can\'t update: no connection</string>
+    <string name="ProxyListErrorServer">Can\'t update: server error (%1$d)</string>
+    <string name="ProxyListErrorTooLarge">List is too large</string>
+    <string name="ProxyListErrorNotAList">This doesn\'t look like a proxy list</string>
+    <string name="ProxyListErrorAccessEnded">Access to this list ended</string>
+    <string name="ProxyListErrorListLimit">You can add up to %1$d lists</string>
+    <string name="ProxyListErrorProxyLimit">Proxy limit reached (%1$d)</string>
 </resources>

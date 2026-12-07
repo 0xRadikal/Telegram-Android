@@ -1493,7 +1493,11 @@ public class SharedConfig {
             info.toSerializedData(serializedData);
         }
         SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
-        preferences.edit().putString("proxy_list", Base64.encodeToString(serializedData.toByteArray(), Base64.NO_WRAP)).apply();
+        SharedPreferences.Editor editor = preferences.edit();
+        editor.putString("proxy_list", Base64.encodeToString(serializedData.toByteArray(), Base64.NO_WRAP));
+        // Proxy Lists state goes into the same editor, so "proxy_list" and "proxy_lists_v1" are always applied together.
+        ProxyListsController.writeStateInto(editor);
+        editor.apply();
         serializedData.cleanup();
     }
 
@@ -1503,6 +1507,7 @@ public class SharedConfig {
         for (int a = 0; a < count; a++) {
             ProxyInfo info = proxyList.get(a);
             if (Objects.equals(proxyInfo.settings, info.settings)) {
+                ProxyListsController.onUserAddedExistingProxy(info);
                 return info;
             }
         }
