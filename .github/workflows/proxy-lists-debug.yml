@@ -5,7 +5,8 @@
 #   - debug build type: applicationIdSuffix ".beta", signed with the repo's dummy keystore + RELEASE_* in gradle.properties;
 #   - TMessagesProj_App/google-services.json contains org.telegram.messenger.beta;
 #   - action versions as used by a working Telegram-Android fork (NextAlone/Nagram debug.yml).
-# The real build time is measured in M0 (⏳). Secrets: TG_API_ID, TG_API_HASH (Settings → Secrets → Actions).
+# Measured in M0 (cold caches, arm64-v8a): baseline 19.5 min in all (APK 16 min 44 s); with the core 32 min
+# (unit tests 5 min 9 s, APK 23 min 24 s). Secrets: TG_API_ID, TG_API_HASH (Settings → Secrets → Actions).
 name: proxy-lists debug build
 
 on:
@@ -61,6 +62,10 @@ jobs:
 
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
+        with:
+          # By default the cache is written only on the default branch; ours build on feature branches
+          # (run 47677743113 log: "Entry not saved: cache is read-only").
+          cache-read-only: false
 
       - name: CI-only build tweaks (ABIs, ccache launcher)
         run: bash .github/scripts/ci-build-tweaks.sh "$ABIS"
