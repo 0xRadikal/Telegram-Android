@@ -25,6 +25,7 @@ public class StateCodecTest {
         l.gate = "OPEN";
         l.updateIntervalHours = 1;
         l.metaUpdateIntervalHours = 3;
+        l.retryNotBefore = 1796515260000L;
         l.preferSponsored = false;
         l.etag = "\"abc\"";
         l.lastUpdatedAt = 1796515200000L;
@@ -62,6 +63,7 @@ public class StateCodecTest {
         assertEquals("url", l.sourceType);
         assertEquals(1, l.updateIntervalHours);
         assertEquals(3, l.metaUpdateIntervalHours);
+        assertEquals(1796515260000L, l.retryNotBefore);
         assertTrue(l.autoSwitch);
         assertFalse(l.preferSponsored);
         assertEquals("\"abc\"", l.etag);

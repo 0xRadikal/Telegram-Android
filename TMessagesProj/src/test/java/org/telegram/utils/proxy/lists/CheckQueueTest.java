@@ -1,0 +1,77 @@
+package org.telegram.utils.proxy.lists;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.junit.Test;
+
+public class CheckQueueTest {
+
+    private static final long NOW = 1_796_515_200_000L;
+
+    @Test public void freshResultsAreReusedUnlessForced() {
+        CheckQueue q = new CheckQueue();
+        assertFalse(q.request("a", false, CheckQueue.Priority.VISIBLE, NOW, NOW - 60_000, false));    // 1 min old
+        assertTrue(q.request("b", false, CheckQueue.Priority.VISIBLE, NOW, NOW - 120_000, false));    // 2 min old
+        assertTrue(q.request("c", false, CheckQueue.Priority.VISIBLE, NOW, 0, false));                // never
+        assertTrue(q.request("d", false, CheckQueue.Priority.VISIBLE, NOW, NOW + 60_000, false));     // clock moved back
+        assertTrue(q.request("a", false, CheckQueue.Priority.VISIBLE, NOW, NOW - 60_000, true));      // "Test all"
+        assertEquals(4, q.queuedCount());
+    }
+
+    @Test public void atMostFourRunAndPriorityWins() {
+        CheckQueue q = new CheckQueue();
+        for (String id : Arrays.asList("s1", "s2", "s3")) q.request(id, false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        for (String id : Arrays.asList("v1", "v2")) q.request(id, false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.request("f1", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        assertEquals(Arrays.asList("f1", "v1", "v2", "s1"), q.dispatch());
+        assertEquals(Collections.<String>emptyList(), q.dispatch());                            // full
+        q.finished("v1");
+        assertEquals(Collections.singletonList("s2"), q.dispatch());
+        assertEquals(4, q.runningCount());
+    }
+
+    @Test public void webRunsAloneAndLast() {
+        CheckQueue q = new CheckQueue();
+        q.request("w1", true, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.request("w2", true, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.request("m1", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        List<String> first = q.dispatch();
+        assertEquals(Arrays.asList("m1", "w1"), first);                                         // only one WEB at a time
+        assertTrue(q.isQueued("w2"));
+        q.finished("m1");
+        assertEquals(Collections.<String>emptyList(), q.dispatch());                            // w2 waits for w1
+        q.finished("w1");
+        assertEquals(Collections.singletonList("w2"), q.dispatch());
+    }
+
+    @Test public void duplicatesAreMergedAndUpgraded() {
+        CheckQueue q = new CheckQueue();
+        q.request("s1", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("s2", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("s3", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("s4", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("x", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("x", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);                    // failover needs it now
+        assertEquals(5, q.queuedCount());
+        assertEquals("x", q.dispatch().get(0));
+        assertTrue(q.request("x", false, CheckQueue.Priority.FAILOVER, NOW, 0, false));        // running: not queued twice
+        assertFalse(q.isQueued("x"));
+    }
+
+    @Test public void cancelDropsOnlyThatPriorityAndNotRunningChecks() {
+        CheckQueue q = new CheckQueue();
+        q.request("v1", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.dispatch();
+        q.request("v2", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.request("f1", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        q.cancel(CheckQueue.Priority.VISIBLE);
+        assertFalse(q.isQueued("v2"));
+        assertTrue(q.isQueued("f1"));
+        assertTrue(q.isRunning("v1"));
+    }
+}

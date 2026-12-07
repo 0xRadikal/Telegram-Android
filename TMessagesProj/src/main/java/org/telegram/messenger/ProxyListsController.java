@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.text.TextUtils;
 
 import org.telegram.utils.proxy.ProxySettings;
+import org.telegram.utils.proxy.lists.FailoverPlanner;
 import org.telegram.utils.proxy.lists.FetchPolicy;
 import org.telegram.utils.proxy.lists.Limits;
 import org.telegram.utils.proxy.lists.ListDocument;
@@ -13,7 +14,7 @@ import org.telegram.utils.proxy.lists.ListDocumentParser;
 import org.telegram.utils.proxy.lists.ListFetcher;
 import org.telegram.utils.proxy.lists.ListMerger;
 import org.telegram.utils.proxy.lists.ListsState;
-import org.telegram.utils.proxy.lists.ProxyLink;
+import org.telegram.utils.proxy.lists.ProxyHealth;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.Bulletin;
@@ -22,7 +23,9 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -34,25 +37,75 @@ import java.util.UUID;
  */
 public final class ProxyListsController {
 
+    /** Why an add or an update did not succeed, with the details the message and the log need. */
+    public static final class Problem {
+        public final FetchPolicy.Failure failure;
+        public final FetchPolicy.NetworkKind kind;   // for NETWORK, else null
+        public final int httpCode;                   // for HTTP, else 0 or -1
+        public final long retryAfterMs;              // server-requested wait, -1 if none
+
+        Problem(FetchPolicy.Failure failure, FetchPolicy.NetworkKind kind, int httpCode, long retryAfterMs) {
+            this.failure = failure;
+            this.kind = kind;
+            this.httpCode = httpCode;
+            this.retryAfterMs = retryAfterMs;
+        }
+
+        static Problem of(FetchPolicy.Failure failure) {
+            return new Problem(failure, null, 0, -1);
+        }
+
+        /** Stored as ListInfo.lastError, e.g. "NETWORK/TIMEOUT" or "HTTP/429": language-independent. */
+        String code() {
+            if (failure == FetchPolicy.Failure.NETWORK) {
+                return failure.name() + "/" + (kind != null ? kind.name() : FetchPolicy.NetworkKind.OTHER.name());
+            }
+            if (failure == FetchPolicy.Failure.HTTP || failure == FetchPolicy.Failure.ACCESS_ENDED) {
+                return failure.name() + "/" + httpCode;
+            }
+            return failure.name();
+        }
+
+        static Problem fromCode(String code) {
+            if (TextUtils.isEmpty(code)) {
+                return null;
+            }
+            try {
+                final int slash = code.indexOf('/');
+                final FetchPolicy.Failure failure = FetchPolicy.Failure.valueOf(slash < 0 ? code : code.substring(0, slash));
+                final String detail = slash < 0 ? "" : code.substring(slash + 1);
+                if (failure == FetchPolicy.Failure.NETWORK) {
+                    return new Problem(failure, FetchPolicy.NetworkKind.valueOf(detail), -1, -1);
+                }
+                return new Problem(failure, null, detail.isEmpty() ? 0 : Integer.parseInt(detail), -1);
+            } catch (RuntimeException e) {
+                return null; // an older or unknown code: shown as nothing rather than as something wrong
+            }
+        }
+    }
+
     public interface AddCallback {
         /**
          * @param list    the list (new, or the one that already existed), or null on failure
          * @param existed true if the link named a list that is already added
-         * @param failure null on success
+         * @param problem null on success
          * @param proxies proxies in the list after the merge
          */
-        void onResult(ListsState.ListInfo list, boolean existed, FetchPolicy.Failure failure, int httpCode, int proxies);
+        void onResult(ListsState.ListInfo list, boolean existed, Problem problem, int proxies);
     }
 
     public interface UpdateCallback {
-        /** @param failure null on success; notModified: the server answered 304 */
-        void onResult(ListsState.ListInfo list, FetchPolicy.Failure failure, int httpCode, boolean notModified);
+        /** @param problem null on success; notModified: the server answered 304 */
+        void onResult(ListsState.ListInfo list, Problem problem, boolean notModified);
     }
 
     private static final class FetchResult {
         boolean notModified;
         FetchPolicy.Failure failure;
+        FetchPolicy.NetworkKind networkKind;
         int httpCode = -1;
+        long retryAfterMs = -1;
+        int attempts;
         ListDocument document;
         boolean viaMirror;
         String etag;
@@ -61,6 +114,10 @@ public final class ProxyListsController {
         final List<String> ids = new ArrayList<>();
         final Map<String, ProxySettings> settings = new HashMap<>();
         final Map<String, ListDocument.Entry> entries = new HashMap<>();
+
+        Problem problem() {
+            return new Problem(failure, networkKind, httpCode, retryAfterMs);
+        }
     }
 
     private interface FetchDone {
@@ -153,10 +210,10 @@ public final class ProxyListsController {
                 continue;
             }
             final int hours = FetchPolicy.intervalHours(l.updateIntervalHours, l.metaUpdateIntervalHours);
-            if (FetchPolicy.isDue(now, l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, hours)) {
+            if (FetchPolicy.isDue(now, l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, hours, l.retryNotBefore)) {
                 updateList(l.id, false);
             } else {
-                next = Math.min(next, FetchPolicy.nextDueAt(l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, hours));
+                next = Math.min(next, FetchPolicy.nextDueAt(l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, hours, l.retryNotBefore));
             }
         }
         if (next != Long.MAX_VALUE) {
@@ -171,7 +228,7 @@ public final class ProxyListsController {
         if ("url".equals(l.sourceType)) {
             return ProxyListLink.normalizeUrl(l.sourceValue);
         } else if ("channel".equals(l.sourceType)) {
-            return "channel:" + l.sourceValue.toLowerCase(java.util.Locale.ROOT);
+            return "channel:" + l.sourceValue.toLowerCase(Locale.ROOT);
         } else if ("invite".equals(l.sourceType)) {
             return "invite:" + l.sourceValue;
         }
@@ -200,46 +257,47 @@ public final class ProxyListsController {
 
     /**
      * Adds a URL list (UI thread). Channel and invite sources come in a later milestone.
-     * The callback always runs exactly once; list == null with existed == true means an earlier call for the
-     * same link is still in progress.
+     * The callback runs exactly once, unless the returned canceller runs first; list == null with existed == true
+     * means an earlier call for the same link is still in progress.
+     * @return a canceller while the download runs (its late result is then dropped), or null if nothing started
      */
-    public void addList(ProxyListLink link, AddCallback callback) {
+    public Runnable addList(ProxyListLink link, AddCallback callback) {
         final ListsState.ListInfo existing = findList(link);
         if (existing != null) {
-            callback.onResult(existing, true, null, 0, ProxyListsStore.membersOf(existing.id).size());
-            return;
+            callback.onResult(existing, true, null, ProxyListsStore.membersOf(existing.id).size());
+            return null;
         }
         if (countLists() >= Limits.MAX_LISTS) {
-            callback.onResult(null, false, FetchPolicy.Failure.LIST_CAP, 0, 0);
-            return;
+            callback.onResult(null, false, Problem.of(FetchPolicy.Failure.LIST_CAP), 0);
+            return null;
         }
         final String identity = link.identity();
         if (!adding.add(identity)) {
-            callback.onResult(null, true, null, 0, 0); // the same link tapped twice: the first attempt reports
-            return;
+            callback.onResult(null, true, null, 0); // the same link tapped twice: the first attempt reports
+            return null;
         }
         final ListsState.ListInfo l = new ListsState.ListInfo();
         l.id = "l" + UUID.randomUUID().toString().replace("-", "");
         l.title = link.name;
         l.sourceType = "url";
         l.sourceValue = link.value;
-        fetch(l, false, result -> {
+        fetch(l, false, true, result -> {
             adding.remove(identity);
             final ListsState.ListInfo raced = findList(link);
             if (raced != null) {
-                callback.onResult(raced, true, null, 0, ProxyListsStore.membersOf(raced.id).size());
+                callback.onResult(raced, true, null, ProxyListsStore.membersOf(raced.id).size());
                 return;
             }
             if (result.failure != null) {
-                callback.onResult(null, false, result.failure, result.httpCode, 0);
+                callback.onResult(null, false, result.problem(), 0);
                 return;
             }
             if (result.ids.isEmpty()) {
-                callback.onResult(null, false, FetchPolicy.Failure.NOT_A_LIST, 0, 0);
+                callback.onResult(null, false, Problem.of(FetchPolicy.Failure.NOT_A_LIST), 0);
                 return;
             }
             if (countLists() >= Limits.MAX_LISTS) {
-                callback.onResult(null, false, FetchPolicy.Failure.LIST_CAP, 0, 0);
+                callback.onResult(null, false, Problem.of(FetchPolicy.Failure.LIST_CAP), 0);
                 return;
             }
             final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
@@ -250,14 +308,18 @@ public final class ProxyListsController {
                 }
             }
             if (SharedConfig.proxyList.size() + newProxies > Limits.MAX_TOTAL_PROXIES) {
-                callback.onResult(null, false, FetchPolicy.Failure.PROXY_CAP, 0, 0); // §5.2: refused, with the reason
+                callback.onResult(null, false, Problem.of(FetchPolicy.Failure.PROXY_CAP), 0); // §5.2: refused, with the reason
                 return;
             }
             ProxyListsStore.get().lists.add(l);
             l.lastAttemptAt = System.currentTimeMillis();
             apply(l, result, result.ids);
-            callback.onResult(l, false, null, 200, ProxyListsStore.membersOf(l.id).size());
+            callback.onResult(l, false, null, ProxyListsStore.membersOf(l.id).size());
         });
+        return () -> {
+            nextGeneration(l.id); // the download goes on in the background, but its result is now stale and dropped
+            adding.remove(identity);
+        };
     }
 
     /** Refreshes one URL list (UI thread). A manual "Update now" is debounced (§5.1). */
@@ -284,7 +346,7 @@ public final class ProxyListsController {
         }
         updating.add(listId);
         l.lastAttemptAt = now;
-        fetch(l, true, result -> {
+        fetch(l, true, manual, result -> {
             updating.remove(listId);
             final ListsState.ListInfo current = ProxyListsStore.get().list(listId);
             if (current != l) {
@@ -294,10 +356,11 @@ public final class ProxyListsController {
                 l.lastUpdatedAt = System.currentTimeMillis();
                 l.failStreak = 0;
                 l.lastError = null;
+                l.retryNotBefore = 0;
                 ProxyListsStore.save();
                 notifyUpdated(listId);
                 if (callback != null) {
-                    callback.onResult(l, null, 304, true);
+                    callback.onResult(l, null, true);
                 }
                 return;
             }
@@ -305,12 +368,15 @@ public final class ProxyListsController {
                 result.failure = FetchPolicy.Failure.NOT_A_LIST;
             }
             if (result.failure != null) {
+                final Problem problem = result.problem();
                 l.failStreak++;
-                l.lastError = result.failure.name() + (result.httpCode > 0 ? " " + result.httpCode : "");
+                l.lastError = problem.code();
+                // GitHub asks clients not to come back before the time it gives (Retry-After); background refreshes obey.
+                l.retryNotBefore = result.retryAfterMs > 0 ? System.currentTimeMillis() + result.retryAfterMs : 0;
                 ProxyListsStore.save(); // nothing else changes (§5.3: a bad response changes nothing)
                 notifyUpdated(listId);
                 if (callback != null) {
-                    callback.onResult(l, result.failure, result.httpCode, false);
+                    callback.onResult(l, problem, false);
                 }
                 return;
             }
@@ -335,7 +401,7 @@ public final class ProxyListsController {
             }
             apply(l, result, fresh);
             if (callback != null) {
-                callback.onResult(l, null, 200, false);
+                callback.onResult(l, null, false);
             }
         });
         return true;
@@ -369,7 +435,11 @@ public final class ProxyListsController {
         return next;
     }
 
-    private void fetch(ListsState.ListInfo l, boolean conditional, FetchDone done) {
+    /**
+     * @param userInitiated Add and "Update now": the user waits, so network errors and 5xx get up to two quick
+     *                      retries (FetchPolicy.quickRetryDelayMs). Background refreshes back off instead (§5.1).
+     */
+    private void fetch(ListsState.ListInfo l, boolean conditional, boolean userInitiated, FetchDone done) {
         final int generation = nextGeneration(l.id);
         final String listId = l.id;
         final String url = l.sourceValue;
@@ -379,7 +449,7 @@ public final class ProxyListsController {
         final List<String> mirrors = new ArrayList<>(l.mirrors);
         final String lastPrimaryChannel = l.providerChannel;
         queue().postRunnable(() -> {
-            final FetchResult result = fetchBlocking(url, etag, lastModified, personal, mirrors, lastPrimaryChannel);
+            final FetchResult result = fetchBlocking(url, etag, lastModified, personal, mirrors, lastPrimaryChannel, userInitiated);
             AndroidUtilities.runOnUIThread(() -> {
                 final Integer g = generations.get(listId);
                 if (g == null || g != generation) {
@@ -392,7 +462,56 @@ public final class ProxyListsController {
     }
 
     private static FetchResult fetchBlocking(String url, String etag, String lastModified, boolean personal,
-                                             List<String> mirrors, String lastPrimaryChannel) {
+                                             List<String> mirrors, String lastPrimaryChannel, boolean userInitiated) {
+        FetchResult r;
+        for (int retries = 0; ; retries++) {
+            r = fetchOnce(url, etag, lastModified, personal);
+            r.attempts = retries + 1;
+            if (r.failure == null || !userInitiated) {
+                break;
+            }
+            final long wait = FetchPolicy.quickRetryDelayMs(retries, r.failure, r.networkKind, r.httpCode, r.retryAfterMs);
+            if (wait < 0) {
+                break;
+            }
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (r.failure != null && r.attempts > 1) {
+            FileLog.d("proxy lists: gave up after " + r.attempts + " attempts");
+        }
+        if (r.failure != null && FetchPolicy.mayTryMirror(personal, r.httpCode, mirrors.size())) {
+            for (String mirror : mirrors) {
+                try {
+                    final ListFetcher.Response response = ListFetcher.get(mirror, null, null);
+                    if (response.code != 200) {
+                        continue;
+                    }
+                    final ListDocument document = ListDocumentParser.parse(response.body, response.headers);
+                    if (!document.isUsable() || !FetchPolicy.mirrorContentAccepted(lastPrimaryChannel, document.meta.channel)) {
+                        continue;
+                    }
+                    final FetchResult m = new FetchResult();
+                    m.httpCode = 200;
+                    m.document = document;
+                    m.viaMirror = true;
+                    m.attempts = r.attempts;
+                    convert(m);
+                    return m;
+                } catch (Exception ignore) {
+                    // try the next mirror
+                }
+            }
+        }
+        return r;
+    }
+
+    /** One GET. Failures keep what the message and the log need: the kind of network error, the status, Retry-After. */
+    private static FetchResult fetchOnce(String url, String etag, String lastModified, boolean personal) {
         final FetchResult r = new FetchResult();
         try {
             final ListFetcher.Response response = ListFetcher.get(url, etag, lastModified);
@@ -414,36 +533,22 @@ public final class ProxyListsController {
                 return r;
             }
             r.failure = FetchPolicy.failureForHttp(response.code, personal);
+            r.retryAfterMs = FetchPolicy.retryAfterMs(response.retryAfter, System.currentTimeMillis());
+            FileLog.d("proxy lists: " + hostOf(url) + " answered HTTP " + response.code
+                    + (r.retryAfterMs >= 0 ? ", Retry-After " + r.retryAfterMs + " ms" : ""));
         } catch (ListDocumentParser.TooLargeException e) {
             r.failure = FetchPolicy.Failure.TOO_LARGE;
-            return r;
         } catch (IOException e) {
             r.failure = FetchPolicy.Failure.NETWORK;
+            r.networkKind = FetchPolicy.classify(e);
+            // The evidence for "why": the exception class always; its message only for lists that are not personal,
+            // so a member's token can never end up in a log.
+            FileLog.e("proxy lists: " + hostOf(url) + " failed, " + r.networkKind + ": " + e.getClass().getName()
+                    + (personal ? "" : ": " + e.getMessage()));
         } catch (RuntimeException e) {
             FileLog.e(e);
             r.failure = FetchPolicy.Failure.NETWORK;
-        }
-        if (FetchPolicy.mayTryMirror(personal, r.httpCode, mirrors.size())) {
-            for (String mirror : mirrors) {
-                try {
-                    final ListFetcher.Response response = ListFetcher.get(mirror, null, null);
-                    if (response.code != 200) {
-                        continue;
-                    }
-                    final ListDocument document = ListDocumentParser.parse(response.body, response.headers);
-                    if (!document.isUsable() || !FetchPolicy.mirrorContentAccepted(lastPrimaryChannel, document.meta.channel)) {
-                        continue;
-                    }
-                    r.failure = null;
-                    r.httpCode = 200;
-                    r.document = document;
-                    r.viaMirror = true;
-                    convert(r);
-                    return r;
-                } catch (Exception ignore) {
-                    // try the next mirror
-                }
-            }
+            r.networkKind = FetchPolicy.NetworkKind.OTHER;
         }
         return r;
     }
@@ -463,6 +568,53 @@ public final class ProxyListsController {
             r.settings.put(id, settings);
             r.entries.put(id, e);
         }
+    }
+
+    /**
+     * SPEC §5.4, §5.5: the failover pool and its order, split into the first 8 and the rest (UI thread).
+     * The pool is every list the current proxy belongs to (My Proxies included); if that leaves no other proxy,
+     * every proxy, as before this feature. WEB proxies are left out while the app is in the background.
+     */
+    public static List<List<SharedConfig.ProxyInfo>> failoverBatches() {
+        final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
+        final String currentId = currentProxyId();
+        final Set<String> pool = new LinkedHashSet<>();
+        if (currentId != null) {
+            for (ListsState.Membership m : new ArrayList<>(ProxyListsStore.get().memberships)) {
+                if (m.proxyId.equals(currentId)) {
+                    pool.addAll(ProxyListsStore.membersOf(m.listId));
+                }
+            }
+        }
+        pool.remove(currentId);
+        pool.retainAll(byId.keySet());
+        if (pool.isEmpty()) {
+            pool.addAll(byId.keySet());
+            pool.remove(currentId);
+        }
+        final List<FailoverPlanner.Candidate> candidates = new ArrayList<>(pool.size());
+        for (String id : pool) {
+            final SharedConfig.ProxyInfo info = byId.get(id);
+            final boolean web = info.settings.getType() == ProxySettings.Type.WEB;
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
+            if (meta == null || meta.lastCheckAt == 0) {
+                // Not checked since this feature: the ping saved with the proxy list is the best that is known.
+                final boolean tested = info.ping > 0 || info.availableCheckTime > 0;
+                candidates.add(new FailoverPlanner.Candidate(id, web, false, info.ping > 0 ? info.ping : -1, tested, tested && !info.available));
+            } else {
+                candidates.add(ProxyHealth.candidate(id, web, false, meta));
+            }
+        }
+        final List<String> order = FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused);
+        final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
+        for (List<String> ids : ProxyHealth.failoverBatches(order)) {
+            final List<SharedConfig.ProxyInfo> batch = new ArrayList<>(ids.size());
+            for (String id : ids) {
+                batch.add(byId.get(id));
+            }
+            batches.add(batch);
+        }
+        return batches;
     }
 
     private static String currentProxyId() {
@@ -511,6 +663,7 @@ public final class ProxyListsController {
         l.lastUpdatedAt = System.currentTimeMillis();
         l.failStreak = 0;
         l.lastError = null;
+        l.retryNotBefore = 0;
         SharedConfig.saveProxyList(); // "proxy_list" and "proxy_lists_v1" in one editor
         notifyUpdated(l.id);
     }
@@ -558,7 +711,7 @@ public final class ProxyListsController {
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyListsUpdated, listId);
     }
 
-    // ------------------------------------------------------------------ list link (M2: a plain confirmation)
+    // ------------------------------------------------------------------ texts
 
     public static String hostOf(String url) {
         try {
@@ -579,12 +732,48 @@ public final class ProxyListsController {
         return "url".equals(l.sourceType) ? hostOf(l.sourceValue) : l.sourceValue;
     }
 
-    public static String failureText(FetchPolicy.Failure failure, int httpCode) {
-        switch (failure) {
+    /** The reason part of a network or HTTP failure, e.g. "the connection timed out". */
+    private static String reason(Problem p, boolean withWait) {
+        if (p.failure == FetchPolicy.Failure.HTTP) {
+            if (p.httpCode == 429) {
+                if (!withWait || p.retryAfterMs <= 0) {
+                    return LocaleController.getString(R.string.ProxyListReasonBusy);
+                }
+                final long seconds = (p.retryAfterMs + 999) / 1000;
+                return seconds < 60
+                        ? LocaleController.formatString(R.string.ProxyListReasonBusySeconds, (int) seconds)
+                        : LocaleController.formatString(R.string.ProxyListReasonBusyMinutes, (int) ((seconds + 59) / 60));
+            }
+            return LocaleController.formatString(R.string.ProxyListReasonServer, p.httpCode);
+        }
+        if (p.kind == null) {
+            return LocaleController.getString(R.string.ProxyListReasonNoConnection);
+        }
+        switch (p.kind) {
+            case TIMEOUT:
+                return LocaleController.getString(R.string.ProxyListReasonTimeout);
+            case DNS:
+                return LocaleController.getString(R.string.ProxyListReasonDns);
+            case TLS:
+                return LocaleController.getString(R.string.ProxyListReasonTls);
+            case CONNECT:
+                return LocaleController.getString(R.string.ProxyListReasonConnect);
+            case RESET:
+                return LocaleController.getString(R.string.ProxyListReasonReset);
+            case REDIRECT:
+                return LocaleController.getString(R.string.ProxyListReasonRedirect);
+            case OTHER:
+            default:
+                return LocaleController.getString(R.string.ProxyListReasonNoConnection);
+        }
+    }
+
+    /** A whole sentence for a bulletin: "Can't add the list: …" or "Can't update: …", or a standalone sentence. */
+    public static String failureText(boolean adding, Problem p) {
+        switch (p.failure) {
             case NETWORK:
-                return LocaleController.getString(R.string.ProxyListErrorNetwork);
             case HTTP:
-                return LocaleController.formatString(R.string.ProxyListErrorServer, httpCode);
+                return LocaleController.formatString(adding ? R.string.ProxyListCantAdd : R.string.ProxyListCantUpdate, reason(p, true));
             case TOO_LARGE:
                 return LocaleController.getString(R.string.ProxyListErrorTooLarge);
             case ACCESS_ENDED:
@@ -599,9 +788,26 @@ public final class ProxyListsController {
         }
     }
 
+    /** "Last error: …" for list info, from the stored code; null if there is none or it is not readable. */
+    private static String lastErrorText(ListsState.ListInfo l) {
+        final Problem p = Problem.fromCode(l.lastError);
+        if (p == null) {
+            return null;
+        }
+        final String text;
+        if (p.failure == FetchPolicy.Failure.NETWORK || p.failure == FetchPolicy.Failure.HTTP) {
+            text = reason(p, false);
+        } else {
+            text = failureText(false, p);
+        }
+        return LocaleController.formatString(R.string.ProxyListLastError, text);
+    }
+
     private static void bulletin(int type, String text) {
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, type, text);
     }
+
+    // ------------------------------------------------------------------ list link (M2: plain dialogs; M4 brings the sheet)
 
     /** Called for a list link before the proxy-link parser (SPEC §3, R29); works before login for URL sources. */
     public static void showAddListAlert(Activity activity, ProxyListLink link) {
@@ -627,16 +833,23 @@ public final class ProxyListsController {
                 .setTitle(LocaleController.getString(R.string.ProxyListAddTitle))
                 .setMessage(LocaleController.formatString(R.string.ProxyListAddText, title, host))
                 .setPositiveButton(LocaleController.getString(R.string.ProxyListAddButton), (dialog, which) -> {
+                    // With quick retries a bad network can take a while: the spinner offers "Stop" (upstream pattern).
                     final AlertDialog progress = new AlertDialog(activity, AlertDialog.ALERT_TYPE_SPINNER);
-                    progress.setCanCancel(false);
+                    final Runnable[] cancel = new Runnable[1];
+                    progress.setCanCancel(true);
+                    progress.setOnCancelListener(d -> {
+                        if (cancel[0] != null) {
+                            cancel[0].run();
+                        }
+                    });
                     progress.showDelayed(300);
-                    getInstance().addList(link, (list, existed, failure, httpCode, proxies) -> {
+                    cancel[0] = getInstance().addList(link, (list, existed, problem, proxies) -> {
                         try {
                             progress.dismiss();
                         } catch (Exception ignore) {
                         }
-                        if (failure != null) {
-                            bulletin(Bulletin.TYPE_ERROR, failureText(failure, httpCode));
+                        if (problem != null) {
+                            bulletin(Bulletin.TYPE_ERROR, failureText(true, problem));
                         } else if (list == null) {
                             // an earlier tap on the same link is still adding it and will report
                         } else if (existed) {
@@ -652,17 +865,22 @@ public final class ProxyListsController {
 
     /**
      * M2 only, until the list screen exists (M4): a list link that is already added offers Update Now and Remove,
-     * so a test list can be refreshed and removed without clearing app data.
+     * so a test list can be refreshed and removed without clearing app data. Shows the last error, if any.
      */
     public static void showManageListAlert(Activity activity, ListsState.ListInfo list) {
         final String host = "url".equals(list.sourceType) ? hostOf(list.sourceValue) : list.sourceValue;
+        String message = LocaleController.formatString(R.string.ProxyListExistingText, ProxyListsStore.membersOf(list.id).size(), host);
+        final String lastError = lastErrorText(list);
+        if (lastError != null) {
+            message = message + "\n" + lastError;
+        }
         new AlertDialog.Builder(activity)
                 .setTitle(displayTitle(list))
-                .setMessage(LocaleController.formatString(R.string.ProxyListExistingText, ProxyListsStore.membersOf(list.id).size(), host))
+                .setMessage(message)
                 .setPositiveButton(LocaleController.getString(R.string.ProxyListUpdateNow), (dialog, which) -> {
-                    final boolean started = getInstance().updateList(list.id, true, (l, failure, httpCode, notModified) -> {
-                        if (failure != null) {
-                            bulletin(Bulletin.TYPE_ERROR, failureText(failure, httpCode));
+                    final boolean started = getInstance().updateList(list.id, true, (l, problem, notModified) -> {
+                        if (problem != null) {
+                            bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
                         } else if (notModified) {
                             bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
                         } else {

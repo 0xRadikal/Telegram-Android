@@ -1,11 +1,11 @@
 package org.telegram.messenger;
 
 import android.content.SharedPreferences;
-import android.os.SystemClock;
 
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.utils.proxy.lists.CheckQueue;
+import org.telegram.utils.proxy.lists.ListsState;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -19,68 +19,87 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     );
 
     private boolean isCurrentlyChecking;
+    // Proxy Lists (SPEC §5.4, §5.5): the candidates are the current proxy's lists, best first (FailoverPlanner);
+    // the first 8 are checked, and the rest only if all of them fail. Checks go through ProxyCheckScheduler.
+    private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
+    private int failoverBatch;
+
     private Runnable checkProxyAndSwitchRunnable = () -> {
         isCurrentlyChecking = true;
-
-        int currentAccount = UserConfig.selectedAccount;
-        boolean startedCheck = false;
-        for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
-            SharedConfig.ProxyInfo proxyInfo = SharedConfig.proxyList.get(i);
-            if (proxyInfo.checking || SystemClock.elapsedRealtime() - proxyInfo.availableCheckTime < 2 * 60 * 1000) {
-                continue;
-            }
-            startedCheck = true;
-            proxyInfo.checking = true;
-            ConnectionsManager.getInstance(currentAccount).checkProxy(proxyInfo.settings, time -> AndroidUtilities.runOnUIThread(() -> {
-                proxyInfo.availableCheckTime = SystemClock.elapsedRealtime();
-                proxyInfo.checking = false;
-                if (time == -1) {
-                    proxyInfo.available = false;
-                    proxyInfo.ping = 0;
-                } else {
-                    proxyInfo.ping = time;
-                    proxyInfo.available = true;
-                }
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyCheckDone, proxyInfo);
-            }));
-        }
-
-        if (!startedCheck) {
-            isCurrentlyChecking = false;
-            switchToAvailable();
-        }
+        failoverBatches = ProxyListsController.failoverBatches();
+        failoverBatch = 0;
+        startFailoverBatch();
     };
 
     public static void init() {
         INSTANCE.initInternal();
     }
 
-    @SuppressWarnings("ComparatorCombinators")
-    private void switchToAvailable() {
-        isCurrentlyChecking = false;
+    private void startFailoverBatch() {
+        if (failoverBatch >= failoverBatches.size()) {
+            isCurrentlyChecking = false; // nothing (more) to try; the next failing period starts a new round
+            return;
+        }
+        for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
+            ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.FAILOVER, false);
+        }
+        switchToAvailable(); // a result younger than 2 minutes may already be good
+    }
 
-        if (!SharedConfig.proxyRotationEnabled) {
+    private void switchToAvailable() {
+        if (!isCurrentlyChecking) {
+            return;
+        }
+        if (!SharedConfig.proxyRotationEnabled || failoverBatch >= failoverBatches.size()) {
+            isCurrentlyChecking = false;
+            return;
+        }
+        // Stickiness (§5.5): only while the connection is still failing. If it recovered, nothing is switched.
+        if (ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() != ConnectionsManager.ConnectionStateConnectingToProxy) {
+            isCurrentlyChecking = false;
             return;
         }
 
-        List<SharedConfig.ProxyInfo> sortedList = new ArrayList<>(SharedConfig.proxyList);
-        Collections.sort(sortedList, (o1, o2) -> Long.compare(o1.ping, o2.ping));
-        for (SharedConfig.ProxyInfo info : sortedList) {
-            if (info == SharedConfig.currentProxy || info.checking || !info.available) {
+        final long now = System.currentTimeMillis();
+        SharedConfig.ProxyInfo best = null;
+        long bestPing = Long.MAX_VALUE;
+        boolean waiting = false;
+        for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
+            if (info == null || info == SharedConfig.currentProxy) {
                 continue;
             }
-
-            SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
-            editor.putBoolean("proxy_enabled", true);
-            info.settings.toSharedPreferences(editor);
-            editor.apply();
-
-            SharedConfig.currentProxy = info;
-            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
-            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
-            ConnectionsManager.setProxySettings(true, SharedConfig.currentProxy.settings);
-            break;
+            if (ProxyCheckScheduler.getInstance().isPending(info)) {
+                waiting = true;
+                continue;
+            }
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+            if (meta == null || !CheckQueue.isFresh(now, meta.lastCheckAt)) {
+                continue; // no usable answer for this one (for example the check got none)
+            }
+            final boolean lastCheckOk = meta.lastOkAt == meta.lastCheckAt && meta.lastGoodLatencyMs >= 0;
+            if (lastCheckOk && meta.lastGoodLatencyMs < bestPing) {
+                best = info;
+                bestPing = meta.lastGoodLatencyMs;
+            }
         }
+        if (best == null) {
+            if (!waiting) {
+                failoverBatch++; // every candidate of this batch failed: try the rest
+                startFailoverBatch();
+            }
+            return;
+        }
+
+        isCurrentlyChecking = false;
+        SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
+        editor.putBoolean("proxy_enabled", true);
+        best.settings.toSharedPreferences(editor);
+        editor.apply();
+
+        SharedConfig.currentProxy = best;
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
+        ConnectionsManager.setProxySettings(true, SharedConfig.currentProxy.settings);
     }
 
     private void initInternal() {
@@ -101,6 +120,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             switchToAvailable();
         } else if (id == NotificationCenter.proxySettingsChanged) {
             AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
+            isCurrentlyChecking = false; // the user (or a finished round) chose a proxy: no later switch away from it
         } else if (id == NotificationCenter.didUpdateConnectionState && account == UserConfig.selectedAccount) {
             if (!SharedConfig.isProxyEnabled() && !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1) {
                 return;
@@ -114,6 +134,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 }
             } else {
                 AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
+                isCurrentlyChecking = false; // the connection works again (or there is no network): stay
             }
         }
     }

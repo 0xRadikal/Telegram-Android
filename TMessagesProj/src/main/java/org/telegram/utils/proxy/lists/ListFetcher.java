@@ -19,6 +19,15 @@ import java.util.zip.GZIPInputStream;
 public final class ListFetcher {
     private ListFetcher() {}
 
+    /** A rule of SPEC §5.1 refused the request (not https, a redirect elsewhere, too many redirects): never retried. */
+    public static final class PolicyException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        public PolicyException(String message) {
+            super(message);
+        }
+    }
+
     public static final class Response {
         /** HTTP status: 200 with a body, 304 unchanged, or an error status (no body read). */
         public int code;
@@ -26,6 +35,8 @@ public final class ListFetcher {
         public Map<String, List<String>> headers;
         public String etag;
         public String lastModified;
+        /** Retry-After of an error response (429, 503), or null. */
+        public String retryAfter;
         /** The URL that answered after redirects. */
         public String finalUrl;
     }
@@ -39,7 +50,7 @@ public final class ListFetcher {
     public static Response get(String url, String etag, String lastModified)
             throws IOException, ListDocumentParser.TooLargeException {
         String current = ProxyLink.validHttpsUrl(url);
-        if (current == null) throw new IOException("not an https URL");
+        if (current == null) throw new PolicyException("not an https URL");
         for (int redirects = 0; ; redirects++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
             try {
@@ -52,9 +63,9 @@ public final class ListFetcher {
                 if (lastModified != null) c.setRequestProperty("If-Modified-Since", lastModified);
                 int code = c.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    if (redirects >= FetchPolicy.MAX_REDIRECTS) throw new IOException("too many redirects");
+                    if (redirects >= FetchPolicy.MAX_REDIRECTS) throw new PolicyException("too many redirects");
                     String next = FetchPolicy.redirectTarget(current, c.getHeaderField("Location"));
-                    if (next == null) throw new IOException("redirect to a non-https or invalid URL");
+                    if (next == null) throw new PolicyException("redirect to a non-https or invalid URL");
                     current = next;
                     continue;
                 }
@@ -64,6 +75,7 @@ public final class ListFetcher {
                 r.headers = c.getHeaderFields();
                 r.etag = c.getHeaderField("ETag");
                 r.lastModified = c.getHeaderField("Last-Modified");
+                r.retryAfter = c.getHeaderField("Retry-After");
                 if (code == 200) {
                     InputStream in = c.getInputStream();
                     // Android's HttpURLConnection asks for gzip itself and then decodes it transparently (and drops

@@ -1,0 +1,111 @@
+package org.telegram.utils.proxy.lists;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * SPEC §5.4: which proxy checks run, and when. Pure bookkeeping; the app starts the real checks
+ * (ConnectionsManager.checkProxy) for the ids that {@link #dispatch} returns and reports back with {@link #finished}.
+ * <ul>
+ *   <li>Priorities: failover first, then rows the user can see, then background sweeps. FIFO inside a priority.</li>
+ *   <li>At most {@link #MAX_IN_FLIGHT} checks at once (the native client runs 4 proxy connections).</li>
+ *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
+ *   <li>A result younger than 2 minutes is reused unless the user asked ("Test all").</li>
+ * </ul>
+ * Not thread-safe: the app uses it on one thread (the UI thread).
+ */
+public final class CheckQueue {
+
+    public enum Priority { FAILOVER, VISIBLE, SWEEP }
+
+    public static final int MAX_IN_FLIGHT = 4;
+    public static final long FRESH_MS = 2 * 60_000L;
+
+    private static final class Item {
+        final String id;
+        final boolean web;
+        Priority priority;
+
+        Item(String id, boolean web, Priority priority) {
+            this.id = id;
+            this.web = web;
+            this.priority = priority;
+        }
+    }
+
+    private final Map<String, Item> queued = new LinkedHashMap<>();
+    private final Set<String> inFlight = new HashSet<>();
+    private final Set<String> webInFlight = new HashSet<>();
+
+    /**
+     * Asks for a check.
+     * @param lastCheckAt wall-clock time of the last finished check, 0 if none
+     * @param force       the user asked for it ("Test all"): a fresh result is not reused
+     * @return true if the proxy is queued (or already queued / running); false if a fresh result is reused
+     */
+    public boolean request(String id, boolean web, Priority priority, long now, long lastCheckAt, boolean force) {
+        if (inFlight.contains(id)) return true;
+        Item existing = queued.get(id);
+        if (existing != null) {
+            if (priority.ordinal() < existing.priority.ordinal()) existing.priority = priority;
+            return true;
+        }
+        if (!force && isFresh(now, lastCheckAt)) return false;
+        queued.put(id, new Item(id, web, priority));
+        return true;
+    }
+
+    /** A check counts as fresh for 2 minutes; a time in the future (clock moved back) is not fresh. */
+    public static boolean isFresh(long now, long lastCheckAt) {
+        return lastCheckAt > 0 && now >= lastCheckAt && now - lastCheckAt < FRESH_MS;
+    }
+
+    /** The ids to start now, best first. They count as in flight until {@link #finished}. */
+    public List<String> dispatch() {
+        List<String> start = new ArrayList<>();
+        while (inFlight.size() < MAX_IN_FLIGHT) {
+            Item next = null;
+            for (Item item : queued.values()) {
+                if (item.web && !webInFlight.isEmpty()) continue;           // WEB: one at a time
+                if (next == null || better(item, next)) next = item;
+            }
+            if (next == null) break;
+            queued.remove(next.id);
+            inFlight.add(next.id);
+            if (next.web) webInFlight.add(next.id);
+            start.add(next.id);
+        }
+        return start;
+    }
+
+    /** Higher priority first; inside a priority non-WEB before WEB; otherwise keep request order. */
+    private static boolean better(Item a, Item b) {
+        if (a.priority != b.priority) return a.priority.ordinal() < b.priority.ordinal();
+        return !a.web && b.web;
+    }
+
+    public void finished(String id) {
+        inFlight.remove(id);
+        webInFlight.remove(id);
+    }
+
+    /** Drops queued (not running) requests of one priority, e.g. visible rows when the screen closes. */
+    public void cancel(Priority priority) {
+        for (Iterator<Item> it = queued.values().iterator(); it.hasNext(); ) {
+            if (it.next().priority == priority) it.remove();
+        }
+    }
+
+    public boolean isQueued(String id) { return queued.containsKey(id); }
+
+    public boolean isRunning(String id) { return inFlight.contains(id); }
+
+    public int queuedCount() { return queued.size(); }
+
+    public int runningCount() { return inFlight.size(); }
+}

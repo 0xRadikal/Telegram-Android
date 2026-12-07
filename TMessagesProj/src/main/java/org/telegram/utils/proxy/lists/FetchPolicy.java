@@ -1,6 +1,18 @@
 package org.telegram.utils.proxy.lists;
 
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Locale;
+import java.util.TimeZone;
+import javax.net.ssl.SSLException;
 
 /**
  * SPEC §5.1 and §5.6 decisions that need no network: redirects, refresh schedule, backoff, mirrors, errors.
@@ -23,6 +35,69 @@ public final class FetchPolicy {
 
     /** §5.6: what an update attempt can end with, besides success. */
     public enum Failure { NETWORK, HTTP, TOO_LARGE, NOT_A_LIST, ACCESS_ENDED, LIST_CAP, PROXY_CAP }
+
+    /**
+     * §5.6, finer: which network failure it was, so the message can say so and the log keeps the evidence
+     * (a timeout, a DNS failure and a TLS failure point to different causes). REDIRECT is a refused redirect.
+     */
+    public enum NetworkKind { TIMEOUT, DNS, TLS, CONNECT, RESET, REDIRECT, OTHER }
+
+    /** A user-started fetch (Add, Update now) retries quickly after these delays; background refreshes don't. */
+    private static final long[] QUICK_RETRY_MS = {2_000, 5_000};
+    /** The longest server-requested wait (Retry-After) that a user-started fetch waits out itself. */
+    public static final long MAX_QUICK_WAIT_MS = 10_000;
+    private static final long DAY = 24 * 60 * 60_000L;
+
+    public static NetworkKind classify(IOException e) {
+        if (e instanceof ListFetcher.PolicyException) return NetworkKind.REDIRECT;
+        if (e instanceof SocketTimeoutException) return NetworkKind.TIMEOUT;
+        if (e instanceof UnknownHostException) return NetworkKind.DNS;
+        if (e instanceof SSLException) return NetworkKind.TLS;
+        if (e instanceof ConnectException || e instanceof NoRouteToHostException) return NetworkKind.CONNECT;
+        if (e instanceof SocketException || e instanceof EOFException) return NetworkKind.RESET;
+        return NetworkKind.OTHER;
+    }
+
+    /**
+     * Retry-After (RFC 9110: delta-seconds or an HTTP-date) as a delay from now, capped at one day.
+     * @return the delay in ms, or -1 if the header is absent or invalid
+     */
+    public static long retryAfterMs(String value, long now) {
+        if (value == null) return -1;
+        String v = value.trim();
+        if (v.isEmpty()) return -1;
+        boolean digits = true;
+        for (int i = 0; i < v.length(); i++) {
+            if (v.charAt(i) < '0' || v.charAt(i) > '9') { digits = false; break; }
+        }
+        if (digits) return v.length() > 9 ? DAY : Math.min(DAY, Long.parseLong(v) * 1000L);
+        try {
+            SimpleDateFormat format = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US);
+            format.setTimeZone(TimeZone.getTimeZone("GMT"));
+            format.setLenient(false);
+            return Math.max(0, Math.min(DAY, format.parse(v).getTime() - now));
+        } catch (ParseException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * For a fetch the user waits for (Add, Update now): how long to wait before retrying, or -1 to give up.
+     * Network errors and 5xx get up to two quick retries (2 s, 5 s). A 429 is retried only when the server says how
+     * long to wait and that wait is short; GitHub asks clients not to retry earlier (its unauthenticated limits on
+     * raw.githubusercontent.com, changelog 2025-05-08). A refused redirect, 4xx and bad content are not retried.
+     */
+    public static long quickRetryDelayMs(int retriesDone, Failure failure, NetworkKind kind, int httpCode, long retryAfterMs) {
+        if (retriesDone < 0 || retriesDone >= QUICK_RETRY_MS.length) return -1;
+        if (failure == Failure.NETWORK) return kind == NetworkKind.REDIRECT ? -1 : QUICK_RETRY_MS[retriesDone];
+        if (failure != Failure.HTTP) return -1;
+        if (httpCode == 429) return retryAfterMs >= 0 && retryAfterMs <= MAX_QUICK_WAIT_MS ? Math.max(1_000, retryAfterMs) : -1;
+        if (httpCode >= 500 && httpCode <= 599) {
+            if (retryAfterMs > MAX_QUICK_WAIT_MS) return -1;
+            return Math.max(QUICK_RETRY_MS[retriesDone], retryAfterMs);
+        }
+        return -1;
+    }
 
     /**
      * Resolves a redirect's Location against the URL that answered with it.
@@ -56,16 +131,27 @@ public final class FetchPolicy {
      * otherwise the interval counts from the last success. A list never updated is due at once.
      */
     public static long nextDueAt(long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalHours) {
-        if (failStreak > 0) return lastAttemptAt + backoffMs(failStreak);
-        if (lastUpdatedAt <= 0) return 0;
-        return lastUpdatedAt + intervalHours * HOUR;
+        return nextDueAt(lastUpdatedAt, lastAttemptAt, failStreak, intervalHours, 0);
+    }
+
+    /** As above, and never before a server-requested time (Retry-After), unless that time is over a day away. */
+    public static long nextDueAt(long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalHours, long retryNotBefore) {
+        long due;
+        if (failStreak > 0) due = lastAttemptAt + backoffMs(failStreak);
+        else if (lastUpdatedAt <= 0) due = 0;
+        else due = lastUpdatedAt + intervalHours * HOUR;
+        return retryNotBefore > due && retryNotBefore - due <= DAY ? retryNotBefore : due;
     }
 
     /** True when an automatic refresh is due. A negative delta (the clock moved back) counts as due (§5.1). */
     public static boolean isDue(long now, long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalHours) {
+        return isDue(now, lastUpdatedAt, lastAttemptAt, failStreak, intervalHours, 0);
+    }
+
+    public static boolean isDue(long now, long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalHours, long retryNotBefore) {
         long reference = failStreak > 0 ? lastAttemptAt : lastUpdatedAt;
         if (reference > now) return true;
-        return now >= nextDueAt(lastUpdatedAt, lastAttemptAt, failStreak, intervalHours);
+        return now >= nextDueAt(lastUpdatedAt, lastAttemptAt, failStreak, intervalHours, retryNotBefore);
     }
 
     /**

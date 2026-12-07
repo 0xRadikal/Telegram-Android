@@ -12142,8 +12142,6 @@
     <string name="ProxyListAlreadyAdded">%1$s is already in your lists.</string>
     <string name="ProxyListInvalidLink">This proxy list link is not valid.</string>
     <string name="ProxyListChannelNotYet">Channel lists are not supported in this version yet.</string>
-    <string name="ProxyListErrorNetwork">Can\'t update: no connection</string>
-    <string name="ProxyListErrorServer">Can\'t update: server error (%1$d)</string>
     <string name="ProxyListErrorTooLarge">List is too large</string>
     <string name="ProxyListErrorNotAList">This doesn\'t look like a proxy list</string>
     <string name="ProxyListErrorAccessEnded">Access to this list ended</string>
@@ -12158,4 +12156,18 @@
     <string name="ProxyListUpdated">%1$s updated. Proxies: %2$d</string>
     <string name="ProxyListUpToDate">%1$s is up to date</string>
     <string name="ProxyListUpdateBusy">An update is already running. Try again in a few seconds.</string>
+    <string name="ProxyListCantAdd">Can\'t add the list: %1$s</string>
+    <string name="ProxyListCantUpdate">Can\'t update: %1$s</string>
+    <string name="ProxyListReasonNoConnection">no connection</string>
+    <string name="ProxyListReasonTimeout">the connection timed out</string>
+    <string name="ProxyListReasonDns">no connection, or the address can\'t be found (DNS)</string>
+    <string name="ProxyListReasonTls">the secure connection failed (TLS)</string>
+    <string name="ProxyListReasonConnect">can\'t connect to the server</string>
+    <string name="ProxyListReasonReset">the connection was cut</string>
+    <string name="ProxyListReasonRedirect">the address redirects somewhere that isn\'t allowed</string>
+    <string name="ProxyListReasonServer">server error (%1$d)</string>
+    <string name="ProxyListReasonBusy">the server is busy (429). Try again later.</string>
+    <string name="ProxyListReasonBusySeconds">the server is busy (429). Try again in %1$d s.</string>
+    <string name="ProxyListReasonBusyMinutes">the server is busy (429). Try again in %1$d min.</string>
+    <string name="ProxyListLastError">Last error: %1$s</string>
 </resources>

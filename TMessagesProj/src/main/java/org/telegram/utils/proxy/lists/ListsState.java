@@ -31,6 +31,7 @@ public final class ListsState {
         public long lastAttemptAt;
         public String lastError;
         public int failStreak;
+        public long retryNotBefore;          // server-requested earliest next fetch (Retry-After), wall clock; 0 = none
         // Cached meta of the last usable document (SPEC §4.3), shown while offline.
         public String providerTitle;
         public String providerChannel;

@@ -7,7 +7,15 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import org.junit.Test;
 
 public class FetchPolicyTest {
@@ -98,9 +106,65 @@ public class FetchPolicyTest {
             try {
                 ListFetcher.get(url, null, null);
                 fail(url);
-            } catch (IOException expected) {
+            } catch (ListFetcher.PolicyException expected) {
                 assertEquals("not an https URL", expected.getMessage());
+                assertEquals(FetchPolicy.NetworkKind.REDIRECT, FetchPolicy.classify(expected));
             }
         }
+    }
+
+    @Test public void networkFailuresAreToldApart() {
+        assertEquals(FetchPolicy.NetworkKind.TIMEOUT, FetchPolicy.classify(new SocketTimeoutException("read timed out")));
+        assertEquals(FetchPolicy.NetworkKind.DNS, FetchPolicy.classify(new UnknownHostException("raw.githubusercontent.com")));
+        assertEquals(FetchPolicy.NetworkKind.TLS, FetchPolicy.classify(new SSLHandshakeException("handshake")));
+        assertEquals(FetchPolicy.NetworkKind.TLS, FetchPolicy.classify(new SSLPeerUnverifiedException("peer")));
+        assertEquals(FetchPolicy.NetworkKind.CONNECT, FetchPolicy.classify(new ConnectException("refused")));
+        assertEquals(FetchPolicy.NetworkKind.CONNECT, FetchPolicy.classify(new NoRouteToHostException("no route")));
+        assertEquals(FetchPolicy.NetworkKind.RESET, FetchPolicy.classify(new SocketException("Connection reset")));
+        assertEquals(FetchPolicy.NetworkKind.RESET, FetchPolicy.classify(new EOFException()));
+        assertEquals(FetchPolicy.NetworkKind.OTHER, FetchPolicy.classify(new IOException("other")));
+        assertEquals(FetchPolicy.NetworkKind.REDIRECT, FetchPolicy.classify(new ListFetcher.PolicyException("too many redirects")));
+    }
+
+    @Test public void retryAfterBothForms() {
+        long now = 1_796_576_400_000L;                                         // Sun, 06 Dec 2026 17:00:00 GMT (Python)
+        assertEquals(120_000, FetchPolicy.retryAfterMs("120", now));
+        assertEquals(0, FetchPolicy.retryAfterMs("0", now));
+        assertEquals(5_000, FetchPolicy.retryAfterMs(" 5 ", now));
+        assertEquals(24 * 3_600_000L, FetchPolicy.retryAfterMs("9999999999", now));  // capped at a day
+        assertEquals(30_000, FetchPolicy.retryAfterMs("Sun, 06 Dec 2026 17:00:30 GMT", now));
+        assertEquals(0, FetchPolicy.retryAfterMs("Sun, 06 Dec 2026 16:59:00 GMT", now)); // already passed
+        assertEquals(-1, FetchPolicy.retryAfterMs("-5", now));
+        assertEquals(-1, FetchPolicy.retryAfterMs("soon", now));
+        assertEquals(-1, FetchPolicy.retryAfterMs("", now));
+        assertEquals(-1, FetchPolicy.retryAfterMs(null, now));
+    }
+
+    @Test public void quickRetriesOnlyWhereTheyHelp() {
+        FetchPolicy.NetworkKind t = FetchPolicy.NetworkKind.TIMEOUT;
+        assertEquals(2_000, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.NETWORK, t, -1, -1));
+        assertEquals(5_000, FetchPolicy.quickRetryDelayMs(1, FetchPolicy.Failure.NETWORK, t, -1, -1));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(2, FetchPolicy.Failure.NETWORK, t, -1, -1));     // two retries at most
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.NETWORK, FetchPolicy.NetworkKind.REDIRECT, -1, -1));
+        assertEquals(2_000, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 503, -1));
+        assertEquals(8_000, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 503, 8_000));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 503, 60_000));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 429, -1));    // no wait given
+        assertEquals(3_000, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 429, 3_000));
+        assertEquals(1_000, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 429, 0));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 429, 11_000));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.HTTP, null, 404, -1));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.TOO_LARGE, null, 200, -1));
+        assertEquals(-1, FetchPolicy.quickRetryDelayMs(0, FetchPolicy.Failure.NOT_A_LIST, null, 200, -1));
+    }
+
+    @Test public void backgroundRefreshWaitsForRetryAfter() {
+        long now = 1_796_515_200_000L;
+        // Failed once 20 min ago (backoff 15 min: due), but the server asked for 1 h: not due until then.
+        assertFalse(FetchPolicy.isDue(now, now - 7 * H, now - 20 * M, 1, 6, now + 40 * M));
+        assertTrue(FetchPolicy.isDue(now, now - 7 * H, now - 20 * M, 1, 6, now - 1));
+        assertEquals(now + 40 * M, FetchPolicy.nextDueAt(now - 7 * H, now - 20 * M, 1, 6, now + 40 * M));
+        // A request more than a day past the normal time is not trusted (a broken header or clock).
+        assertTrue(FetchPolicy.isDue(now, now - 7 * H, now - 20 * M, 1, 6, now + 3 * 24 * H));
     }
 }
