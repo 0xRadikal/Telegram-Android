@@ -12149,4 +12149,13 @@
     <string name="ProxyListErrorAccessEnded">Access to this list ended</string>
     <string name="ProxyListErrorListLimit">You can add up to %1$d lists</string>
     <string name="ProxyListErrorProxyLimit">Proxy limit reached (%1$d)</string>
+    <string name="ProxyListExistingText">Proxies: %1$d\nFrom: %2$s</string>
+    <string name="ProxyListUpdateNow">Update Now</string>
+    <string name="ProxyListRemoveButton">Remove List</string>
+    <string name="ProxyListRemoveTitle">Remove list?</string>
+    <string name="ProxyListRemoveText">%1$s will be removed. Its proxies are removed too, unless they are in another list, pinned, or in use.</string>
+    <string name="ProxyListRemoved">%1$s removed</string>
+    <string name="ProxyListUpdated">%1$s updated. Proxies: %2$d</string>
+    <string name="ProxyListUpToDate">%1$s is up to date</string>
+    <string name="ProxyListUpdateBusy">An update is already running. Try again in a few seconds.</string>
 </resources>

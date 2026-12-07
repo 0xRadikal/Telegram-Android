@@ -44,6 +44,11 @@ public final class ProxyListsController {
         void onResult(ListsState.ListInfo list, boolean existed, FetchPolicy.Failure failure, int httpCode, int proxies);
     }
 
+    public interface UpdateCallback {
+        /** @param failure null on success; notModified: the server answered 304 */
+        void onResult(ListsState.ListInfo list, FetchPolicy.Failure failure, int httpCode, boolean notModified);
+    }
+
     private static final class FetchResult {
         boolean notModified;
         FetchPolicy.Failure failure;
@@ -256,16 +261,24 @@ public final class ProxyListsController {
     }
 
     /** Refreshes one URL list (UI thread). A manual "Update now" is debounced (§5.1). */
-    public void updateList(String listId, boolean manual) {
+    public boolean updateList(String listId, boolean manual) {
+        return updateList(listId, manual, null);
+    }
+
+    /**
+     * @return false if nothing was started (not a URL list, already updating, or a manual update within 10 s);
+     * otherwise the callback, if any, runs once with the result unless the list is removed meanwhile
+     */
+    public boolean updateList(String listId, boolean manual, UpdateCallback callback) {
         final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
         if (l == null || !"url".equals(l.sourceType) || updating.contains(listId)) {
-            return;
+            return false;
         }
         final long now = System.currentTimeMillis();
         if (manual) {
             final Long last = lastManualUpdate.get(listId);
             if (last != null && now - last >= 0 && now - last < FetchPolicy.MANUAL_UPDATE_DEBOUNCE_MS) {
-                return;
+                return false;
             }
             lastManualUpdate.put(listId, now);
         }
@@ -283,6 +296,9 @@ public final class ProxyListsController {
                 l.lastError = null;
                 ProxyListsStore.save();
                 notifyUpdated(listId);
+                if (callback != null) {
+                    callback.onResult(l, null, 304, true);
+                }
                 return;
             }
             if (result.failure == null && result.ids.isEmpty()) {
@@ -293,6 +309,9 @@ public final class ProxyListsController {
                 l.lastError = result.failure.name() + (result.httpCode > 0 ? " " + result.httpCode : "");
                 ProxyListsStore.save(); // nothing else changes (§5.3: a bad response changes nothing)
                 notifyUpdated(listId);
+                if (callback != null) {
+                    callback.onResult(l, result.failure, result.httpCode, false);
+                }
                 return;
             }
             // §5.2: an update that would pass the total cap adds no new proxies but keeps the existing ones.
@@ -315,7 +334,11 @@ public final class ProxyListsController {
                 result.lastModified = null;
             }
             apply(l, result, fresh);
+            if (callback != null) {
+                callback.onResult(l, null, 200, false);
+            }
         });
+        return true;
     }
 
     /** Removes a list (UI thread). Proxies in other lists stay; pinned and current ones move to My Proxies. */
@@ -595,7 +618,7 @@ public final class ProxyListsController {
         }
         final ListsState.ListInfo existing = findList(link);
         if (existing != null) {
-            bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListAlreadyAdded, displayTitle(existing)));
+            showManageListAlert(activity, existing);
             return;
         }
         final String host = hostOf(link.value);
@@ -624,6 +647,49 @@ public final class ProxyListsController {
                     });
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
+    /**
+     * M2 only, until the list screen exists (M4): a list link that is already added offers Update Now and Remove,
+     * so a test list can be refreshed and removed without clearing app data.
+     */
+    public static void showManageListAlert(Activity activity, ListsState.ListInfo list) {
+        final String host = "url".equals(list.sourceType) ? hostOf(list.sourceValue) : list.sourceValue;
+        new AlertDialog.Builder(activity)
+                .setTitle(displayTitle(list))
+                .setMessage(LocaleController.formatString(R.string.ProxyListExistingText, ProxyListsStore.membersOf(list.id).size(), host))
+                .setPositiveButton(LocaleController.getString(R.string.ProxyListUpdateNow), (dialog, which) -> {
+                    final boolean started = getInstance().updateList(list.id, true, (l, failure, httpCode, notModified) -> {
+                        if (failure != null) {
+                            bulletin(Bulletin.TYPE_ERROR, failureText(failure, httpCode));
+                        } else if (notModified) {
+                            bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
+                        } else {
+                            bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpdated, displayTitle(l), ProxyListsStore.membersOf(l.id).size()));
+                        }
+                    });
+                    if (!started) {
+                        bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyListUpdateBusy));
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.ProxyListRemoveButton), (dialog, which) -> confirmRemove(activity, list))
+                .setNeutralButton(LocaleController.getString(R.string.Close), null)
+                .makeRed(AlertDialog.BUTTON_NEGATIVE)
+                .show();
+    }
+
+    private static void confirmRemove(Activity activity, ListsState.ListInfo list) {
+        final String title = displayTitle(list);
+        new AlertDialog.Builder(activity)
+                .setTitle(LocaleController.getString(R.string.ProxyListRemoveTitle))
+                .setMessage(LocaleController.formatString(R.string.ProxyListRemoveText, title))
+                .setPositiveButton(LocaleController.getString(R.string.ProxyListRemoveButton), (dialog, which) -> {
+                    getInstance().removeList(list.id);
+                    bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListRemoved, title));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .show();
     }
 }
