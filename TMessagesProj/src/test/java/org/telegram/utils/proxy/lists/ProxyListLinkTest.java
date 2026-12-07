@@ -28,6 +28,9 @@ public class ProxyListLinkTest {
     @Test public void httpsOnlyNoUserinfo() {
         assertNull(ProxyListLink.parse("tg://proxylist?url=http%3A%2F%2Fa.b%2Fl"));
         assertNull(ProxyListLink.parse("tg://proxylist?url=https%3A%2F%2Fu%3Ap%40a.b%2Fl"));
+        // java.net.URI cannot parse it, so the list would have no identity: rejected (a '|' in the path).
+        assertNull(ProxyListLink.parse("tg://proxylist?url=https%3A%2F%2Fa.b%2Fx%7Cy"));
+        assertNotNull(ProxyListLink.parse("tg://proxylist?url=https%3A%2F%2Fa.b%2Fx%257Cy"));
     }
 
     @Test public void notAProxyLinkAndViceVersa() {

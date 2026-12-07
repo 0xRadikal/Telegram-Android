@@ -310,6 +310,9 @@ public final class ProxyListsController {
                         fresh.remove(i);
                     }
                 }
+                // Not stored as "seen": otherwise a 304 would keep the skipped entries out after space is freed.
+                result.etag = null;
+                result.lastModified = null;
             }
             apply(l, result, fresh);
         });

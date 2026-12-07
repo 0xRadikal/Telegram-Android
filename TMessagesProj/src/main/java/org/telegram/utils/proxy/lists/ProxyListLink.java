@@ -43,7 +43,7 @@ public final class ProxyListLink {
         String name = NameSanitizer.sanitize(p.get("name"), Limits.MAX_NAME_CODE_POINTS);
         if (p.containsKey("url")) {
             String url = ProxyLink.validHttpsUrl(p.get("url"));
-            if (url == null) return null;
+            if (url == null || normalizeUrl(url) == null) return null;   // no identity, no duplicate check: invalid
             return new ProxyListLink(Source.URL, url, name, ProxyLink.validUsername(p.get("join")));
         }
         if (p.containsKey("channel")) {
