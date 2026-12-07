@@ -409,7 +409,10 @@ public class SharedConfig {
             }
 
             final ProxyInfo info = new ProxyInfo(builder.build());
-            info.availableCheckTime = availableCheckTime;
+            // availableCheckTime is SystemClock.elapsedRealtime(), which starts again from zero at boot. A value saved
+            // before a reboot lies in the future, so "checked less than 2 minutes ago" stayed true and the proxy was
+            // not checked again until the new uptime caught up. Such a value means "not checked since boot".
+            info.availableCheckTime = availableCheckTime > SystemClock.elapsedRealtime() ? 0 : availableCheckTime;
             info.ping = ping;
             info.available = ping > 0;
 
