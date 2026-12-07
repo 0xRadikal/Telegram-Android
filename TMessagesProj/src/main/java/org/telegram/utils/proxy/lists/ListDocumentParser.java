@@ -186,22 +186,8 @@ public final class ListDocumentParser {
         if (m.get("link") instanceof String) {
             ProxyLink fromLink = ProxyLink.parse((String) m.get("link"));
             if (fromLink == null) return null;
-            if (overrides.isEmpty()) {
-                link = fromLink;
-            } else {
-                // Explicit JSON fields win over the parameters inside "link".
-                Map<String, String> p = new HashMap<>();
-                p.put("server", fromLink.server);
-                p.put("port", Integer.toString(fromLink.port));
-                p.put("user", fromLink.user);
-                p.put("pass", fromLink.pass);
-                p.put("secret", fromLink.secret);
-                if (fromLink.name != null) p.put("name", fromLink.name);
-                if (fromLink.channel != null) p.put("channel", fromLink.channel);
-                if (fromLink.list != null) p.put("list", fromLink.list);
-                p.putAll(overrides);
-                link = ProxyLink.fromParams(fromLink.type, p);
-            }
+            // Explicit JSON fields win over the parameters inside "link".
+            link = overrides.isEmpty() ? fromLink : fromLink.withMeta(overrides.get("name"), overrides.get("channel"));
         } else {
             String type = str(m.get("type"));
             String secret = str(m.get("secret"));

@@ -56,11 +56,60 @@ public class ProxyLinkTest {
         assertEquals("mtproto|h|443|||ab", m.identity());
     }
 
-    @Test public void webProxyHasNoPortAndIsLowerCased() {
-        ProxyLink w = ProxyLink.parse("tg://webproxy?server=Example.COM/path&secret=AABBCCDDEEFF00112233445566778899");
+    @Test public void webProxyHasNoPortAndHexSecretIsLowerCased() {
+        ProxyLink w = ProxyLink.parse("tg://webproxy?server=Example.COM&secret=AABBCCDDEEFF00112233445566778899");
         assertNotNull(w);
         assertEquals(0, w.port);
-        assertEquals("web|example.com/path|0|||aabbccddeeff00112233445566778899", w.identity());
+        assertEquals("web|example.com|0|||aabbccddeeff00112233445566778899", w.identity());
+        assertEquals("ddaabbccddeeff00112233445566778899",
+                ProxyLink.parse("tg://webproxy?server=example.com&secret=DDAABBCCDDEEFF00112233445566778899").secret);
+        assertNull(ProxyLink.parse("tg://webproxy?server=example.com&secret=abc"));          // not 32 hex digits
+        assertNull(ProxyLink.parse("tg://webproxy?server=example.com:8443&secret=AABBCCDDEEFF00112233445566778899"));
+    }
+
+    /** Marked secret for hex aabbccddeeff00112233445566778899, built the way ProxySettings.encodeMarkedWebProxySecret does. */
+    private static String marked(String hex) {
+        byte[] b = new byte[hex.length() / 2 + 1];
+        b[0] = 0x70;
+        for (int i = 1; i < b.length; i++) b[i] = (byte) Integer.parseInt(hex.substring(i * 2 - 2, i * 2), 16);
+        return Base64Lite.encodeUrlNoPadding(b);
+    }
+
+    @Test public void webProxyWithPathKeepsPathCaseAndDecodesMarkedSecret() {
+        String m = marked("aabbccddeeff00112233445566778899");
+        assertEquals("cKq7zN3u_wARIjNEVWZ3iJk", m);                 // computed independently: see REVIEW R93
+        ProxyLink w = ProxyLink.parse("tg://webproxy?server=Example.COM/Ws/Path&secret=" + m);
+        assertNotNull(w);
+        assertEquals("web|example.com/Ws/Path|0|||aabbccddeeff00112233445566778899", w.identity());
+        // Lower-casing the marked secret (the old behaviour) corrupts it: Telegram rejects it, and so do we.
+        assertNull(ProxyLink.parse("tg://webproxy?server=example.com/ws&secret=" + m.toLowerCase(java.util.Locale.ROOT)));
+        // A plain hex secret is not valid with a path (ProxySettings.fromUri returns null for it).
+        assertNull(ProxyLink.parse("tg://webproxy?server=example.com/ws&secret=aabbccddeeff00112233445566778899"));
+        assertNull(ProxyLink.parse("tg://webproxy?server=example.com/-ws&secret=" + m));     // path must start alnum
+        assertNull(ProxyLink.parse("tg://webproxy?server=example.com/w%20s&secret=" + m));
+    }
+
+    @Test public void settingsLinkRoundTripsTheIdentity() {
+        String[] links = {
+            "tg://proxy?server=h.example&port=443&secret=ee00112233445566778899aabbccddeeff6578616d706c652e636f6d&name=X",
+            "https://t.me/socks?server=s.example&port=1080&user=a%20b%26c&pass=p%2Bq%C3%A9",
+            "tg://webproxy?server=Example.COM&secret=AABBCCDDEEFF00112233445566778899",
+            "tg://webproxy?server=example.com/Ws/Path&secret=" + marked("aabbccddeeff00112233445566778899"),
+            "tg://proxy?server=%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80.%D1%80%D1%84&port=443&secret=00",
+        };
+        for (String link : links) {
+            ProxyLink a = ProxyLink.parse(link);
+            assertNotNull(link, a);
+            String canonical = a.settingsLink();
+            ProxyLink b = ProxyLink.parse(canonical);
+            assertNotNull(canonical, b);
+            assertEquals(link, a.identity(), b.identity());
+            assertNull(b.name);                                   // metadata is not part of it
+        }
+        assertEquals("tg://socks?server=s.example&port=1080&user=a%20b%26c&pass=p%2Bq%C3%A9",
+                ProxyLink.parse(links[1]).settingsLink());
+        assertEquals("tg://webproxy?server=example.com%2FWs%2FPath&secret=cKq7zN3u_wARIjNEVWZ3iJk",
+                ProxyLink.parse(links[3]).settingsLink());
     }
 
     @Test public void listParameterMustBeHttps() {

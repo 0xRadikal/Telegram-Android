@@ -16,6 +16,10 @@ public final class ProxyLink {
     public enum Type { MTPROTO, SOCKS5, WEB }
 
     private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_]{1,32}");
+    /** Same rules as the app's ProxySettings (13.4.4): WEB_PROXY_PATH_PATTERN, WEB_PROXY_MARKED_SECRET_PATTERN. */
+    private static final Pattern WEB_PATH = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]*(/[A-Za-z0-9][A-Za-z0-9_-]*)*");
+    private static final Pattern WEB_MARKED_SECRET = Pattern.compile("[A-Za-z0-9_-]+");
+    private static final int WEB_PATH_SECRET_MARKER = 0x70;
 
     public final Type type;
     public final String server;
@@ -67,9 +71,21 @@ public final class ProxyLink {
         int port = 0;
         String user = "", pass = "", secret = "";
         if (type == Type.WEB) {
-            server = server.toLowerCase(Locale.ROOT);
-            secret = value(p, "secret").toLowerCase(Locale.ROOT);
-            if (secret.isEmpty()) {
+            // Mirrors ProxySettings (13.4.4): the host is lower-cased, the path is kept exactly; without a path the
+            // secret is 32 hex digits (or "dd" + 32); with a path it is a case-sensitive Base64url "marked" secret
+            // whose decoded hex is the identity. Lower-casing a marked secret would corrupt it.
+            int slash = server.indexOf('/');
+            String host = slash >= 0 ? server.substring(0, slash) : server;
+            String path = slash >= 0 ? server.substring(slash + 1) : null;
+            if (host.isEmpty() || host.indexOf(':') >= 0 || host.indexOf('?') >= 0 || host.indexOf('#') >= 0) {
+                return null;
+            }
+            if (path != null && (path.length() > 128 || !WEB_PATH.matcher(path).matches())) {
+                return null;
+            }
+            server = host.toLowerCase(Locale.ROOT) + (path == null ? "" : "/" + path);
+            secret = path == null ? webHexSecret(value(p, "secret")) : decodeMarkedWebSecret(value(p, "secret"));
+            if (secret == null) {
                 return null;
             }
         } else {
@@ -88,6 +104,46 @@ public final class ProxyLink {
         String channel = validUsername(p.get("channel"));
         String list = validHttpsUrl(p.get("list"));
         return new ProxyLink(type, server, port, user, pass, secret, name, channel, list);
+    }
+
+    /**
+     * A copy with other metadata (JSON fields that override the link's own name / channel, SPEC §4.2).
+     * A non-null argument replaces the value and is sanitized / checked as in {@link #fromParams}; null keeps it.
+     * The proxy fields are copied as they are: running them through fromParams again would re-normalize already
+     * normalized values (a path WEB proxy's secret is stored decoded, as hex, and is not a valid link secret).
+     */
+    public ProxyLink withMeta(String rawName, String rawChannel) {
+        String n = rawName != null ? NameSanitizer.sanitize(rawName, Limits.MAX_NAME_CODE_POINTS) : name;
+        String c = rawChannel != null ? validUsername(rawChannel) : channel;
+        return new ProxyLink(type, server, port, user, pass, secret, n, c, list);
+    }
+
+    /**
+     * The proxy as a canonical tg:// link without metadata, for building the app's own proxy settings from it
+     * exactly as if the link were tapped (IMPLEMENTATION.md §5). Values are percent-encoded (UTF-8, RFC 3986).
+     * A path WEB proxy gets its secret back in the marked Base64url form that such links use.
+     */
+    public String settingsLink() {
+        StringBuilder b = new StringBuilder(type == Type.SOCKS5 ? "tg://socks?" : type == Type.WEB ? "tg://webproxy?" : "tg://proxy?");
+        b.append("server=").append(QueryParams.encode(server));
+        if (type != Type.WEB) b.append("&port=").append(port);
+        if (!user.isEmpty()) b.append("&user=").append(QueryParams.encode(user));
+        if (!pass.isEmpty()) b.append("&pass=").append(QueryParams.encode(pass));
+        if (!secret.isEmpty()) {
+            boolean marked = type == Type.WEB && server.indexOf('/') >= 0;
+            b.append("&secret=").append(QueryParams.encode(marked ? encodeMarkedWebSecret(secret) : secret));
+        }
+        return b.toString();
+    }
+
+    /** Inverse of {@link #decodeMarkedWebSecret}: Base64url (no padding) of 0x70 followed by the secret's bytes. */
+    static String encodeMarkedWebSecret(String hex) {
+        byte[] b = new byte[hex.length() / 2 + 1];
+        b[0] = (byte) WEB_PATH_SECRET_MARKER;
+        for (int i = 1; i < b.length; i++) {
+            b[i] = (byte) ((Character.digit(hex.charAt(2 * i - 2), 16) << 4) | Character.digit(hex.charAt(2 * i - 1), 16));
+        }
+        return Base64Lite.encodeUrlNoPadding(b);
     }
 
     /** SPEC §5.3 identity and §7.3 fingerprint input: type|server|port|user|pass|secret. Metadata is not part of it. */
@@ -158,6 +214,32 @@ public final class ProxyLink {
             if (c <= ' ' || c == 0x7F) return null;
         }
         return t;
+    }
+
+    /** 32 hex digits, or "dd" + 32 hex digits; lower-cased. Null if neither. */
+    static String webHexSecret(String v) {
+        if (v == null) return null;
+        int from;
+        if (v.length() == 32) from = 0;
+        else if (v.length() == 34 && v.regionMatches(true, 0, "dd", 0, 2)) from = 2;
+        else return null;
+        for (int i = from; i < v.length(); i++) {
+            if (Character.digit(v.charAt(i), 16) < 0) return null;
+        }
+        return v.toLowerCase(Locale.ROOT);
+    }
+
+    /** Base64url (no padding, canonical) of 0x70 followed by the secret's bytes; returns the secret as hex, or null. */
+    static String decodeMarkedWebSecret(String v) {
+        if (v == null || !WEB_MARKED_SECRET.matcher(v).matches()) return null;
+        byte[] marked = Base64Lite.decode(v);
+        if (marked == null || marked.length < 17 || (marked[0] & 0xff) != WEB_PATH_SECRET_MARKER) return null;
+        if (!Base64Lite.encodeUrlNoPadding(marked).equals(v)) return null;   // non-canonical encodings are rejected
+        StringBuilder hex = new StringBuilder((marked.length - 1) * 2);
+        for (int i = 1; i < marked.length; i++) {
+            hex.append(Character.forDigit((marked[i] >> 4) & 0xf, 16)).append(Character.forDigit(marked[i] & 0xf, 16));
+        }
+        return webHexSecret(hex.toString());
     }
 
     private static int parsePort(String v) {

@@ -174,6 +174,20 @@ public class ListDocumentParserTest {
         assertEquals("B", d.entries.get(0).link.name);
     }
 
+    @Test public void jsonOverrideKeepsPathWebProxyIntact() throws Exception {
+        // 0x70 + aabbccddeeff00112233445566778899, Base64url: the link form ProxySettings expects with a path.
+        String link = "tg://webproxy?server=example.com/ws&secret=cKq7zN3u_wARIjNEVWZ3iJk&name=A";
+        ListDocument d = parse("{\"proxies\":[{\"link\":\"" + link + "\",\"name\":\"B\",\"channel\":\"@Raydikalx\"}]}");
+        assertEquals(1, d.entries.size());
+        ProxyLink l = d.entries.get(0).link;
+        assertEquals("B", l.name);
+        assertEquals("Raydikalx", l.channel);
+        assertEquals("web|example.com/ws|0|||aabbccddeeff00112233445566778899", l.identity());
+        // An override that sanitizes to nothing removes the link's own value (explicit JSON fields win).
+        ListDocument blank = parse("{\"proxies\":[{\"link\":\"" + link + "\",\"name\":\"\\u202e \"}]}");
+        assertNull(blank.entries.get(0).link.name);
+    }
+
     @Test public void featuredLinesImpliedEntriesDuplicateAndOutOfRangeRanks() throws Exception {
         String a = "tg://proxy?server=a.example&port=1&secret=00", b = "tg://proxy?server=b.example&port=1&secret=00";
         ListDocument d = parse("#profile-featured: 1 | 100 | 200 | " + a + "\n#profile-featured: 1 | 100 | 200 | " + b

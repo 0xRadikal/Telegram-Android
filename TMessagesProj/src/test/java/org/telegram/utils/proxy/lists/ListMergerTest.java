@@ -42,6 +42,31 @@ public class ListMergerTest {
         assertEquals(Arrays.asList(id("c.x"), id("d.x")), p.moveToMyProxies); // pinned and current survive
     }
 
+    @Test public void appIdentitiesInOrderWithDuplicates() {
+        List<String> members = Arrays.asList(id("a.x"), id("b.x"));
+        Map<String, Set<String>> listsOf = new HashMap<>();
+        listsOf.put(id("a.x"), set("L"));
+        listsOf.put(id("b.x"), set("L", ListMerger.MY_PROXIES));   // the user also added it: never deleted by a list
+        ListMerger.Plan p = ListMerger.planIds("L", members, Arrays.asList(id("c.x"), id("a.x"), id("c.x")), listsOf, set(), null);
+        assertEquals(Collections.singletonList(id("c.x")), p.add);
+        assertEquals(Collections.singletonList(id("a.x")), p.keep);
+        assertEquals(Collections.singletonList(id("b.x")), p.drop);
+        assertTrue(p.delete.isEmpty() && p.moveToMyProxies.isEmpty());
+        assertTrue(ListMerger.planIds("L", members, Collections.<String>emptyList(), listsOf, set(), null).noop);
+    }
+
+    @Test public void removingAListKeepsSharedPinnedAndCurrent() {
+        List<String> members = Arrays.asList(id("a.x"), id("b.x"), id("c.x"), id("d.x"));
+        Map<String, Set<String>> listsOf = new HashMap<>();
+        for (String m : members) listsOf.put(m, set("L"));
+        listsOf.put(id("b.x"), set("L", ListMerger.MY_PROXIES));
+        ListMerger.Plan p = ListMerger.planRemoval("L", members, listsOf, set(id("c.x")), id("d.x"));
+        assertEquals(members, p.drop);
+        assertEquals(Collections.singletonList(id("a.x")), p.delete);
+        assertEquals(Arrays.asList(id("c.x"), id("d.x")), p.moveToMyProxies);
+        assertTrue(p.add.isEmpty() && p.keep.isEmpty() && !p.noop);
+    }
+
     @Test public void unusableDocumentChangesNothing() throws Exception {
         ListDocument empty = ListDocumentParser.parse("<html>portal</html>".getBytes(StandardCharsets.UTF_8), null);
         ListMerger.Plan p = ListMerger.plan("L", Arrays.asList(id("a.x")), empty, new HashMap<String, Set<String>>(), set(), null);

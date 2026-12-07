@@ -43,29 +43,59 @@ public final class ListMerger {
      */
     public static Plan plan(String listId, Collection<String> currentMembers, ListDocument fresh,
                             Map<String, Set<String>> listsOfProxy, Set<String> pinned, String currentProxy) {
-        Plan plan = new Plan();
         if (fresh == null || !fresh.isUsable()) {
+            Plan plan = new Plan();
             plan.noop = true;                                      // a bad or empty response changes nothing
             return plan;
         }
-        Set<String> freshIds = new LinkedHashSet<>();
-        for (ListDocument.Entry e : fresh.entries) freshIds.add(e.identity());
+        List<String> ids = new ArrayList<>(fresh.entries.size());
+        for (ListDocument.Entry e : fresh.entries) ids.add(e.identity());
+        return planIds(listId, currentMembers, ids, listsOfProxy, pinned, currentProxy);
+    }
+
+    /**
+     * The form the app uses: identities computed by the app itself from its own proxy settings (on Android,
+     * ProxySettings: IDN hosts, WEB normalization), in document order. Duplicates keep their first position.
+     * An empty list means "nothing usable" and changes nothing, like an unusable document.
+     */
+    public static Plan planIds(String listId, Collection<String> currentMembers, List<String> freshInOrder,
+                               Map<String, Set<String>> listsOfProxy, Set<String> pinned, String currentProxy) {
+        Plan plan = new Plan();
+        if (freshInOrder == null || freshInOrder.isEmpty()) {
+            plan.noop = true;
+            return plan;
+        }
+        Set<String> freshIds = new LinkedHashSet<>(freshInOrder);
         Set<String> members = new LinkedHashSet<>(currentMembers);
         for (String id : freshIds) {
             if (members.contains(id)) plan.keep.add(id); else plan.add.add(id);
         }
         for (String id : members) {
             if (freshIds.contains(id)) continue;
-            plan.drop.add(id);
-            Set<String> lists = listsOfProxy.containsKey(id) ? listsOfProxy.get(id) : Collections.<String>emptySet();
-            boolean elsewhere = false;
-            for (String l : lists) {
-                if (!l.equals(listId)) { elsewhere = true; break; }
-            }
-            if (elsewhere) continue;
-            if (pinned.contains(id) || id.equals(currentProxy)) plan.moveToMyProxies.add(id);
-            else plan.delete.add(id);
+            drop(plan, id, listId, listsOfProxy, pinned, currentProxy);
         }
         return plan;
+    }
+
+    /**
+     * Removing a whole list (the user deletes it): every membership ends, with the same rules as an entry that left
+     * the source. Proxies that are also in another list stay; pinned and current ones move to My Proxies.
+     */
+    public static Plan planRemoval(String listId, Collection<String> currentMembers,
+                                   Map<String, Set<String>> listsOfProxy, Set<String> pinned, String currentProxy) {
+        Plan plan = new Plan();
+        for (String id : new LinkedHashSet<>(currentMembers)) drop(plan, id, listId, listsOfProxy, pinned, currentProxy);
+        return plan;
+    }
+
+    private static void drop(Plan plan, String id, String listId, Map<String, Set<String>> listsOfProxy,
+                             Set<String> pinned, String currentProxy) {
+        plan.drop.add(id);
+        Set<String> lists = listsOfProxy.containsKey(id) ? listsOfProxy.get(id) : Collections.<String>emptySet();
+        for (String l : lists) {
+            if (!l.equals(listId)) return;                         // still in another list: it stays
+        }
+        if (pinned.contains(id) || id.equals(currentProxy)) plan.moveToMyProxies.add(id);
+        else plan.delete.add(id);
     }
 }
