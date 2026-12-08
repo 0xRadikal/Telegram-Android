@@ -128,6 +128,7 @@ def stop_recording(proc, name):
 
 SCREEN = [1080, 2340]
 APK_PATH = [None]
+RTL = [False]  # the screen mirrored (scenario rtl): pages swipe the other way
 
 
 def ui_nodes():
@@ -147,7 +148,7 @@ def ui_nodes():
                     continue
                 nodes.append({'text': n.get('text', ''), 'desc': n.get('content-desc', ''), 'cls': n.get('class', ''),
                               'clickable': n.get('clickable') == 'true', 'checked': n.get('checked') == 'true',
-                              'b': tuple(int(v) for v in m.groups())})
+                              'selected': n.get('selected') == 'true', 'b': tuple(int(v) for v in m.groups())})
             return nodes
         log('ui dump failed, attempt', attempt + 1)
         time.sleep(2)
@@ -618,75 +619,219 @@ def expect_texts(found, names):
     return t
 
 
-def scenario_ui(state, lc):
-    """M4 (PLAN §3.2-§3.4): the proxy screen's sections, the list screen, and the add-list dialog."""
-    found = {}
-    time.sleep(6)  # sections re-sort once the checks are done (R21)
-    screenshot('20-sections-top')
-    expect_texts(found, ['My Proxies', 'Raydikalx Top 100', 'fastest', 'Show all'])
-    swipe_up()
-    screenshot('21-sections-bottom')
-    expect_texts(found, ['Add Proxy List'])
-    rec = start_recording('ui', 170)
-    shell('input swipe 540 700 540 1900 300')  # back up a little
+def tab_node(nodes, label):
+    """A tab of the proxy screen (ViewPagerFixed.TabsView: its title, with the count, is its content description)."""
+    low = label.lower()
+    for n in nodes:
+        d = (n['desc'] or '').replace('\u00a0', ' ').strip().lower()
+        if d and low in d and not n['text'] and n['b'][3] - n['b'][1] < 260:
+            return n
+    return None
+
+
+def tab_count(n):
+    m = re.search(r'(\d+)$', (n['desc'] or '').strip()) if n else None
+    return int(m.group(1)) if m else None
+
+
+def selected_tab(nodes):
+    return next(((n['desc'] or '').replace('\u00a0', ' ') for n in nodes if n.get('selected') and n['desc'] and not n['text']), None)
+
+
+def tap_tab(label, name=None, attempts=4):
+    for _ in range(attempts):
+        n = tab_node(ui_nodes(), label)
+        if n is not None:
+            tap_timed(n)
+            log('tapped tab', repr(n['desc']), 'at', center(n))
+            time.sleep(1.8)
+            return n
+        time.sleep(1.5)
+    if name:
+        screenshot(name + '-notfound')
+    return None
+
+
+def long_press_tab(label):
+    n = tab_node(ui_nodes(), label)
+    if n is not None:
+        long_press(n)
+    return n
+
+
+def swipe_page(to_next=True):
+    """A horizontal swipe on the page, under the tabs: the next tab, or the one before."""
+    w, h = SCREEN
+    y = int(h * 0.75)
+    if to_next != RTL[0]:
+        shell(f'input swipe {int(w * 0.85)} {y} {int(w * 0.15)} {y} 250')
+    else:
+        shell(f'input swipe {int(w * 0.15)} {y} {int(w * 0.85)} {y} 250')
+    time.sleep(1.8)
+
+
+def page_to_top():
+    w, h = SCREEN
+    for _ in range(4):
+        shell(f'input swipe {w // 2} {int(h * 0.3)} {w // 2} {int(h * 0.9)} 150')
+        time.sleep(0.4)
     time.sleep(1)
-    r = {}
-    if tap_label('Show all', attempts=3, name='22-no-show-all') is not None:
-        time.sleep(2.5)
-        screenshot('22-list-screen')
-        expect_texts(found, ['Source', 'Updated', 'Online', 'Update Now', 'Share working', 'Sort', 'List order'])
-        if tap_label('Sort', attempts=3) is not None:
+
+
+PING_RX = re.compile(r'^\d+ ms$')
+
+
+def scenario_ui(state, lc):
+    """M4, R125: the proxy screen's tabs (one per list), a list's tab and its card, the tab menu, "+ New List"."""
+    found, r = {}, {}
+    time.sleep(6)  # the list's rows re-sort once the checks are done (R21)
+    nodes = ui_nodes()
+    screenshot('20-tabs-top')
+    tabs = {k: tab_node(nodes, k) for k in ('My Proxies', 'Raydikalx Top 100', 'New List')}
+    r['tabs'] = {k: (v['desc'] if v else None) for k, v in tabs.items()}
+    for k, v in tabs.items():
+        found['tab ' + k] = v is not None
+    r['list_tab_count'] = tab_count(tabs['Raydikalx Top 100'])
+    r['initial_tab'] = selected_tab(nodes)
+    rec = start_recording('tabs', 175)
+    tap_tab('Raydikalx Top 100', name='21-no-list-tab')
+    page_to_top()
+    screenshot('21-list-tab')
+    t = expect_texts(found, ['proxies', 'online', 'raw.githubusercontent.com', 'updated', 'Update', 'Share', 'Sort', 'to the fastest'])
+    r['card_stats'] = next((x for x in t if 'proxies' in x and 'online' in x), None)
+    r['card_source'] = next((x for x in t if 'raw.githubusercontent.com' in x), None)
+    r['ping_chips'] = len([x for x in t if PING_RX.match(x)])
+    found['ping at the row end'] = r['ping_chips'] > 0
+    r['selected_after_tap'] = selected_tab(ui_nodes())
+    before = current_key()
+    if tap_label('Connect to the fastest', attempts=2) is not None:
+        time.sleep(3)
+        r['before'] = before
+        r['after'] = current_key()
+        ranked = best_working(dump_state(read_prefs()[1], 'ui-fastest'))
+        r['after_rank'] = next((k for k, g in enumerate(ranked) if key_of_identity(g[2]) == r['after']), None)
+        screenshot('22-connected-fastest')
+    if tap_label('Sort', attempts=2, exact=True) is not None:
+        time.sleep(1.2)
+        screenshot('23-sort-menu')
+        expect_texts(found, ['By speed', 'List order'])
+        if tap_label('List order', attempts=2, exact=True) is not None:
             time.sleep(1.5)
-            screenshot('23-list-by-speed')
-            expect_texts(found, ['By speed'])
-        before = current_key()
-        t = tap_label('Connect to the fastest', attempts=2)
-        if t is not None:
-            time.sleep(3)
-            r['fastest_tapped'] = True
-            r['before'] = before
-            r['after'] = current_key()
-            ranked = best_working(dump_state(read_prefs()[1], 'ui-fastest'))
-            r['after_rank'] = next((k for k, g in enumerate(ranked) if key_of_identity(g[2]) == r['after']), None)
-            screenshot('23b-connected-fastest')
-        else:
-            r['fastest_tapped'] = False
-        if tap_label('Update Now', attempts=2) is not None:
-            time.sleep(4)
-            screenshot('25-update-now')
-            r['update_bulletin'] = [x for x in texts_now() if 'up to date' in x or 'updated' in x][:2]
-        for _ in range(18):
-            swipe_up()
-        screenshot('24-list-end')
-        expect_texts(found, ['Remove List'])
-        shell('input keyevent KEYCODE_BACK')
-        time.sleep(2)
+            screenshot('23b-list-order')
+            r['sort_desc_after'] = next((n['desc'] for n in ui_nodes() if (n['text'] or '') == 'Sort'), None)
+    if tap_label('Share', attempts=2, exact=True) is not None:
+        time.sleep(1.2)
+        screenshot('24-share-menu')
+        expect_texts(found, ['Share List Link', 'Share working proxies'])
+        if tap_label('Share List Link', attempts=2, exact=True) is not None:
+            time.sleep(2.5)
+            screenshot('24b-share-chooser')
+            r['shared_link'] = next((x for x in texts_now() if 'proxylist?url=' in x), None)
+            found['shared list link'] = bool(r['shared_link']) and r['shared_link'].startswith('https://t.me/proxylist?url=https%3A%2F%2F')
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(1.5)
+    if tap_label('Update', attempts=2, exact=True) is not None:
+        time.sleep(4)
+        screenshot('25-update')
+        r['update_bulletin'] = [x for x in texts_now() if 'up to date' in x or 'updated ·' in x or 'Proxies:' in x][:2]
     for _ in range(3):
         swipe_up()
-    if tap_label('Add Proxy List', attempts=3, name='26-no-add-row') is not None:
+    nodes = ui_nodes()
+    screenshot('26-tabs-pinned')
+    lt = tab_node(nodes, 'Raydikalx Top 100')
+    r['pinned_tab_top'] = lt['b'][1] if lt else None
+    found['tabs pinned under the header'] = lt is not None and lt['b'][1] < SCREEN[1] * 0.2
+    w, h = SCREEN
+    for _ in range(14):
+        shell(f'input swipe {w // 2} {int(h * 0.85)} {w // 2} {int(h * 0.15)} 120')
+        time.sleep(0.3)
+    time.sleep(1.5)
+    screenshot('27-list-end')
+    expect_texts(found, ['Remove List'])
+    swipe_page(to_next=False)
+    screenshot('28-my-proxies-tab')
+    expect_texts(found, ['Add Proxy'])
+    r['selected_after_swipe'] = selected_tab(ui_nodes())
+    found['swipe to My Proxies'] = (r['selected_after_swipe'] or '').startswith('My Proxies')
+    # "+ New List": a list of one's own, then its tab menu: Rename, Remove.
+    if tap_tab('New List', name='29-no-new-tab') is not None:
+        screenshot('29-new-list-menu')
+        expect_texts(found, ['Add Proxy List', 'Create a List'])
+        if tap_label('Create a List', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            shell('input text Temp%sList')
+            time.sleep(1)
+            tap_label('Create', attempts=2, exact=True)
+            time.sleep(3)
+            screenshot('30-new-list-tab')
+            nodes = ui_nodes()
+            r['new_tab'] = (tab_node(nodes, 'Temp List') or {}).get('desc')
+            r['new_tab_selected'] = (selected_tab(nodes) or '').startswith('Temp List')
+            expect_texts(found, ['No proxies yet', 'Your own list'])
+    if long_press_tab('Temp List') is not None:
+        screenshot('31-tab-menu')
+        t = texts_now()
+        r['tab_menu'] = [x for x in t if x in ('Update Now', 'Share', 'Rename List', 'Remove List')]
+        if tap_label('Rename List', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            shell('input keyevent KEYCODE_MOVE_END')
+            for _ in range(12):
+                shell('input keyevent KEYCODE_DEL')
+            shell('input text Temp%sTwo')
+            time.sleep(1)
+            tap_label('Save', attempts=2, exact=True)
+            time.sleep(2)
+            r['renamed_tab'] = (tab_node(ui_nodes(), 'Temp Two') or {}).get('desc')
+            screenshot('32-renamed-tab')
+        if long_press_tab('Temp Two') is not None and tap_label('Remove List', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            screenshot('33-remove-confirm')
+            tap_label('Remove List', attempts=2, exact=True)
+            time.sleep(2.5)
+            screenshot('34-removed-tab')
+            nodes = ui_nodes()
+            r['removed_tab_gone'] = tab_node(nodes, 'Temp Two') is None
+            r['selected_after_remove'] = selected_tab(nodes)
+    # "Add Proxy List" with a link of a list already added: the sheet's "Open List" shows its tab.
+    tap_tab('My Proxies')
+    if tap_tab('New List') is not None and tap_label('Add Proxy List', attempts=2, exact=True) is not None:
         time.sleep(1.5)
-        screenshot('26-add-list-dialog')
         url = urllib.parse.parse_qs(urllib.parse.urlsplit(LIST_LINK).query)['url'][0]
         shell("input text '" + url.replace("'", "") + "'")
         time.sleep(1)
-        screenshot('26b-add-list-typed')
         if tap_label('Next', attempts=2) is not None:
-            time.sleep(2.5)
-            screenshot('27-existing-list')
+            time.sleep(3)
+            screenshot('35-existing-list-sheet')
             nodes = ui_nodes()
-            r['existing_sheet'] = [x for x in ui_texts(nodes) if 'already' in x or 'Raydikalx' in x][:3]
+            r['existing_sheet'] = [x for x in ui_texts(nodes) if 'already' in x][:2]
             b = sheet_button(nodes)
-            if b is not None:  # "Open List" opens the list screen
+            if b is not None:
                 tap_timed(b)
                 time.sleep(2.5)
-                screenshot('28-opened-from-sheet')
-                r['opened_list_screen'] = any('Source' in x for x in texts_now())
-                shell('input keyevent KEYCODE_BACK')
-                time.sleep(1.5)
-    stop_recording(rec, 'ui')
+                screenshot('36-opened-from-sheet')
+                r['open_list_selected'] = (selected_tab(ui_nodes()) or '').startswith('Raydikalx Top 100')
+    # The url list's tab menu has Update Now.
+    if long_press_tab('Raydikalx Top 100') is not None:
+        screenshot('37-url-tab-menu')
+        r['url_tab_menu'] = [x for x in texts_now() if x in ('Update Now', 'Share', 'Rename List', 'Remove List')]
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1)
+    stop_recording(rec, 'tabs')
+    # Dark theme (Telegram follows the system on Android 10+).
+    shell('cmd uimode night yes')
+    time.sleep(4)
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    screenshot('38-dark-list-tab')
+    tap_tab('My Proxies')
+    screenshot('39-dark-my-proxies')
+    shell('cmd uimode night no')
+    time.sleep(3)
+    tap_tab('Raydikalx Top 100')
     r['found'] = found
     r['missing'] = [k for k, v in found.items() if not v]
-    step('ui', ok=not r['missing'], **r)
+    flags = [r.get(k) for k in ('new_tab_selected', 'removed_tab_gone', 'open_list_selected')]
+    step('ui', ok=not r['missing'] and all(f is True for f in flags), **r)
     return state
 
 
@@ -700,14 +845,13 @@ ADDR_RX = re.compile(r'^[A-Za-z0-9.-]+:\d+$')
 
 
 def first_list_proxy_row(nodes):
-    """The first proxy row of the first list section: an address between "...fastest" and "Show all"."""
+    """The first proxy row of a list's tab with an address for its title: below "Connect to the fastest"."""
     top = next((n['b'][3] for n in nodes if 'to the fastest' in (n['text'] or '')), None)
-    bottom = next((n['b'][1] for n in nodes if (n['text'] or '').startswith('Show all')), None)
-    if top is None or bottom is None:
+    if top is None:
         return None
     for n in nodes:
         t = (n['text'] or '').strip()
-        if ADDR_RX.match(t) and top < n['b'][1] < bottom:
+        if ADDR_RX.match(t) and n['b'][1] > top:
             return n
     return None
 
@@ -733,7 +877,9 @@ def scenario_menu(state, lc):
         t = texts_now()
         r['h1_row_name'] = any(x == 'Test Amsterdam' for x in t)
         r['h1_row_address'] = any(' · ' in x and ':' in x.split(' · ')[0] for x in t)
-    # H7: the menu of a list proxy.
+    # H7: the menu of a list proxy, on the list's tab.
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
     nodes = ui_nodes()
     row = first_list_proxy_row(nodes)
     if row is None:
@@ -773,9 +919,7 @@ def scenario_menu(state, lc):
                     time.sleep(0.3)
                     screenshot('36-copied')
                     # The copied text itself: pasted into the "Add Proxy List" field (KEYCODE_PASTE) and read back.
-                    for _ in range(3):
-                        swipe_up()
-                    if tap_label('Add Proxy List', attempts=2) is not None:
+                    if tap_tab('New List') is not None and tap_label('Add Proxy List', attempts=2, exact=True) is not None:
                         time.sleep(1.5)
                         shell('input keyevent 279')
                         time.sleep(1)
@@ -837,7 +981,10 @@ def fling(times):
 
 
 def scenario_perf(state, lc):
-    """M4 quality: 1000 proxies (5 lists of 200, SPEC limits) without lag; the dark theme of the new screens."""
+    """M4 quality: 1000 proxies (5 lists of 200, SPEC limits) without lag; the screen without lists (no tabs, R125);
+    the dark theme of the new screens."""
+    lst = the_list(state) if state else None
+    plain_link = link_of(lst['members'][0]['id']) if lst and lst.get('members') else None
     # A clean app (the cap is 1000 proxies, SPEC limits): data cleared, launched again, before login as before.
     shell(f'pm clear {PKG}')
     # pm clear also revokes the runtime permissions that install -g granted: without them the login screen asks
@@ -861,75 +1008,88 @@ def scenario_perf(state, lc):
         r['baseline_country_list'] = gfx()
         shell('input keyevent KEYCODE_BACK')
         time.sleep(1.5)
+    # No lists yet: no tabs, the screen people know, with "Add Proxy List" and "Create a List" (R125).
+    if plain_link:
+        connect_link(plain_link, '40a-plain-connect')  # the proxy button needs a proxy
+        time.sleep(3)
+        if open_proxy_screen() is not None:
+            time.sleep(3)
+            nodes = ui_nodes()
+            screenshot('40a-no-lists')
+            r['no_lists_tabs'] = tab_node(nodes, 'My Proxies') is not None
+            for _ in range(2):
+                swipe_up()
+            screenshot('40b-no-lists-bottom')
+            t = texts_now()
+            r['no_lists_rows'] = [x for x in t if x in ('Add Proxy', 'Add Proxy List', 'Create a List')]
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(2)
     r['added'] = [add_via_sheet(perf_link(i), f'perf-add-{i}') for i in range(1, 6)]
     state = dump_state(read_prefs()[1], 'perf-added')
     url_lists = [l for l in state.get('lists', []) if l.get('sourceType') == 'url']
     r['lists'] = len(url_lists)
     r['proxies'] = len({m['id'] for l in url_lists for m in l.get('members', [])})
-    first = the_list(state)['members'][0]['id']
-    connect_link(link_of(first), '40-perf-connect')  # the proxy button needs a proxy; these never answer
-    time.sleep(3)
+    if not plain_link:
+        first = the_list(state)['members'][0]['id']
+        connect_link(link_of(first), '40-perf-connect')  # the proxy button needs a proxy; these never answer
+        time.sleep(3)
     t_open = open_proxy_screen()
     r['screen_opened'] = t_open is not None
     time.sleep(8)
-    screenshot('40-perf-sections')
-    shell(f'dumpsys gfxinfo {PKG} reset')
-    fling(8)
-    r['main_screen'] = gfx()
-    shell('input swipe 540 600 540 1900 200')
-    time.sleep(1)
-    if tap_label('Show all', attempts=3) is not None:
+    nodes = ui_nodes()
+    screenshot('40-perf-tabs')
+    r['perf_tabs'] = [n['desc'] for n in nodes if n['desc'] and not n['text'] and 'Perf list' in n['desc']]
+    if tap_tab('Perf list 1') is not None:
         time.sleep(3)
         shell(f'dumpsys gfxinfo {PKG} reset')
         fling(15)
-        r['list_screen_200'] = gfx()
+        r['list_tab_200'] = gfx()
         screenshot('41-perf-list-scrolled')
-        shell('input keyevent KEYCODE_BACK')
-        time.sleep(2)
+        page_to_top()
+        shell(f'dumpsys gfxinfo {PKG} reset')
+        for k in range(8):
+            swipe_page(to_next=k < 4)
+        r['tab_swipes'] = gfx()
+        r['tab_after_swipes'] = selected_tab(ui_nodes())
     mem = shell(f'dumpsys meminfo {PKG}')
     m = re.search(r'TOTAL PSS:\s+(\d+)', mem) or re.search(r'TOTAL\s+(\d+)', mem)
     r['total_pss_kb'] = int(m.group(1)) if m else None
     # Dark theme: Telegram follows the system on Android 10+ (Theme: AUTO_NIGHT_TYPE_SYSTEM by default).
     shell('cmd uimode night yes')
     time.sleep(4)
-    screenshot('42-dark-sections')
-    if tap_label('Show all', attempts=3) is not None:
-        time.sleep(3)
-        screenshot('43-dark-list')
-        shell('input keyevent KEYCODE_BACK')
-        time.sleep(2)
+    screenshot('42-dark-tabs')
+    tap_tab('Perf list 2')
+    screenshot('43-dark-list-tab')
     view(perf_link(1))
     time.sleep(3)
     screenshot('44-dark-sheet')
     shell('input keyevent KEYCODE_BACK')
     shell('cmd uimode night no')
     time.sleep(2)
-    janky = [r.get(k, {}).get('Janky frames') for k in ('baseline_country_list', 'main_screen', 'list_screen_200')]
-    step('perf', ok=all(r['added']) and r['proxies'] >= 1000 and r['screen_opened'], janky=janky, **r)
+    janky = [r.get(k, {}).get('Janky frames') for k in ('baseline_country_list', 'list_tab_200', 'tab_swipes')]
+    step('perf', ok=all(r['added']) and r['proxies'] >= 1000 and r['screen_opened'] and len(r['perf_tabs']) == 5
+         and r.get('no_lists_tabs') is False, janky=janky, **r)
     return state
 
 
-def section_rows(nodes, title):
-    """Texts of the section whose header is `title`: from it to the next section header or the end."""
-    out, inside = [], False
-    for n in nodes:
-        t = (n['text'] or '').strip()
-        if t == title:
-            inside = True
-            continue
-        if inside and (t.startswith('Show all') or t in ('Add Proxy List', 'Create a List')):
-            break
-        if inside and t:
-            out.append(t)
-    return out
+def first_page_proxy_row(nodes):
+    """The first proxy row with an address for its title under a list's card (below its Sort button)."""
+    top = next((n['b'][3] for n in nodes if (n['text'] or '') == 'Sort'), 0)
+    return next((n for n in nodes if ADDR_RX.match((n['text'] or '').strip()) and n['b'][1] > top), None)
+
+
+VALUE_RX = re.compile(r'^[A-Za-z0-9.-]+:\d+ · ')
+
+
+def first_my_proxy_row(nodes):
+    """A proxy of My Proxies (Telegram's own rows): its address as the title, or a name over "address · status"."""
+    return next((n for n in nodes if ADDR_RX.match((n['text'] or '').strip()) or VALUE_RX.match((n['text'] or '').strip())), None)
 
 
 def scenario_manual(state, lc):
-    """M4, H8: a list of one's own: create it, add from a list proxy's menu and from My Proxies, take one out."""
+    """M4, H8: a list of one's own, as a tab: make it, add from a list proxy's menu and from My Proxies, take one out."""
     r = {}
-    for _ in range(4):
-        swipe_up()
-    if tap_label('Create a List', attempts=3, exact=True) is not None:
+    if tap_tab('New List', name='50-no-new-tab') is not None and tap_label('Create a List', attempts=2, exact=True) is not None:
         time.sleep(1.5)
         shell('input text Favorites')
         time.sleep(1)
@@ -939,10 +1099,11 @@ def scenario_manual(state, lc):
         screenshot('51-list-created')
         t = texts_now()
         r['created_bulletin'] = any('Favorites created' in x for x in t)
-        r['empty_row'] = any(x.startswith('No proxies yet') for x in t)
+        r['empty_hint'] = any(x.startswith('No proxies yet') for x in t)
+        r['favorites_selected'] = (selected_tab(ui_nodes()) or '').startswith('Favorites')
     # From a list proxy's menu.
-    shell('input swipe 540 600 540 1900 200')
-    time.sleep(1)
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
     nodes = ui_nodes()
     row = first_list_proxy_row(nodes)
     for _ in range(3):
@@ -963,11 +1124,10 @@ def scenario_manual(state, lc):
                 r['added_bulletin'] = any(x == 'Added to Favorites' for x in texts_now())
                 screenshot('53-added')
     # Several at once, from My Proxies' selection mode (Telegram's own long press there).
-    shell('input swipe 540 600 540 1900 200')
-    time.sleep(1)
-    nodes = ui_nodes()
-    my_top = next((n['b'][3] for n in nodes if (n['text'] or '') == 'My Proxies'), None)
-    my_row = next((n for n in nodes if my_top is not None and n['b'][1] > my_top and ADDR_RX.match((n['text'] or '').strip())), None)
+    tap_tab('My Proxies')
+    page_to_top()
+    my_row = first_my_proxy_row(ui_nodes())
+    r['my_row'] = my_row['text'] if my_row else None
     if my_row is not None:
         long_press(my_row)
         screenshot('54-selection')
@@ -980,28 +1140,24 @@ def scenario_manual(state, lc):
                 time.sleep(1.5)
                 r['selection_added'] = any('Favorites' in x and ('Added' in x or 'added' in x) for x in texts_now())
                 screenshot('55-selection-added')
-    # The list now holds proxies: its section shows them; take one out.
-    time.sleep(2)
-    for _ in range(2):
-        swipe_up()
+    # The tab of the list holds them now; take one out.
+    time.sleep(1)
+    tap_tab('Favorites')
+    page_to_top()
     nodes = ui_nodes()
-    fav = section_rows(nodes, 'Favorites')
-    r['favorites_rows'] = fav[:6]
-    # The same proxy can be in several sections: take the row that is inside the Favorites card (by position).
-    header = next((n for n in nodes if (n['text'] or '').strip() == 'Favorites'), None)
-    target = None
-    if header is not None:
-        below = [n for n in nodes if n['b'][1] > header['b'][3]]
-        ends = [n['b'][1] for n in below if (n['text'] or '').startswith('Show all') or (n['text'] or '') in ('Add Proxy List', 'Create a List')]
-        end = min(ends) if ends else 10 ** 6
-        target = next((n for n in below if n['b'][1] < end and ADDR_RX.match((n['text'] or '').strip())), None)
-    r['remove_target_y'] = target['b'][1] if target else None
+    r['favorites_tab'] = (tab_node(nodes, 'Favorites') or {}).get('desc')
+    before = tab_count(tab_node(nodes, 'Favorites'))
+    screenshot('56-favorites-tab')
+    target = first_page_proxy_row(nodes)
+    r['remove_target'] = target['text'] if target else None
     if target is not None:
         long_press(target)
         if tap_label('Remove from List', attempts=2, exact=True) is not None:
             time.sleep(2)
-            screenshot('56-removed-from-list')
-            r['after_remove'] = section_rows(ui_nodes(), 'Favorites')[:6]
+            screenshot('57-removed-from-list')
+            after = tab_count(tab_node(ui_nodes(), 'Favorites'))
+            r['count_before_after'] = [before, after]
+            r['removed_one'] = before is not None and after == before - 1
     flags = [v for v in r.values() if isinstance(v, bool)]
     step('manual', ok=bool(flags) and all(flags), **r)
     return state
@@ -1037,11 +1193,16 @@ def scenario_rtl(state, lc):
     time.sleep(4)
     screenshot('62-rtl-proxy-screen')
     r['texts'] = texts_now()[:16]
-    if tap_label('Show all', attempts=3) is not None:
-        time.sleep(3)
-        screenshot('63-rtl-list-screen')
-        shell('input keyevent KEYCODE_BACK')
-        time.sleep(1.5)
+    RTL[0] = True
+    if tap_tab('Perf list 1') is not None:
+        time.sleep(2)
+        screenshot('63-rtl-list-tab')
+        nodes = ui_nodes()
+        my, p1 = tab_node(nodes, 'Perf list 1'), tab_node(nodes, 'Perf list 2')
+        r['tabs_right_to_left'] = bool(my and p1 and p1['b'][0] < my['b'][0])
+        swipe_page(to_next=True)
+        r['rtl_swipe_selected'] = selected_tab(ui_nodes())
+        screenshot('63b-rtl-next-tab')
     view(perf_link(2))
     time.sleep(3)
     screenshot('64-rtl-sheet')
