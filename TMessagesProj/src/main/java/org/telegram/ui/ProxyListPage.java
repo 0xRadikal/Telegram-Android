@@ -576,12 +576,15 @@ public class ProxyListPage extends FrameLayout {
                 setButton(updateButton, R.drawable.msg_retry, getString(R.string.ProxyListUpdateShort));
                 order.add(updateButton);
             }
-            setButton(shareButton, R.drawable.msg_share, getString(R.string.ProxyListShareShort));
-            order.add(shareButton);
-            setButton(sortButton, isListOrder() ? R.drawable.msg_list : R.drawable.msg_speed, getString(R.string.ProxyListSort));
-            sortButton.setContentDescription(getString(R.string.ProxyListSort) + ": "
-                    + getString(isListOrder() ? R.string.ProxyListSortListOrder : R.string.ProxyListSortSpeed));
-            order.add(sortButton);
+            if (!members.isEmpty()) { // nothing to share or sort yet: the hint under the card says how to fill it
+                setButton(shareButton, R.drawable.msg_share, getString(R.string.ProxyListShareShort));
+                order.add(shareButton);
+                setButton(sortButton, isListOrder() ? R.drawable.msg_list : R.drawable.msg_speed, getString(R.string.ProxyListSort));
+                sortButton.setContentDescription(getString(R.string.ProxyListSort) + ": "
+                        + getString(isListOrder() ? R.string.ProxyListSortListOrder : R.string.ProxyListSortSpeed));
+                order.add(sortButton);
+            }
+            buttons.setVisibility(order.isEmpty() ? GONE : VISIBLE);
             if (LocaleController.isRTL) {
                 Collections.reverse(order); // this screen mirrors itself, as Telegram's own cells do
             }

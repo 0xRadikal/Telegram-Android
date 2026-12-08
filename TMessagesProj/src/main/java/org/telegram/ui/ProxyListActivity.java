@@ -171,6 +171,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private boolean listResortPending;
     private boolean tabsRefreshPending;
     private final String initialListId;
+    private final java.util.WeakHashMap<View, Integer> pageThemes = new java.util.WeakHashMap<>();
 
     public class TextDetailProxyCell extends FrameLayout implements Theme.Colorable {
 
@@ -844,11 +845,19 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     ? new MyProxiesPage(context)
                     : new ProxyListPage(context, ProxyListActivity.this, ProxyListActivity.this::connectTo);
             glassEngine.addScrolledView((RecyclerListView) pageList(page));
+            pageThemes.put(page, ThemeBind.generation());
             return page;
         }
 
         @Override
         public void bindView(View view, int position, int viewType) {
+            // A page the pager kept out of the view tree missed the theme switches since it was shown, as Telegram's
+            // menu overlay says of its closed items (SimpleActionBarMenuOverlay); pages are also reused across lists.
+            final int generation = ThemeBind.generation();
+            final Integer seen = pageThemes.put(view, generation);
+            if (seen != null && seen != generation) {
+                ThemeBind.updateTree(view, true);
+            }
             if (view instanceof MyProxiesPage) {
                 myPage = (MyProxiesPage) view;
             } else if (view instanceof ProxyListPage && position > 0 && position - 1 < pageLists.size()) {
