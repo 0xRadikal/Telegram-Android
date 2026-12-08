@@ -43,6 +43,7 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
     private int colorKey = -1;
     private String addressPrefix; // "server:port · " under a name (PLAN §3.2: same names stay told apart)
     private static final int PING_SPACE = 92; // dp kept free for the ping at the row's end
+    private int pingBackgroundColor; // the color of the ping's background drawable: a new one only when it changes
 
     public ProxyRowCell(Context context) {
         super(context);
@@ -160,7 +161,10 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         final int color = Theme.getColor(colorKey);
         valueTextView.setTextColor(color);
         pingView.setTextColor(color);
-        pingView.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(9), Theme.multAlpha(color, .12f)));
+        if (pingView.getBackground() == null || pingBackgroundColor != color) {
+            pingBackgroundColor = color;
+            pingView.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(9), Theme.multAlpha(color, .12f)));
+        }
         if (current) {
             if (checkDrawable == null) {
                 final Drawable d = ContextCompat.getDrawable(getContext(), R.drawable.proxy_check);

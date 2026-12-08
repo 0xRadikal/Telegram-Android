@@ -91,6 +91,14 @@ public class ProxyListPage extends FrameLayout {
     private SharedConfig.ProxyInfo fastest;
     private boolean resortPending;
     private CardView card;
+    private boolean countsUpdatePending;
+    // The card's counts follow the checks at most four times a second: a sweep of a big list reports many results.
+    private final Runnable updateCounts = () -> {
+        countsUpdatePending = false;
+        if (card != null && card.getParent() != null) {
+            card.updateCounts();
+        }
+    };
 
     public ProxyListPage(Context context, BaseFragment fragment, Delegate delegate) {
         super(context);
@@ -216,8 +224,9 @@ public class ProxyListPage extends FrameLayout {
                 ((ProxyRowCell) view).updateStatus();
             }
         });
-        if (card != null && card.getParent() != null) {
-            card.updateCounts();
+        if (!countsUpdatePending) {
+            countsUpdatePending = true;
+            AndroidUtilities.runOnUIThread(updateCounts, 250);
         }
         if (ProxyCheckScheduler.getInstance().isIdle()) {
             scheduleResort();

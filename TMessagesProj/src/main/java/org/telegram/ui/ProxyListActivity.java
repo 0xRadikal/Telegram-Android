@@ -1704,6 +1704,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
                     ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, false); // a row on screen
                     cell.setProxy(info);
+                    cell.updateStatus(); // a rebound row (another proxy, or a new name: "address · status") is not attached again
                     cell.setChecked(SharedConfig.currentProxy == info);
                     cell.setItemSelected(selectedItems.contains(proxyList.get(position - proxyStartRow)), false);
                     cell.setSelectionEnabled(!selectedItems.isEmpty(), false);
