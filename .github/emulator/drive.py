@@ -24,7 +24,7 @@ PKG = 'org.telegram.messenger.beta'
 ACTIVITY = 'org.telegram.ui.LaunchActivity'
 OUT = os.path.abspath(os.environ.get('OUT_DIR', 'out'))
 LIST_LINK = os.environ.get('LIST_LINK', '')
-SCENARIOS = [s.strip() for s in os.environ.get('SCENARIOS', 'sweep,failover,sticky').split(',') if s.strip()]
+SCENARIOS = [s.strip() for s in os.environ.get('SCENARIOS', 'sweep,failover,blip,sticky').split(',') if s.strip()]
 APK_DIR = os.environ.get('APK_DIR', 'apk')
 DUMP_CP = os.environ.get('DUMP_CP', 'build/dump')
 BLACKHOLE = '192.0.2.1'  # TEST-NET-1 (RFC 5737): never answers
@@ -220,9 +220,7 @@ def pref(xml, kind, name):
 
 def current_proxy(xml):
     return {'enabled': pref(xml, 'boolean', 'proxy_enabled') == 'true', 'ip': pref(xml, 'string', 'proxy_ip'),
-            'port': pref(xml, 'int', 'proxy_port'), 'secret': pref(xml, 'string', 'proxy_secret'),
-            'rotation': pref(xml, 'boolean', 'proxyRotationEnabled') == 'true',
-            'rotationTimeout': pref(xml, 'int', 'proxyRotationTimeout')}
+            'port': pref(xml, 'int', 'proxy_port'), 'secret': pref(xml, 'string', 'proxy_secret')}
 
 
 def proxy_key(p):
@@ -467,9 +465,14 @@ def best_working(state, exclude=()):
     return good
 
 
+def rotation_on():
+    """Auto-switch lives in SharedConfig's own file (userconfing.xml), not in mainconfig.xml."""
+    out = shell(f'run-as {PKG} cat shared_prefs/userconfing.xml')
+    return pref(out, 'boolean', 'proxyRotationEnabled') == 'true', pref(out, 'int', 'proxyRotationTimeout')
+
+
 def ensure_rotation_on():
-    ms, xml = read_prefs()
-    if current_proxy(xml)['rotation']:
+    if rotation_on()[0]:
         return True
     for a in range(3):
         nodes = ui_nodes()
@@ -477,8 +480,7 @@ def ensure_rotation_on():
         if n:
             tap_timed(n)
             time.sleep(1.5)
-            ms, xml = read_prefs()
-            if current_proxy(xml)['rotation']:
+            if rotation_on()[0]:
                 return True
         else:
             log('Auto-switch row not found; screen:', ui_texts(nodes)[:30])
@@ -497,6 +499,32 @@ def wait_switch(from_key, t0, timeout_s=180):
     return None, None
 
 
+APP_RX = r'proxy lists: (connection to the proxy dropped|auto-switch|check )'
+
+
+def app_events(lc, t0, until=None):
+    """The app's own auto-switch and check log lines since t0, as (ms after t0, text)."""
+    out = []
+    for t, line in lc.lines_since(t0, APP_RX):
+        if until is not None and t > until:
+            break
+        out.append((t - t0, line[line.index('proxy lists: ') + len('proxy lists: '):][:120]))
+    return out
+
+
+def current_key():
+    return proxy_key(current_proxy(read_prefs()[1]))
+
+
+def connect_good(lc, best_id, name):
+    """Makes the best proxy the current one and waits until it is connected; returns ms it took, or None."""
+    if current_key() == key_of_identity(best_id):
+        return 0
+    t = connect_link(link_of(best_id), name)
+    c = wait_connected(lc, t, 40) if t else None
+    return (c - t) if c and t else None
+
+
 def scenario_failover(state, lc):
     results = {}
     good = best_working(state)
@@ -505,8 +533,7 @@ def scenario_failover(state, lc):
         return state
     rot = ensure_rotation_on()
     screenshot('08-rotation-on')
-    ms, xml = read_prefs()
-    step('rotation', on=rot, timeout_index=current_proxy(xml)['rotationTimeout'])
+    step('rotation', on=rot, timeout_index=rotation_on()[1])
     best_id = good[0][2]
     s, server, port, _, _, secret = best_id.split('|')
     variants = [('blackhole', 'tg://proxy?server=%s&port=443&secret=%s' % (BLACKHOLE, BLACKHOLE_SECRET)),
@@ -515,41 +542,75 @@ def scenario_failover(state, lc):
                     secret[:2] + ('1' if secret[2] == '0' else '0') + secret[3:]))]
     for name, broken in variants:
         # Start from a working, connected proxy, so the broken one is a change from Connected to Connecting.
-        t_good = connect_link(link_of(best_id), f'09-{name}-good')
-        connected = wait_connected(lc, t_good, 40) if t_good else None
+        start_ms = connect_good(lc, best_id, f'09-{name}-good')
         time.sleep(3)
-        ms, xml = read_prefs()
-        good_key = proxy_key(current_proxy(xml))
         t0 = connect_link(broken, f'10-{name}-broken')
         if t0 is None:
             results[name] = {'ok': False, 'error': 'broken proxy not connected'}
             continue
         rec = start_recording(f'failover-{name}', 90)
         time.sleep(1.5)
-        ms, xml = read_prefs()
-        broken_key = proxy_key(current_proxy(xml))
+        broken_key = current_key()
         t_switch, cur = wait_switch(broken_key, t0, 180)
+        time.sleep(2)
         stop_recording(rec, f'failover-{name}')
         screenshot(f'11-{name}-after')
         states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0 - 1000, STATE_RX)]
-        r = {'ok': t_switch is not None, 'start_connected_ms': (connected - t_good) if connected and t_good else None,
-             'switch_ms': (t_switch - t0) if t_switch else None, 'state_changes': states[:20],
-             'switched_to': proxy_key(cur) if cur else None, 'was_good_key': good_key}
+        r = {'ok': t_switch is not None, 'start_connected_ms': start_ms, 'switch_ms': (t_switch - t0) if t_switch else None,
+             'switched_to': proxy_key(cur) if cur else None, 'state_changes': states[:16],
+             'app_log': app_events(lc, t0, (t_switch + 3000) if t_switch else None)[:40]}
         if cur:
             ranked = best_working(dump_state(read_prefs()[1], f'failover-{name}'))
             r['switched_to_rank'] = next((k for k, g in enumerate(ranked) if key_of_identity(g[2]) == proxy_key(cur)), None)
             r['working_candidates'] = len(ranked)
         results[name] = r
-        log('failover', name, json.dumps(r)[:400])
-        state = dump_state(read_prefs()[1], f'failover-{name}-end')
+        log('failover', name, json.dumps(r)[:600])
     step('failover', **results)
+    return dump_state(read_prefs()[1], 'failover-end')
+
+
+def airplane(on):
+    """Airplane mode on/off; returns how (or None if it did not take)."""
+    want = '1' if on else '0'
+    shell('cmd connectivity airplane-mode ' + ('enable' if on else 'disable'))
+    time.sleep(1)
+    if shell('settings get global airplane_mode_on').strip() == want:
+        return 'cmd connectivity'
+    shell(f'settings put global airplane_mode_on {want}')
+    shell(f'su 0 am broadcast -a android.intent.action.AIRPLANE_MODE --ez state {"true" if on else "false"}')
+    time.sleep(1)
+    return 'settings+broadcast' if shell('settings get global airplane_mode_on').strip() == want else None
+
+
+def scenario_blip(state, lc):
+    """A working proxy and a short network loss: the app must stay on it (one check of the current proxy at most)."""
+    good = best_working(state)
+    if not good:
+        step('blip', ok=False, error='no working proxy')
+        return state
+    connect_good(lc, good[0][2], '13-blip-good')
+    time.sleep(5)
+    before = current_key()
+    t0 = device_ms()
+    how_on = airplane(True)
+    time.sleep(3)
+    how_off = airplane(False)
+    time.sleep(40)
+    after = current_key()
+    screenshot('13-blip-after')
+    states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0, STATE_RX)]
+    step('blip', ok=before == after and how_on is not None, airplane_on=how_on, airplane_off=how_off, before=before,
+         after=after, state_changes=states[:16], app_log=app_events(lc, t0)[:30])
     return state
 
 
 def scenario_sticky(state, lc):
+    good = best_working(state)
+    if good:
+        connect_good(lc, good[0][2], '12-sticky-good')
+        time.sleep(5)
     ms, xml = read_prefs()
-    start = current_proxy(xml)
-    start_key = proxy_key(start)
+    start_key = proxy_key(current_proxy(xml))
     t0 = ms
     changes = []
     phases = [('foreground', 300), ('background', 120), ('foreground-again', 60)]
@@ -570,9 +631,11 @@ def scenario_sticky(state, lc):
             time.sleep(5)
         screenshot(f'12-sticky-{phase}')
     states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0, STATE_RX)]
-    checks = lc.lines_since(t0, r'engine proxy check \d+ on session')
-    step('sticky', ok=not changes, start=start_key, changes=changes, state_changes=states[:60],
-         proxy_checks_started=len(checks))
+    ev = app_events(lc, t0)
+    step('sticky', ok=not changes, start=start_key, changes=changes, state_changes=states[:40],
+         rounds=sum(1 for _, e in ev if e.startswith('auto-switch round (')),
+         round_ends=[e for _, e in ev if e.startswith('auto-switch round ended')][:20],
+         checks_started=sum(1 for _, e in ev if e.startswith('check ') and 'started' in e))
     return state
 
 
@@ -608,6 +671,8 @@ def main():
             state = scenario_sweep(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
+        if 'blip' in SCENARIOS:
+            state = scenario_blip(state, lc)
         if 'sticky' in SCENARIOS:
             state = scenario_sticky(state, lc)
     except Exception as e:
