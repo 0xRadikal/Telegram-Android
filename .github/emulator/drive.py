@@ -1057,7 +1057,12 @@ def scenario_perf(state, lc):
     nodes = ui_nodes()
     screenshot('40-perf-tabs')
     r['perf_tabs'] = [n['desc'] for n in nodes if n['desc'] and not n['text'] and 'Perf list' in n['desc']]
+    t_tab = device_ms()
     if tap_tab('Perf list 1') is not None:
+        # The sweep of the 1000 runs now: the card shows how far it is ("Checking… N/200") while checks are pending.
+        r['perf_card_checking'] = next((x for x in texts_now() if x.startswith('Checking')), None)
+        r['checks_around_tab'] = len(lc.lines_since(t_tab - 5000, r'engine proxy check'))
+        screenshot('40d-perf-list-checking')
         time.sleep(3)
         shell(f'dumpsys gfxinfo {PKG} reset')
         t_fling = device_ms()
