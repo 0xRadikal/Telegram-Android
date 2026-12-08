@@ -221,12 +221,17 @@ public class ProxyListPage extends FrameLayout {
                 ((ProxyRowCell) view).updateStatus();
             }
         });
+        scheduleCountsUpdate();
+        if (ProxyCheckScheduler.getInstance().isIdle()) {
+            scheduleResort();
+        }
+    }
+
+    /** Checks started (rows coming on screen) or finished: the card follows within a quarter of a second. */
+    private void scheduleCountsUpdate() {
         if (!countsUpdatePending) {
             countsUpdatePending = true;
             AndroidUtilities.runOnUIThread(updateCounts, 250);
-        }
-        if (ProxyCheckScheduler.getInstance().isIdle()) {
-            scheduleResort();
         }
     }
 
@@ -746,7 +751,9 @@ public class ProxyListPage extends FrameLayout {
                 }
                 case ROW_PROXY: {
                     final SharedConfig.ProxyInfo info = rowProxies.get(position);
-                    ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, false); // a row on screen
+                    if (ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, false)) { // a row on screen
+                        scheduleCountsUpdate(); // the card counts it as being checked too (run 48178592020)
+                    }
                     final boolean divider = position + 1 < rowKinds.size() && rowKinds.get(position + 1) == ROW_PROXY;
                     ((ProxyRowCell) holder.itemView).setProxy(info, ProxyListsController.displayName(info, listId), ProxyListsController.isPinned(info), divider);
                     break;
