@@ -283,43 +283,136 @@ public final class ProxyListsController {
         l.sourceValue = link.value;
         fetch(l, false, true, result -> {
             adding.remove(identity);
-            final ListsState.ListInfo raced = findList(link);
-            if (raced != null) {
-                callback.onResult(raced, true, null, ProxyListsStore.membersOf(raced.id).size());
-                return;
-            }
-            if (result.failure != null) {
-                callback.onResult(null, false, result.problem(), 0);
-                return;
-            }
-            if (result.ids.isEmpty()) {
-                callback.onResult(null, false, Problem.of(FetchPolicy.Failure.NOT_A_LIST), 0);
-                return;
-            }
-            if (countLists() >= Limits.MAX_LISTS) {
-                callback.onResult(null, false, Problem.of(FetchPolicy.Failure.LIST_CAP), 0);
-                return;
-            }
-            final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
-            int newProxies = 0;
-            for (String id : result.ids) {
-                if (!byId.containsKey(id)) {
-                    newProxies++;
-                }
-            }
-            if (SharedConfig.proxyList.size() + newProxies > Limits.MAX_TOTAL_PROXIES) {
-                callback.onResult(null, false, Problem.of(FetchPolicy.Failure.PROXY_CAP), 0); // §5.2: refused, with the reason
-                return;
-            }
-            ProxyListsStore.get().lists.add(l);
-            l.lastAttemptAt = System.currentTimeMillis();
-            apply(l, result, result.ids);
-            callback.onResult(l, false, null, ProxyListsStore.membersOf(l.id).size());
+            finishAdd(link, l, result, callback);
         });
         return () -> {
             nextGeneration(l.id); // the download goes on in the background, but its result is now stale and dropped
             adding.remove(identity);
         };
+    }
+
+    /** The second half of adding: the downloaded list is checked against the limits and applied (UI thread). */
+    private void finishAdd(ProxyListLink link, ListsState.ListInfo l, FetchResult result, AddCallback callback) {
+        final ListsState.ListInfo raced = findList(link);
+        if (raced != null) {
+            callback.onResult(raced, true, null, ProxyListsStore.membersOf(raced.id).size());
+            return;
+        }
+        if (result.failure != null) {
+            callback.onResult(null, false, result.problem(), 0);
+            return;
+        }
+        if (result.ids.isEmpty()) {
+            callback.onResult(null, false, Problem.of(FetchPolicy.Failure.NOT_A_LIST), 0);
+            return;
+        }
+        if (countLists() >= Limits.MAX_LISTS) {
+            callback.onResult(null, false, Problem.of(FetchPolicy.Failure.LIST_CAP), 0);
+            return;
+        }
+        final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
+        int newProxies = 0;
+        for (String id : result.ids) {
+            if (!byId.containsKey(id)) {
+                newProxies++;
+            }
+        }
+        if (SharedConfig.proxyList.size() + newProxies > Limits.MAX_TOTAL_PROXIES) {
+            callback.onResult(null, false, Problem.of(FetchPolicy.Failure.PROXY_CAP), 0); // §5.2: refused, with the reason
+            return;
+        }
+        ProxyListsStore.get().lists.add(l);
+        l.lastAttemptAt = System.currentTimeMillis();
+        apply(l, result, result.ids);
+        callback.onResult(l, false, null, ProxyListsStore.membersOf(l.id).size());
+    }
+
+    /** A downloaded list before it is added (PLAN §3.4): nothing is added, and no proxy is checked, until Add. */
+    public static final class Preview {
+        public final ProxyListLink link;
+        final ListsState.ListInfo list;
+        final FetchResult result;
+
+        Preview(ProxyListLink link, ListsState.ListInfo list, FetchResult result) {
+            this.link = link;
+            this.list = list;
+            this.result = result;
+        }
+
+        /** The link's name, else the list's own title, else its host. */
+        public String title() {
+            if (!TextUtils.isEmpty(link.name)) {
+                return link.name;
+            }
+            if (result.document != null && !TextUtils.isEmpty(result.document.meta.title)) {
+                return result.document.meta.title;
+            }
+            return hostOf(link.value);
+        }
+
+        public String host() {
+            return hostOf(link.value);
+        }
+
+        public int count() {
+            return result.ids.size();
+        }
+
+        /** The first proxies, as the list names them, or their addresses. */
+        public List<String> sample(int max) {
+            final List<String> out = new ArrayList<>();
+            for (String id : result.ids) {
+                if (out.size() >= max) {
+                    break;
+                }
+                final ListDocument.Entry entry = result.entries.get(id);
+                final ProxySettings settings = result.settings.get(id);
+                if (entry != null && !TextUtils.isEmpty(entry.link.name)) {
+                    out.add(entry.link.name);
+                } else if (settings != null) {
+                    out.add(settings.getType() == ProxySettings.Type.WEB ? settings.getAddress() : settings.getAddress() + ":" + settings.getPort());
+                }
+            }
+            return out;
+        }
+    }
+
+    public interface PreviewCallback {
+        /** Exactly one of preview (ready to add), existing (already added) and problem is set. */
+        void onResult(Preview preview, ListsState.ListInfo existing, Problem problem);
+    }
+
+    /** Downloads a list for the add sheet without adding it (UI thread). @return a canceller, or null if done at once */
+    public Runnable preview(ProxyListLink link, PreviewCallback callback) {
+        final ListsState.ListInfo existing = findList(link);
+        if (existing != null) {
+            callback.onResult(null, existing, null);
+            return null;
+        }
+        if (countLists() >= Limits.MAX_LISTS) {
+            callback.onResult(null, null, Problem.of(FetchPolicy.Failure.LIST_CAP));
+            return null;
+        }
+        final ListsState.ListInfo l = new ListsState.ListInfo();
+        l.id = "l" + UUID.randomUUID().toString().replace("-", "");
+        l.title = link.name;
+        l.sourceType = "url";
+        l.sourceValue = link.value;
+        fetch(l, false, true, result -> {
+            if (result.failure != null) {
+                callback.onResult(null, null, result.problem());
+            } else if (result.ids.isEmpty()) {
+                callback.onResult(null, null, Problem.of(FetchPolicy.Failure.NOT_A_LIST));
+            } else {
+                callback.onResult(new Preview(link, l, result), null, null);
+            }
+        });
+        return () -> nextGeneration(l.id);
+    }
+
+    /** Adds a list the user saw in the add sheet, from that same download (UI thread). */
+    public void addPreviewed(Preview preview, AddCallback callback) {
+        finishAdd(preview.link, preview.list, preview.result, callback);
     }
 
     /** Refreshes one URL list (UI thread). A manual "Update now" is debounced (§5.1). */
@@ -885,6 +978,9 @@ public final class ProxyListsController {
 
     /** Called for a list link before the proxy-link parser (SPEC §3, R29); works before login for URL sources. */
     public static void showAddListAlert(Activity activity, ProxyListLink link) {
+        if (activity != null && link != null && org.telegram.ui.Components.ProxyListAddSheet.show(link)) {
+            return; // M4: the sheet with a preview (PLAN §3.4); the dialog below stays for when no screen is up
+        }
         if (activity == null) {
             return;
         }

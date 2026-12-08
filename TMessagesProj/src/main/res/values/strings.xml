@@ -12193,4 +12193,9 @@
     <string name="ProxyListSortSpeed">By speed</string>
     <string name="ProxyListSortListOrder">List order</string>
     <string name="ProxyListShareWorking">Share working proxies (%1$d)</string>
+    <string name="ProxyListMore">… and %1$d more</string>
+    <string name="ProxyListConsent">Telegram will update this list from %1$s and check its proxies. Checking a proxy shows your IP address to its owner.</string>
+    <string name="ProxyListAddCount">Add %1$d Proxies</string>
+    <string name="ProxyListOpen">Open List</string>
+    <string name="ProxyListCountFrom">%1$d proxies · from %2$s</string>
 </resources>
