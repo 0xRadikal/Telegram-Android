@@ -1,0 +1,80 @@
+import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.StateCodec;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Emulator test tool (not part of the app): prints the Proxy Lists state saved in a copy of the app's
+ * shared_prefs/mainconfig.xml ("proxy_lists_v1", Base64 of StateCodec) as JSON, decoded by the app's own core code.
+ * Usage: java -cp build/dump DumpState mainconfig.xml
+ */
+public final class DumpState {
+    public static void main(String[] args) throws Exception {
+        String xml = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);
+        Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
+        if (!m.find()) {
+            System.out.println("{\"present\":false}");
+            return;
+        }
+        ListsState s = StateCodec.decode(Base64.getDecoder().decode(m.group(1).trim()));
+        if (s == null) {
+            System.out.println("{\"present\":true,\"readable\":false}");
+            return;
+        }
+        StringBuilder b = new StringBuilder("{\"present\":true,\"readable\":true,\"lists\":[");
+        for (int i = 0; i < s.lists.size(); i++) {
+            ListsState.ListInfo l = s.lists.get(i);
+            if (i > 0) b.append(',');
+            b.append("{\"id\":").append(q(l.id)).append(",\"sourceType\":").append(q(l.sourceType))
+                    .append(",\"sourceValue\":").append(q(l.sourceValue)).append(",\"title\":").append(q(l.title))
+                    .append(",\"providerTitle\":").append(q(l.providerTitle))
+                    .append(",\"lastUpdatedAt\":").append(l.lastUpdatedAt).append(",\"lastAttemptAt\":").append(l.lastAttemptAt)
+                    .append(",\"lastError\":").append(q(l.lastError)).append(",\"failStreak\":").append(l.failStreak);
+            List<ListsState.Membership> ms = new ArrayList<>();
+            for (ListsState.Membership x : s.memberships) {
+                if (x.listId.equals(l.id)) ms.add(x);
+            }
+            ms.sort(Comparator.comparingInt(x -> x.position));
+            b.append(",\"members\":[");
+            for (int j = 0; j < ms.size(); j++) {
+                if (j > 0) b.append(',');
+                b.append("{\"id\":").append(q(ms.get(j).proxyId)).append(",\"country\":").append(q(ms.get(j).country))
+                        .append(",\"name\":").append(q(ms.get(j).providerName)).append('}');
+            }
+            b.append("]}");
+        }
+        b.append("],\"proxies\":{");
+        boolean first = true;
+        for (Map.Entry<String, ListsState.ProxyMeta> e : s.proxies.entrySet()) {
+            ListsState.ProxyMeta p = e.getValue();
+            if (!first) b.append(',');
+            first = false;
+            b.append(q(e.getKey())).append(":{\"lastCheckAt\":").append(p.lastCheckAt).append(",\"lastOkAt\":").append(p.lastOkAt)
+                    .append(",\"latency\":").append(p.lastGoodLatencyMs).append(",\"failStreak\":").append(p.failStreak)
+                    .append(",\"pinned\":").append(p.pinned).append('}');
+        }
+        b.append("}}");
+        System.out.println(b);
+    }
+
+    private static String q(String s) {
+        if (s == null) return "null";
+        StringBuilder b = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\\') b.append('\\').append(c);
+            else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+            else b.append(c);
+        }
+        return b.append('"').toString();
+    }
+}

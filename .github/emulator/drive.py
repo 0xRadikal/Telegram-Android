@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""Drives the Proxy Lists debug build of Telegram on an Android emulator and measures, on the device's own clock:
+  sweep    - time from opening the proxy screen until every proxy of the list has a check result;
+  failover - time from connecting to a broken proxy (no answer / wrong secret) until Auto-switch picks a working one;
+  sticky   - whether a working proxy is kept: 5 min on screen, then 2 min in the background, then 1 min on screen.
+Everything is read from the app itself: its saved state (shared_prefs via run-as, decoded by DumpState with the app's
+own core code) and its debug log (logcat). Writes out/: results.json, summary.md, driver.log, logcat, screenshots,
+screen recordings, state copies. Pre-login only: no Telegram account is used.
+
+Environment: LIST_LINK (tg://proxylist?... link), SCENARIOS (comma list), APK_DIR, DUMP_CP (DumpState classpath)."""
+import glob
+import gzip
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+PKG = 'org.telegram.messenger.beta'
+ACTIVITY = 'org.telegram.ui.LaunchActivity'
+OUT = os.path.abspath(os.environ.get('OUT_DIR', 'out'))
+LIST_LINK = os.environ.get('LIST_LINK', '')
+SCENARIOS = [s.strip() for s in os.environ.get('SCENARIOS', 'sweep,failover,sticky').split(',') if s.strip()]
+APK_DIR = os.environ.get('APK_DIR', 'apk')
+DUMP_CP = os.environ.get('DUMP_CP', 'build/dump')
+BLACKHOLE = '192.0.2.1'  # TEST-NET-1 (RFC 5737): never answers
+BLACKHOLE_SECRET = 'dd0123456789abcdef0123456789abcdef'
+
+os.makedirs(OUT, exist_ok=True)
+RESULTS = {'started': time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime()), 'scenarios': SCENARIOS, 'steps': []}
+_logf = open(os.path.join(OUT, 'driver.log'), 'a', encoding='utf-8')
+
+
+def log(*parts):
+    line = time.strftime('%H:%M:%S ') + ' '.join(str(p) for p in parts)
+    print(line, flush=True)
+    _logf.write(line + '\n')
+    _logf.flush()
+
+
+def save_results():
+    with open(os.path.join(OUT, 'results.json'), 'w', encoding='utf-8') as f:
+        json.dump(RESULTS, f, indent=1, ensure_ascii=False)
+
+
+def step(name, **data):
+    data['step'] = name
+    RESULTS['steps'].append(data)
+    log('STEP', name, json.dumps(data, ensure_ascii=False)[:600])
+    save_results()
+
+
+# ---------------------------------------------------------------- adb
+
+def adb(*args, timeout=60):
+    try:
+        return subprocess.run(['adb', *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log('adb timeout:', ' '.join(args)[:200])
+        return subprocess.CompletedProcess(args, 124, b'', b'timeout')
+
+
+def shell(cmd, timeout=60):
+    r = adb('shell', cmd, timeout=timeout)
+    return r.stdout.decode('utf-8', 'replace')
+
+
+NANO_DATE = None
+
+
+def device_ms():
+    """Device wall clock in ms (the clock of the app's lastCheckAt)."""
+    global NANO_DATE
+    if NANO_DATE is None:
+        out = shell('date +%s%N').strip()
+        NANO_DATE = out.isdigit() and len(out) >= 18
+        log('device date +%s%N:', out, '-> nanosecond clock' if NANO_DATE else '-> second clock')
+    if NANO_DATE:
+        return int(shell('date +%s%N').strip()) // 1_000_000
+    return int(shell('date +%s').strip()) * 1000 + 500
+
+
+def shell_timed(cmd, timeout=60):
+    """Runs cmd on the device right after reading the device clock; returns (ms, output of cmd)."""
+    fmt = '%s%N' if NANO_DATE else '%s'
+    out = shell(f'date +{fmt}; {cmd}', timeout=timeout)
+    first, _, rest = out.partition('\n')
+    first = first.strip()
+    ms = int(first) // 1_000_000 if NANO_DATE else int(first) * 1000 + 500
+    return ms, rest
+
+
+def screenshot(name):
+    r = adb('exec-out', 'screencap', '-p', timeout=30)
+    if r.returncode == 0 and r.stdout[:4] == b'\x89PNG':
+        with open(os.path.join(OUT, name + '.png'), 'wb') as f:
+            f.write(r.stdout)
+    else:
+        log('screenshot failed:', name)
+
+
+def start_recording(name, seconds=180):
+    return subprocess.Popen(['adb', 'shell', 'screenrecord', '--time-limit', str(seconds), '--bit-rate', '1500000',
+                             '--size', '540x1170', f'/sdcard/{name}.mp4'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_recording(proc, name):
+    if proc is None:
+        return
+    if proc.poll() is None:
+        shell('pkill -INT screenrecord')
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    time.sleep(2)
+    adb('pull', f'/sdcard/{name}.mp4', os.path.join(OUT, name + '.mp4'), timeout=120)
+    shell(f'rm -f /sdcard/{name}.mp4')
+
+
+# ---------------------------------------------------------------- UI
+
+SCREEN = [1080, 2340]
+
+
+def ui_nodes():
+    for attempt in range(3):
+        out = shell('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml', timeout=60)
+        i = out.find('<?xml')
+        if i >= 0 and '</hierarchy>' in out:
+            try:
+                root = ET.fromstring(out[i:out.rindex('</hierarchy>') + len('</hierarchy>')])
+            except ET.ParseError as e:
+                log('ui dump parse error:', e)
+                continue
+            nodes = []
+            for n in root.iter('node'):
+                m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds', ''))
+                if not m:
+                    continue
+                nodes.append({'text': n.get('text', ''), 'desc': n.get('content-desc', ''), 'cls': n.get('class', ''),
+                              'clickable': n.get('clickable') == 'true', 'checked': n.get('checked') == 'true',
+                              'b': tuple(int(v) for v in m.groups())})
+            return nodes
+        log('ui dump failed, attempt', attempt + 1)
+        time.sleep(2)
+    return []
+
+
+def ui_texts(nodes):
+    return [x for x in ((n['text'] or n['desc']).strip() for n in nodes) if x]
+
+
+def find(nodes, *labels, exact=False):
+    for label in labels:
+        low = label.lower()
+        for n in nodes:
+            for v in (n['text'], n['desc']):
+                v = (v or '').strip().lower()
+                if v and (v == low if exact else low in v):
+                    return n
+    return None
+
+
+def center(n):
+    x1, y1, x2, y2 = n['b']
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def tap_timed(n):
+    x, y = center(n)
+    ms, _ = shell_timed(f'input tap {x} {y}')
+    return ms
+
+
+def tap_label(*labels, attempts=4, wait=2.0, name=None):
+    for a in range(attempts):
+        nodes = ui_nodes()
+        n = find(nodes, *labels)
+        if n:
+            ms = tap_timed(n)
+            log('tapped', repr(n['text'] or n['desc']), 'at', center(n))
+            return ms
+        log('not found yet:', labels, '| screen:', ui_texts(nodes)[:25])
+        time.sleep(wait)
+    if name:
+        screenshot(name + '-notfound')
+    return None
+
+
+def view(link):
+    q = "'" + link.replace("'", "'\\''") + "'"
+    out = shell(f'am start -W -a android.intent.action.VIEW -d {q} -n {PKG}/{ACTIVITY}', timeout=60)
+    if 'Error' in out:
+        log('am start error:', out.strip()[:300])
+
+
+# ---------------------------------------------------------------- app state
+
+def read_prefs():
+    """(device ms, mainconfig.xml text) read in one shell call."""
+    ms, xml = shell_timed(f'run-as {PKG} cat shared_prefs/mainconfig.xml', timeout=60)
+    if '<map' not in xml:
+        log('mainconfig.xml not readable:', xml.strip()[:200])
+    return ms, xml
+
+
+def pref(xml, kind, name):
+    m = re.search(r'<%s name="%s"(?: value="([^"]*)")?\s*/?>(?:([^<]*)</%s>)?' % (kind, re.escape(name), kind), xml)
+    if not m:
+        return None
+    v = m.group(1) if m.group(1) is not None else (m.group(2) or '')
+    return v.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&#39;', "'")
+
+
+def current_proxy(xml):
+    return {'enabled': pref(xml, 'boolean', 'proxy_enabled') == 'true', 'ip': pref(xml, 'string', 'proxy_ip'),
+            'port': pref(xml, 'int', 'proxy_port'), 'secret': pref(xml, 'string', 'proxy_secret'),
+            'rotation': pref(xml, 'boolean', 'proxyRotationEnabled') == 'true',
+            'rotationTimeout': pref(xml, 'int', 'proxyRotationTimeout')}
+
+
+def proxy_key(p):
+    return f"{p.get('ip')}:{p.get('port')}:{(p.get('secret') or '')[:6]}"
+
+
+def key_of_identity(identity):
+    t, server, port, user, pw, secret = identity.split('|')
+    return proxy_key({'ip': server, 'port': port, 'secret': secret})
+
+
+_dump_n = [0]
+
+
+def dump_state(xml, tag):
+    _dump_n[0] += 1
+    path = os.path.join(OUT, 'state', f'{_dump_n[0]:03d}-{tag}.xml')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(xml)
+    r = subprocess.run(['java', '-cp', DUMP_CP, 'DumpState', path], capture_output=True, timeout=60)
+    try:
+        return json.loads(r.stdout.decode('utf-8'))
+    except ValueError:
+        log('DumpState failed:', r.stderr.decode('utf-8', 'replace')[:500])
+        return {'present': False}
+
+
+def the_list(state):
+    for l in state.get('lists', []):
+        if l.get('sourceType') == 'url':
+            return l
+    return None
+
+
+def link_of(identity):
+    t, server, port, user, pw, secret = identity.split('|')
+    if t != 'mtproto':
+        return None
+    return 'tg://proxy?server=%s&port=%s&secret=%s' % (urllib.parse.quote(server, safe=''), port, secret)
+
+
+# ---------------------------------------------------------------- logcat
+
+class Logcat:
+    def __init__(self):
+        adb('logcat', '-c')
+        self.path = os.path.join(OUT, 'logcat.txt')
+        self.f = open(self.path, 'wb')
+        self.proc = subprocess.Popen(['adb', 'logcat', '-v', 'threadtime', '-v', 'epoch'], stdout=self.f,
+                                     stderr=subprocess.DEVNULL)
+
+    def lines_since(self, ms, pattern):
+        """(epoch ms, line) of every line at or after ms that matches pattern."""
+        self.f.flush()
+        out = []
+        rx = re.compile(pattern)
+        with open(self.path, 'rb') as f:
+            for raw in f:
+                line = raw.decode('utf-8', 'replace').rstrip('\n')
+                m = re.match(r'\s*(\d+)\.(\d{3})\s', line)
+                if not m:
+                    continue
+                t = int(m.group(1)) * 1000 + int(m.group(2))
+                if t >= ms and rx.search(line):
+                    out.append((t, line))
+        return out
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.f.close()
+
+
+STATE_RX = r'connection state (\d) -> (\d)'
+
+
+def wait_connected(lc, since, timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        hits = lc.lines_since(since, STATE_RX)
+        if hits and re.search(STATE_RX, hits[-1][1]).group(2) == '3':
+            return hits[-1][0]
+        time.sleep(1)
+    return None
+
+
+# ---------------------------------------------------------------- scenarios
+
+def setup(lc_holder):
+    device_ms()  # picks the clock format before any timed call
+    step('device', abilist=shell('getprop ro.product.cpu.abilist').strip(),
+         bridge=shell('getprop ro.dalvik.vm.native.bridge').strip(),
+         android=shell('getprop ro.build.version.release').strip(), size=shell('wm size').strip())
+    m = re.search(r'(\d+)x(\d+)', shell('wm size'))
+    if m:
+        SCREEN[0], SCREEN[1] = int(m.group(1)), int(m.group(2))
+    apks = sorted(glob.glob(os.path.join(APK_DIR, '**', '*.apk'), recursive=True))
+    if not apks:
+        raise RuntimeError('no APK in ' + APK_DIR)
+    r = adb('install', '-r', '-g', apks[0], timeout=300)
+    out = (r.stdout + r.stderr).decode('utf-8', 'replace').strip()
+    step('install', apk=os.path.basename(apks[0]), output=out[-300:])
+    if 'Success' not in out:
+        raise RuntimeError('install failed: ' + out[-300:])
+    lc = Logcat()
+    lc_holder.append(lc)
+    t0 = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    connected = wait_connected(lc, t0, timeout=60)
+    engine = bool(lc.lines_since(t0, r'engine (connection state|sessions|temporary key|proxy check)'))
+    screenshot('01-launch')
+    step('launch', connected_after_ms=(connected - t0) if connected else None, engine_mode=engine)
+    tapped = tap_label('Start Messaging', attempts=5, name='02-intro')
+    time.sleep(4)
+    screenshot('02-login')
+    step('start-messaging', tapped=tapped is not None)
+    return lc
+
+
+def add_list():
+    t0 = device_ms()
+    view(LIST_LINK)
+    time.sleep(3)
+    screenshot('03-add-list-alert')
+    tapped = tap_label('Add List', name='03-add-list')
+    result = {'tapped': tapped is not None}
+    deadline = time.time() + 120
+    state = {}
+    while time.time() < deadline:
+        ms, xml = read_prefs()
+        state = dump_state(xml, 'add')
+        lst = the_list(state)
+        if lst and lst.get('members'):
+            result.update(ok=True, ms_after_tap=ms - tapped if tapped else None, proxies=len(lst['members']),
+                          title=lst.get('title') or lst.get('providerTitle'))
+            break
+        texts = ui_texts(ui_nodes())
+        bad = [t for t in texts if "Can't add" in t or 'Can’t add' in t]
+        if bad:
+            result.update(ok=False, error=bad[0])
+            break
+        time.sleep(3)
+    screenshot('04-add-list-result')
+    step('add-list', **result)
+    return state if result.get('ok') else None
+
+
+def connect_link(link, name):
+    view(link)
+    time.sleep(2.5)
+    screenshot(name)
+    nodes = ui_nodes()
+    n = find(nodes, 'Connect Proxy')
+    if n is None:
+        # ButtonWithCounterView exposes no text (Button class only): the sheet's only Button.
+        buttons = [x for x in nodes if x['cls'] == 'android.widget.Button' and x['clickable']]
+        n = buttons[-1] if buttons else None
+    if n is None:
+        log('Connect Proxy button not found; screen:', ui_texts(nodes)[:30])
+        return None
+    return tap_timed(n)
+
+
+def open_proxy_screen():
+    nodes = ui_nodes()
+    w, h = SCREEN
+    cands = [n for n in nodes if n['clickable'] and n['cls'].endswith('ImageView')
+             and center(n)[0] > w * 0.75 and center(n)[1] < h * 0.15]
+    if not cands:
+        log('proxy button not found; screen:', ui_texts(nodes)[:30])
+        screenshot('05-no-proxy-button')
+        return None
+    return tap_timed(sorted(cands, key=lambda n: -center(n)[0])[0])
+
+
+def scenario_sweep(state, lc):
+    lst = the_list(state)
+    members = [m['id'] for m in lst['members']]
+    first_link = next((link_of(i) for i in members if link_of(i)), None)
+    t_connect = connect_link(first_link, '05-connect-first')
+    time.sleep(3)
+    screenshot('05-login-with-proxy')
+    t0 = open_proxy_screen()
+    if t0 is None:
+        step('sweep', ok=False, error='proxy screen not opened')
+        return state
+    rec = start_recording('sweep', 180)
+    timeline = []
+    deadline = time.time() + 12 * 60
+    shot = 0
+    while True:
+        ms, xml = read_prefs()
+        state = dump_state(xml, 'sweep')
+        prox = state.get('proxies', {})
+        done = [i for i in members if prox.get(i, {}).get('lastCheckAt', 0) >= t0]
+        ok = [i for i in done if prox[i]['lastOkAt'] == prox[i]['lastCheckAt'] and prox[i]['latency'] >= 0]
+        timeline.append({'t': ms - t0, 'checked': len(done), 'ok': len(ok)})
+        log(f'sweep +{(ms - t0) / 1000:.1f}s: checked {len(done)}/{len(members)}, ok {len(ok)}')
+        if (ms - t0) // 15000 >= shot and shot < 12:
+            screenshot(f'06-sweep-{shot:02d}')
+            shot += 1
+        if len(done) == len(members) or time.time() > deadline:
+            break
+        time.sleep(5)
+    time.sleep(4)  # the scheduler saves 3 s after its last result
+    ms, xml = read_prefs()
+    state = dump_state(xml, 'sweep-final')
+    stop_recording(rec, 'sweep')
+    screenshot('07-sweep-done')
+    prox = state.get('proxies', {})
+    times = sorted(prox[i]['lastCheckAt'] - t0 for i in members if prox.get(i, {}).get('lastCheckAt', 0) >= t0)
+    oks = [i for i in members if prox.get(i, {}).get('lastCheckAt', 0) >= t0
+           and prox[i]['lastOkAt'] == prox[i]['lastCheckAt'] and prox[i]['latency'] >= 0]
+    lat = sorted(prox[i]['latency'] for i in oks)
+
+    def pct(p):
+        return times[min(len(times) - 1, int(len(times) * p))] if times else None
+    checks = lc.lines_since(t0, r'engine proxy check')
+    step('sweep', ok=len(times) == len(members), proxies=len(members), checked=len(times), working=len(oks),
+         first_result_ms=times[0] if times else None, p50_ms=pct(0.5), p90_ms=pct(0.9),
+         all_ms=times[-1] if len(times) == len(members) else None,
+         latency_ms={'min': lat[0], 'median': lat[len(lat) // 2], 'max': lat[-1]} if lat else None,
+         engine_check_log_lines=len(checks), connect_first_tap=t_connect is not None, timeline=timeline)
+    return state
+
+
+def best_working(state, exclude=()):
+    lst = the_list(state)
+    prox = state.get('proxies', {})
+    now = device_ms()
+    good = []
+    for m in lst['members']:
+        p = prox.get(m['id'])
+        if p and p['lastOkAt'] == p['lastCheckAt'] and p['latency'] >= 0 and link_of(m['id']) and m['id'] not in exclude:
+            good.append((p['latency'], now - p['lastCheckAt'], m['id']))
+    good.sort()
+    return good
+
+
+def ensure_rotation_on():
+    ms, xml = read_prefs()
+    if current_proxy(xml)['rotation']:
+        return True
+    for a in range(3):
+        nodes = ui_nodes()
+        n = find(nodes, 'Auto-switch proxies')
+        if n:
+            tap_timed(n)
+            time.sleep(1.5)
+            ms, xml = read_prefs()
+            if current_proxy(xml)['rotation']:
+                return True
+        else:
+            log('Auto-switch row not found; screen:', ui_texts(nodes)[:30])
+        time.sleep(2)
+    return False
+
+
+def wait_switch(from_key, t0, timeout_s=180):
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        ms, xml = read_prefs()
+        cur = current_proxy(xml)
+        if proxy_key(cur) != from_key:
+            return ms, cur
+        time.sleep(1)
+    return None, None
+
+
+def scenario_failover(state, lc):
+    results = {}
+    good = best_working(state)
+    if not good:
+        step('failover', ok=False, error='no working proxy after the sweep')
+        return state
+    rot = ensure_rotation_on()
+    screenshot('08-rotation-on')
+    ms, xml = read_prefs()
+    step('rotation', on=rot, timeout_index=current_proxy(xml)['rotationTimeout'])
+    best_id = good[0][2]
+    s, server, port, _, _, secret = best_id.split('|')
+    variants = [('blackhole', 'tg://proxy?server=%s&port=443&secret=%s' % (BLACKHOLE, BLACKHOLE_SECRET)),
+                ('wrong-secret', 'tg://proxy?server=%s&port=%s&secret=%s' % (
+                    urllib.parse.quote(server, safe=''), port,
+                    secret[:2] + ('1' if secret[2] == '0' else '0') + secret[3:]))]
+    for name, broken in variants:
+        # Start from a working, connected proxy, so the broken one is a change from Connected to Connecting.
+        t_good = connect_link(link_of(best_id), f'09-{name}-good')
+        connected = wait_connected(lc, t_good, 40) if t_good else None
+        time.sleep(3)
+        ms, xml = read_prefs()
+        good_key = proxy_key(current_proxy(xml))
+        t0 = connect_link(broken, f'10-{name}-broken')
+        if t0 is None:
+            results[name] = {'ok': False, 'error': 'broken proxy not connected'}
+            continue
+        rec = start_recording(f'failover-{name}', 90)
+        time.sleep(1.5)
+        ms, xml = read_prefs()
+        broken_key = proxy_key(current_proxy(xml))
+        t_switch, cur = wait_switch(broken_key, t0, 180)
+        stop_recording(rec, f'failover-{name}')
+        screenshot(f'11-{name}-after')
+        states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0 - 1000, STATE_RX)]
+        r = {'ok': t_switch is not None, 'start_connected_ms': (connected - t_good) if connected and t_good else None,
+             'switch_ms': (t_switch - t0) if t_switch else None, 'state_changes': states[:20],
+             'switched_to': proxy_key(cur) if cur else None, 'was_good_key': good_key}
+        if cur:
+            ranked = best_working(dump_state(read_prefs()[1], f'failover-{name}'))
+            r['switched_to_rank'] = next((k for k, g in enumerate(ranked) if key_of_identity(g[2]) == proxy_key(cur)), None)
+            r['working_candidates'] = len(ranked)
+        results[name] = r
+        log('failover', name, json.dumps(r)[:400])
+        state = dump_state(read_prefs()[1], f'failover-{name}-end')
+    step('failover', **results)
+    return state
+
+
+def scenario_sticky(state, lc):
+    ms, xml = read_prefs()
+    start = current_proxy(xml)
+    start_key = proxy_key(start)
+    t0 = ms
+    changes = []
+    phases = [('foreground', 300), ('background', 120), ('foreground-again', 60)]
+    for phase, secs in phases:
+        if phase == 'background':
+            shell('input keyevent KEYCODE_HOME')
+        elif phase == 'foreground-again':
+            shell(f'am start -n {PKG}/{ACTIVITY}')
+        end = time.time() + secs
+        last = start_key if not changes else changes[-1]['to']
+        while time.time() < end:
+            ms, xml = read_prefs()
+            k = proxy_key(current_proxy(xml))
+            if k != last:
+                changes.append({'phase': phase, 't_ms': ms - t0, 'from': last, 'to': k})
+                log('sticky: proxy changed', changes[-1])
+                last = k
+            time.sleep(5)
+        screenshot(f'12-sticky-{phase}')
+    states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0, STATE_RX)]
+    checks = lc.lines_since(t0, r'engine proxy check \d+ on session')
+    step('sticky', ok=not changes, start=start_key, changes=changes, state_changes=states[:60],
+         proxy_checks_started=len(checks))
+    return state
+
+
+def summary():
+    lines = ['# Proxy Lists emulator run', '', 'Started ' + RESULTS['started'], '']
+    for s in RESULTS['steps']:
+        data = {k: v for k, v in s.items() if k not in ('step', 'timeline')}
+        lines.append(f"- **{s['step']}**: `{json.dumps(data, ensure_ascii=False)[:1500]}`")
+    with open(os.path.join(OUT, 'summary.md'), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+    gh = os.environ.get('GITHUB_STEP_SUMMARY')
+    if gh:
+        with open(gh, 'a', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + '\n')
+
+
+def main():
+    lc_holder = []
+    code = 0
+    try:
+        lc = setup(lc_holder)
+        state = add_list()
+        if state is None:
+            # The phone test saw "Can't update" a few times before it worked: two more tries, as a user would.
+            for i in range(2):
+                time.sleep(20)
+                state = add_list()
+                if state:
+                    break
+        if state is None:
+            raise RuntimeError('the list could not be added')
+        if 'sweep' in SCENARIOS:
+            state = scenario_sweep(state, lc)
+        if 'failover' in SCENARIOS:
+            state = scenario_failover(state, lc)
+        if 'sticky' in SCENARIOS:
+            state = scenario_sticky(state, lc)
+    except Exception as e:
+        code = 1
+        RESULTS['error'] = repr(e)
+        log('ERROR', traceback.format_exc())
+        screenshot('99-error')
+    finally:
+        for lc in lc_holder:
+            lc.close()
+            with open(lc.path, 'rb') as src, gzip.open(lc.path + '.gz', 'wb') as dst:
+                dst.write(src.read())
+            with open(lc.path, 'rb') as src, open(os.path.join(OUT, 'logcat-app.txt'), 'wb') as dst:
+                for raw in src:
+                    if re.search(rb'tmessages|tgnet|engine|proxy|AndroidRuntime|FATAL', raw):
+                        dst.write(raw)
+            os.remove(lc.path)
+        RESULTS['finished'] = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())
+        save_results()
+        summary()
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    main()

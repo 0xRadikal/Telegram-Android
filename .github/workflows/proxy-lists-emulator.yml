@@ -1,0 +1,90 @@
+# Emulator tests of the Proxy Lists feature (M3): proxy-screen sweep time, failover switch time, stickiness.
+# Lives in the fork 0xRadikal/Telegram-Android on the branch proxy-lists-emulator as
+# .github/workflows/proxy-lists-emulator.yml, with .github/emulator/{drive.py,DumpState.java,request.env}.
+# A push to that branch runs it: request.env names the build run whose APK is tested (the same APK as on the phone).
+# Facts it relies on (checked 2026-12-08):
+#   - standard Linux runners of public repositories: 4 vCPU, 16 GB RAM, KVM usable after the udev rule below
+#     (GitHub changelog 2024-04-02; ReactiveCircus/android-emulator-runner README);
+#   - API 30 google_apis x86_64 images translate ARM code per process (Android Developers blog 2020-03), so the
+#     arm64-v8a-only APK runs unchanged; drive.py records ro.product.cpu.abilist and stops if the install fails;
+#   - the APK is the debug build type: debuggable (run-as reads its prefs), logs on (FileLog, tgnet → logcat).
+name: proxy-lists emulator
+
+on:
+  push:
+    branches: [proxy-lists-emulator]
+  workflow_dispatch:
+
+concurrency:
+  group: proxy-lists-emulator
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - name: Checkout (test files and the proxy-lists core only)
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/emulator
+            TMessagesProj/src/main/java/org/telegram/utils/proxy/lists
+
+      - name: Read the request
+        run: |
+          grep -E '^(BUILD_RUN_ID|LIST_LINK|SCENARIOS)=' .github/emulator/request.env >> "$GITHUB_ENV"
+          cat .github/emulator/request.env
+
+      - name: Download the APK of the build run
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ env.BUILD_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: proxy-lists-debug-apk-*
+          path: apk
+          merge-multiple: true
+
+      - name: Compile the state reader (the app's own core + DumpState)
+        run: |
+          ls -la apk
+          javac -version
+          mkdir -p build/dump
+          javac -encoding UTF-8 -d build/dump TMessagesProj/src/main/java/org/telegram/utils/proxy/lists/*.java .github/emulator/DumpState.java
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Scenarios on an API 30 emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          OUT_DIR: out
+          APK_DIR: apk
+          DUMP_CP: build/dump
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096M
+          disk-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 .github/emulator/drive.py
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-results-${{ github.run_id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
