@@ -12174,21 +12174,15 @@
     <string name="ProxyListConnectFastest">Connect to the fastest</string>
     <string name="ProxyListConnectedFastest">Connected to the fastest</string>
     <string name="ProxyListPingMs">%1$d ms</string>
-    <string name="ProxyListShowAll">Show all %1$d</string>
     <string name="ProxyListOnline">%1$d online</string>
     <string name="ProxyListAddListRow">Add Proxy List</string>
     <string name="ProxyListAddListInfo">A list added by its link stays up to date, and its proxies are checked automatically. A list of your own holds the proxies you add to it from their menu.</string>
     <string name="ProxyListLinkHint">Link or address of a proxy list</string>
     <string name="ProxyListSwitchedTo">Switched to %1$s · %2$d ms</string>
-    <string name="ProxyListSource">Source</string>
-    <string name="ProxyListLastUpdated">Updated</string>
-    <string name="ProxyListUpdatedNever">Never</string>
     <string name="ProxyListUpdatedJustNow">Just now</string>
     <string name="ProxyListUpdatedMinutes">%1$d min ago</string>
     <string name="ProxyListUpdatedHours">%1$d h ago</string>
     <string name="ProxyListUpdatedDays">%1$d d ago</string>
-    <string name="ProxyListOnlineTitle">Online</string>
-    <string name="ProxyListOnlineOf">%1$d of %2$d</string>
     <string name="ProxyListSort">Sort</string>
     <string name="ProxyListSortSpeed">By speed</string>
     <string name="ProxyListSortListOrder">List order</string>
@@ -12216,4 +12210,15 @@
     <string name="ProxyListAddedToCount">%1$d added to %2$s</string>
     <string name="ProxyListRemoveFromList">Remove from List</string>
     <string name="ProxyListEmptyManual">No proxies yet. Add them from a proxy\'s menu.</string>
+    <string name="ProxyListNewListTab">New List</string>
+    <string name="ProxyListRenameList">Rename List</string>
+    <string name="ProxyListShareLink">Share List Link</string>
+    <string name="ProxyListShareShort">Share</string>
+    <string name="ProxyListUpdateShort">Update</string>
+    <string name="ProxyListNoneWorking">No proxy in this list is working yet</string>
+    <string name="ProxyListCardUpdated">updated %1$s</string>
+    <string name="ProxyListCheckingOf">Checking… %1$d/%2$d</string>
+    <string name="ProxyListProxyCount_one">%1$d proxy</string>
+    <string name="ProxyListProxyCount_other">%1$d proxies</string>
+    <string name="ProxyListOwnList">Your own list</string>
 </resources>

@@ -8,6 +8,7 @@
 
 package org.telegram.ui;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.animation.Animator;
@@ -24,6 +25,8 @@ import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -35,7 +38,6 @@ import android.widget.TextView;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.DefaultItemAnimator;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -53,6 +55,8 @@ import org.telegram.messenger.ProxyListsStore;
 import org.telegram.messenger.ProxyRotationController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.Utilities;
+import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.ListMerger;
@@ -69,25 +73,34 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.ActionBar.ThemeDescription;
 import org.telegram.ui.Cells.HeaderCell;
-import org.telegram.ui.Cells.ProxyRowCell;
 import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.CheckBox2;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EditTextBoldCursor;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.RecyclerPagerView;
+import org.telegram.ui.Components.SiblingRecyclerPagerLayout;
 import org.telegram.ui.Components.SlideChooseView;
+import org.telegram.ui.Components.ViewPagerFixed;
+import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
+import org.telegram.ui.Components.blur3.utils.Blur3Utils;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+
+import me.vkryl.android.animator.BoolAnimator;
 
 public class ProxyListActivity extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
     private final static boolean IS_PROXY_ROTATION_AVAILABLE = true;
@@ -104,6 +117,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
     private boolean useProxySettings;
 
+    // Proxy Lists (M4, REVIEW R125): the rows above the tabs (listView, commonAdapter) and My Proxies (listAdapter,
+    // on its own page) are counted apart.
+    private CommonAdapter commonAdapter;
+    private int commonRowCount;
+    private int boundaryRow;
+
     private int rowCount;
     @Keep
     private int useProxyRow;
@@ -118,6 +137,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int rotationTimeoutRow;
     private int rotationTimeoutInfoRow;
     private int deleteAllRow;
+    private int addListShadowRow;
+    private int addListRow;
+    private int createListRow;
+    private int addListInfoRow;
 
     private ItemTouchHelper itemTouchHelper;
     private ActionBarMenuItem shareMenuItem;
@@ -127,33 +150,27 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private List<SharedConfig.ProxyInfo> proxyList = new ArrayList<>();
     private boolean wasCheckedAllList;
 
-    // Proxy Lists (M4, PLAN §3.2). With lists, the rows above show My Proxies, and every list with a source gets a
-    // section below: its name, its fastest proxy, its best few, and "Show all". Sections are not re-sorted while
-    // checks run or the list is touched (R21): that waits until the checks are done and the list is still.
-    private static final int LIST_TOP_COUNT = 3;
-    private static final int LIST_ROW_HEADER = 0, LIST_ROW_FASTEST = 1, LIST_ROW_PROXY = 2, LIST_ROW_SHOW_ALL = 3,
-            LIST_ROW_SHADOW = 4, LIST_ROW_ADD = 5, LIST_ROW_ADD_INFO = 6, LIST_ROW_CREATE = 7, LIST_ROW_EMPTY = 8;
-
-    private static final class ListRow {
-        final int kind;
-        final ListsState.ListInfo list;
-        final SharedConfig.ProxyInfo proxy;
-        final int count;
-        final int online;
-
-        ListRow(int kind, ListsState.ListInfo list, SharedConfig.ProxyInfo proxy, int count, int online) {
-            this.kind = kind;
-            this.list = list;
-            this.proxy = proxy;
-            this.count = count;
-            this.online = online;
-        }
-    }
-
-    private final ArrayList<ListRow> listRows = new ArrayList<>();
-    private int listRowsStart = -1;
+    // Proxy Lists (M4, REVIEW R125): with lists, the screen has tabs, the way Telegram's own Storage Usage and gift
+    // collections do: My Proxies, one tab per list, then "+ New List". The rows above the tabs (Use Proxy, Auto-switch)
+    // scroll away and the tabs stay under the header. Without lists there are no tabs, and My Proxies sits under those
+    // rows as before. Pages are not re-sorted while checks run or the list moves (R21).
+    private static final int PAGE_MY = 0, PAGE_LIST = 1;
+    private static final int TAB_MY = -2, TAB_NEW = -1;
+    private SiblingRecyclerPagerLayout scrollCoordinator;
+    private RecyclerPagerView viewPager;
+    private ViewPagerFixed.TabsView tabsView;
+    private FrameLayout tabsContainer;
+    private Drawable tabsGlass;
+    private View listTopOverlay;
+    private BoolAnimator tabsPinnedAnimator;
+    private MyProxiesPage myPage;
+    private final ArrayList<String> pageLists = new ArrayList<>(); // the list of page i + 1
+    private final HashMap<String, Integer> tabIds = new HashMap<>();
+    private int nextTabId = 1;
     private boolean hasLists;
     private boolean listResortPending;
+    private boolean tabsRefreshPending;
+    private final String initialListId;
 
     public class TextDetailProxyCell extends FrameLayout implements Theme.Colorable {
 
@@ -399,6 +416,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
     }
 
+    public ProxyListActivity() {
+        this(null);
+    }
+
+    /** @param listId Proxy Lists (R125): the list whose tab is shown first (the add sheet's Open List), or null */
+    public ProxyListActivity(String listId) {
+        super();
+        initialListId = listId;
+    }
+
     @Override
     public boolean onFragmentCreate() {
         super.onFragmentCreate();
@@ -415,6 +442,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         final SharedPreferences preferences = MessagesController.getGlobalMainSettings();
         useProxySettings = preferences.getBoolean("proxy_enabled", false) && !SharedConfig.proxyList.isEmpty();
 
+        collectPages();
         updateRows(true);
 
         return true;
@@ -454,32 +482,46 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         });
 
         listAdapter = new ListAdapter(context);
+        commonAdapter = new CommonAdapter(context);
 
-        fragmentView = new FrameLayout(context);
-        FrameLayout frameLayout = (FrameLayout) fragmentView;
-
-        listView = new RecyclerListView(context);
-        listView.setSections();
-        ((DefaultItemAnimator) listView.getItemAnimator()).setDelayAnimations(false);
-        ((DefaultItemAnimator) listView.getItemAnimator()).setTranslationInterpolator(CubicBezierInterpolator.DEFAULT);
-        listView.setSectionsDrawBackground(true);
-        listView.setVerticalScrollBarEnabled(false);
-        listView.setLayoutManager(layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
-        frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT));
-        listView.setAdapter(listAdapter);
-        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+        // Proxy Lists (R125): the layout of Telegram's own Storage Usage and Stars screens. The rows above the tabs are
+        // a list of their own; each tab is a page with its own list; the tabs pin under the header.
+        scrollCoordinator = new SiblingRecyclerPagerLayout(context);
+        scrollCoordinator.setCommonInsetsManagedExternally(true);
+        scrollCoordinator.setGeometry(new SiblingRecyclerPagerLayout.Geometry() {
             @Override
-            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
-                if (newState == RecyclerView.SCROLL_STATE_IDLE && listResortPending) {
-                    scheduleResort();
+            public float tabsPinnedTop(SiblingRecyclerPagerLayout parent) {
+                // the glass of the tabs (inset by 9.66dp) 7dp under the header's buttons, as on Telegram's own screens
+                return Math.max(0, BaseFragmentSimpleGlass.getPillGlassTop(glassTopInset()) - dp(9.66f));
+            }
+
+            @Override
+            public int pageBottomInset(SiblingRecyclerPagerLayout parent) {
+                return mSystemInsets.bottom;
+            }
+
+            @Override
+            public void onTabsPinnedChanged(boolean pinned) {
+                if (tabsPinnedAnimator != null) {
+                    tabsPinnedAnimator.setValue(pinned && hasLists, true);
                 }
             }
         });
+        fragmentView = scrollCoordinator;
+        ThemeBind.backgroundColor(scrollCoordinator, Theme.key_windowBackgroundGray);
+
+        listView = new RecyclerListView(context);
+        listView.setSections();
+        listView.setCaptureSectionsDecoratorAllowed(true);
+        ((DefaultItemAnimator) listView.getItemAnimator()).setDelayAnimations(false);
+        ((DefaultItemAnimator) listView.getItemAnimator()).setTranslationInterpolator(CubicBezierInterpolator.DEFAULT);
+        listView.setVerticalScrollBarEnabled(false);
+        listView.setClipToPadding(false);
+        listView.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+        listView.setLayoutManager(layoutManager = scrollCoordinator.createCommonLayoutManager(context));
+        scrollCoordinator.setCommonRecyclerView(listView, () -> boundaryRow);
+        listView.setAdapter(commonAdapter);
         listView.setOnItemClickListener((view, position) -> {
-            if (listRowsStart != -1 && position >= listRowsStart && position < listRowsStart + listRows.size()) {
-                onListRowClick(listRows.get(position - listRowsStart));
-                return;
-            }
             if (position == useProxyRow) {
                 if (SharedConfig.currentProxy == null) {
                     if (!proxyList.isEmpty()) {
@@ -512,13 +554,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
                 NotificationCenter.getGlobalInstance().addWeakObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
 
-                for (int a = proxyStartRow; a < proxyEndRow; a++) {
-                    RecyclerListView.Holder holder = (RecyclerListView.Holder) listView.findViewHolderForAdapterPosition(a);
-                    if (holder != null) {
-                        TextDetailProxyCell cell = (TextDetailProxyCell) holder.itemView;
-                        cell.updateStatus();
-                    }
-                }
+                updateProxyCells();
             } else if (position == rotationRow) {
                 SharedConfig.proxyRotationEnabled = !SharedConfig.proxyRotationEnabled;
                 TextCheckCell textCheckCell = (TextCheckCell) view;
@@ -526,56 +562,61 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 SharedConfig.saveConfig();
 
                 updateRows(true);
-            } else if (position >= proxyStartRow && position < proxyEndRow) {
-                if (!selectedItems.isEmpty()) {
-                    listAdapter.toggleSelected(position);
-                    return;
-                }
-                connectTo(proxyList.get(position - proxyStartRow));
-            } else if (position == proxyAddRow) {
-                presentFragment(new ProxySettingsActivity());
-            } else if (position == deleteAllRow) {
-                AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-                builder.setMessage(getString(R.string.DeleteAllProxiesConfirm));
-                builder.setNegativeButton(getString(R.string.Cancel), null);
-                builder.setTitle(getString(R.string.DeleteProxyTitle));
-                builder.setPositiveButton(getString(R.string.Delete), (dialog, which) -> {
-                    for (SharedConfig.ProxyInfo info : proxyList) {
-                        SharedConfig.deleteProxy(info);
-                    }
-                    useProxySettings = false;
-                    NotificationCenter.getGlobalInstance().removeObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
-                    NotificationCenter.getGlobalInstance().addWeakObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
-                    updateRows(true);
-                    if (listAdapter != null) {
-                        listAdapter.notifyItemChanged(useProxyRow, ListAdapter.PAYLOAD_CHECKED_CHANGED);
-                        listAdapter.clearSelected();
-                    }
-                });
-                AlertDialog dialog = builder.create();
-                showDialog(dialog);
-                TextView button = (TextView) dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-                if (button != null) {
-                    ThemeBind.textColor(button, Theme.key_text_RedBold);
-                }
             }
         });
-        listView.setOnItemLongClickListener((view, position) -> {
-            if (listRowsStart != -1 && position >= listRowsStart && position < listRowsStart + listRows.size()) {
-                final ListRow row = listRows.get(position - listRowsStart);
-                if (row.kind != LIST_ROW_PROXY) {
-                    return false;
+
+        viewPager = new RecyclerPagerView(context, getResourceProvider(), scrollCoordinator) {
+            @Override
+            protected void addMoreTabs() {
+                if (ProxyListActivity.this.tabsView != null && hasLists) {
+                    ProxyListActivity.this.tabsView.addTab(TAB_NEW, newListTabText()); // as gift collections' "+ New Collection"
                 }
-                ProxyRowMenu.show(this, view, row.proxy, row.list.id, () -> onListRowClick(row)); // H7, PLAN §3.6
-                return true;
             }
-            if (position >= proxyStartRow && position < proxyEndRow) {
-                listAdapter.toggleSelected(position);
+        };
+        viewPager.setAdapter(new PagesAdapter(context));
+        tabsContainer = new FrameLayout(context);
+        tabsView = viewPager.createTabsView(true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE);
+        tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
+        tabsView.setPreTabClick((id, position) -> {
+            if (id == TAB_NEW) {
+                showNewListMenu();
                 return true;
             }
             return false;
         });
+        tabsView.setOnTabLongClick(this::onTabLongClick);
+        viewPager.fillTabs(false); // again: "+ New List" needs tabsView set
+
+        scrollCoordinator.setPager(viewPager, ProxyListActivity::pageList);
+        scrollCoordinator.setTabs(tabsContainer, LayoutHelper.WRAP_CONTENT);
+        tabsContainer.setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, -4, 0, -4, 0));
+
+        // The glass of the header and of the tabs, as on Telegram's Bot Stars screen.
+        getBaseSimpleGlass().setViews(scrollCoordinator, listView, simpleActionBar, getResourceProvider());
+        simpleActionBar.setBackground(null);
+        listTopOverlay = new View(context);
+        scrollCoordinator.addView(listTopOverlay, scrollCoordinator.indexOfChild(tabsContainer), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.TOP));
+        listTopOverlay.setBackground(getBaseSimpleGlass().createActionBarFadeDrawable(listTopOverlay));
+        tabsPinnedAnimator = new BoolAnimator(0, (id, factor, fraction, callee) -> updateTopOverlayTranslation(), CubicBezierInterpolator.EASE_OUT_QUINT, 380);
+        tabsPinnedAnimator.setValue(hasLists && scrollCoordinator.areTabsPinned(), false);
+        getBaseSimpleGlass().setClipView(scrollCoordinator);
+        glassEngine.addScrolledView(viewPager);
+        final SiblingRecyclerPagerLayout.ScrollCapture capture = (canvas, bounds, view) -> {
+            final RecyclerListView recycler = (RecyclerListView) view;
+            Blur3Utils.captureRelativeParent(recycler, canvas, bounds, recycler, scrollCoordinator);
+        };
+        getBaseSimpleGlass().setCapture((canvas, bounds) -> scrollCoordinator.captureScrollingContent(canvas, bounds, capture));
+        tabsGlass = getBaseSimpleGlass().factory.create(tabsContainer)
+                .setColorProvider(BlurredBackgroundProviderImpl.simpleActionBar(getResourceProvider()))
+                .setPadding(dp(9.66f))
+                .setRadius(dp(18));
+        updateTabsShown();
+        applyScrollInsets();
+
+        final int initial = initialPage();
+        if (initial > 0) {
+            viewPager.setPosition(initial);
+        }
 
         SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
 
@@ -615,10 +656,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                             updateRows(true);
                             if (listAdapter != null) {
                                 if (SharedConfig.currentProxy == null) {
-                                    listAdapter.notifyItemChanged(useProxyRow, ListAdapter.PAYLOAD_CHECKED_CHANGED);
+                                    commonAdapter.notifyItemChanged(useProxyRow, ListAdapter.PAYLOAD_CHECKED_CHANGED);
                                 }
                                 listAdapter.clearSelected();
                             }
+                            refreshTabs();
+                            forEachListPage(ProxyListPage::rebuild); // a deleted proxy may be in a list of one's own too
                         });
                         AlertDialog dialog = builder.create();
                         showDialog(dialog);
@@ -673,14 +716,391 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         return super.onBackPressed(invoked);
     }
 
+    // ------------------------------------------------------------------ Proxy Lists: tabs and pages (REVIEW R125)
+
+    /** My Proxies' page: Telegram's own proxy rows, with their selection mode. */
+    private class MyProxiesPage extends FrameLayout {
+        final RecyclerListView list;
+
+        MyProxiesPage(Context context) {
+            super(context);
+            setClipChildren(false);
+            setClipToPadding(false);
+            list = new RecyclerListView(context);
+            list.setSections();
+            list.setCaptureSectionsDecoratorAllowed(true);
+            ((DefaultItemAnimator) list.getItemAnimator()).setDelayAnimations(false);
+            ((DefaultItemAnimator) list.getItemAnimator()).setTranslationInterpolator(CubicBezierInterpolator.DEFAULT);
+            list.setVerticalScrollBarEnabled(false);
+            list.setClipToPadding(false);
+            list.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+            list.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+            list.setAdapter(listAdapter);
+            addView(list, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            list.addOnScrollListener(new RecyclerView.OnScrollListener() {
+                @Override
+                public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                    if (newState == RecyclerView.SCROLL_STATE_IDLE && listResortPending) {
+                        scheduleResort();
+                    }
+                }
+            });
+            list.setOnItemClickListener((view, position) -> onMyRowClick(position));
+            list.setOnItemLongClickListener((view, position) -> {
+                if (position >= proxyStartRow && position < proxyEndRow) {
+                    listAdapter.toggleSelected(position);
+                    return true;
+                }
+                return false;
+            });
+        }
+    }
+
+    private void onMyRowClick(int position) {
+        if (position >= proxyStartRow && position < proxyEndRow) {
+            if (!selectedItems.isEmpty()) {
+                listAdapter.toggleSelected(position);
+                return;
+            }
+            connectTo(proxyList.get(position - proxyStartRow));
+        } else if (position == proxyAddRow) {
+            presentFragment(new ProxySettingsActivity());
+        } else if (position == deleteAllRow) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+            builder.setMessage(getString(R.string.DeleteAllProxiesConfirm));
+            builder.setNegativeButton(getString(R.string.Cancel), null);
+            builder.setTitle(getString(R.string.DeleteProxyTitle));
+            builder.setPositiveButton(getString(R.string.Delete), (dialog, which) -> {
+                for (SharedConfig.ProxyInfo info : proxyList) {
+                    SharedConfig.deleteProxy(info);
+                }
+                useProxySettings = false;
+                NotificationCenter.getGlobalInstance().removeObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                NotificationCenter.getGlobalInstance().addWeakObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
+                updateRows(true);
+                if (listAdapter != null) {
+                    commonAdapter.notifyItemChanged(useProxyRow, ListAdapter.PAYLOAD_CHECKED_CHANGED);
+                    listAdapter.clearSelected();
+                }
+                refreshTabs();
+                forEachListPage(ProxyListPage::rebuild); // a deleted proxy may be in a list of one's own too
+            });
+            AlertDialog dialog = builder.create();
+            showDialog(dialog);
+            TextView button = (TextView) dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+            if (button != null) {
+                ThemeBind.textColor(button, Theme.key_text_RedBold);
+            }
+        } else if (position == addListRow) {
+            showAddListLinkDialog();
+        } else if (position == createListRow) {
+            ProxyRowMenu.askNewList(this, l -> selectList(l.id));
+        }
+    }
+
+    private RecyclerListView myList() {
+        return myPage != null ? myPage.list : null;
+    }
+
+    private static RecyclerView pageList(View page) {
+        if (page instanceof ProxyListPage) {
+            return ((ProxyListPage) page).getListView();
+        }
+        return ((MyProxiesPage) page).list;
+    }
+
+    private void forEachListPage(Utilities.Callback<ProxyListPage> action) {
+        if (viewPager == null) {
+            return;
+        }
+        for (View page : viewPager.getViewPages()) {
+            if (page instanceof ProxyListPage) {
+                action.run((ProxyListPage) page);
+            }
+        }
+    }
+
+    private class PagesAdapter extends ViewPagerFixed.Adapter {
+        private final Context context;
+
+        PagesAdapter(Context context) {
+            this.context = context;
+        }
+
+        @Override
+        public int getItemCount() {
+            return 1 + pageLists.size();
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return position == 0 ? PAGE_MY : PAGE_LIST;
+        }
+
+        @Override
+        public View createView(int viewType) {
+            final View page = viewType == PAGE_MY
+                    ? new MyProxiesPage(context)
+                    : new ProxyListPage(context, ProxyListActivity.this, ProxyListActivity.this::connectTo);
+            glassEngine.addScrolledView((RecyclerListView) pageList(page));
+            return page;
+        }
+
+        @Override
+        public void bindView(View view, int position, int viewType) {
+            if (view instanceof MyProxiesPage) {
+                myPage = (MyProxiesPage) view;
+            } else if (view instanceof ProxyListPage && position > 0 && position - 1 < pageLists.size()) {
+                ((ProxyListPage) view).bind(pageLists.get(position - 1));
+            }
+            viewPager.onPageBound(view); // the sibling pager sets the page's insets and starts it at its top
+        }
+
+        @Override
+        public int getItemId(int position) {
+            if (position == 0) {
+                return TAB_MY;
+            }
+            final Integer id = tabIds.get(pageLists.get(position - 1));
+            return id != null ? id : position;
+        }
+
+        @Override
+        public boolean hasStableId() {
+            return true;
+        }
+
+        @Override
+        public CharSequence getItemTitle(int position) {
+            if (position == 0) {
+                return ProxyListPage.tabTitle(getString(R.string.ProxyListMyProxies), proxyList.size());
+            }
+            final ListsState.ListInfo l = ProxyListsStore.get().list(pageLists.get(position - 1));
+            if (l == null) {
+                return "";
+            }
+            return ProxyListPage.tabTitle(ProxyListsController.displayTitle(l), ProxyListsController.members(l.id).size());
+        }
+    }
+
+    /** The lists, in the order they were added. @return whether a list was added or removed */
+    private boolean collectPages() {
+        final ArrayList<String> ids = new ArrayList<>();
+        for (ListsState.ListInfo l : ProxyListsStore.get().lists) {
+            if (!ListMerger.MY_PROXIES.equals(l.id)) {
+                ids.add(l.id);
+                if (!tabIds.containsKey(l.id)) {
+                    tabIds.put(l.id, nextTabId++);
+                }
+            }
+        }
+        final boolean changed = !ids.equals(pageLists);
+        pageLists.clear();
+        pageLists.addAll(ids);
+        hasLists = !pageLists.isEmpty();
+        return changed;
+    }
+
+    /** The first tab: the asked list, else the one with the proxy in use, else My Proxies. */
+    private int initialPage() {
+        if (initialListId != null && pageLists.contains(initialListId)) {
+            return pageLists.indexOf(initialListId) + 1;
+        }
+        final SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
+        if (!useProxySettings || current == null || proxyList.contains(current)) {
+            return 0;
+        }
+        final String id = ProxyListsStore.identity(current.settings);
+        for (int i = 0; i < pageLists.size(); i++) {
+            if (ProxyListsStore.membership(id, pageLists.get(i)) != null) {
+                return i + 1;
+            }
+        }
+        return 0;
+    }
+
+    /** Tabs only with lists, as chat folders: without lists the screen is the one people know. */
+    private void updateTabsShown() {
+        if (tabsContainer == null) {
+            return;
+        }
+        tabsView.setVisibility(hasLists ? View.VISIBLE : View.GONE);
+        final int padding = hasLists ? dp(4) : 0;
+        tabsContainer.setPadding(padding, padding, padding, padding);
+        tabsContainer.setBackground(hasLists ? tabsGlass : null);
+        if (tabsPinnedAnimator != null) {
+            tabsPinnedAnimator.setValue(hasLists && scrollCoordinator.areTabsPinned(), false);
+        }
+        updateTopOverlayTranslation();
+        scrollCoordinator.invalidateGeometry();
+    }
+
+    /** Names and counts on the tabs; not while a page is being dragged. */
+    private void refreshTabs() {
+        if (viewPager == null) {
+            return;
+        }
+        if (viewPager.isTouch() || viewPager.isManualScrolling() || viewPager.checkTabsAnimationInProgress()) {
+            if (!tabsRefreshPending) {
+                tabsRefreshPending = true;
+                AndroidUtilities.runOnUIThread(() -> {
+                    tabsRefreshPending = false;
+                    refreshTabs();
+                }, 300);
+            }
+            return;
+        }
+        viewPager.fillTabs(false);
+    }
+
+    /**
+     * A list was added, made or removed: the tabs and pages follow. The list on screen stays on screen; when it was
+     * removed, its neighbour is shown.
+     */
+    private void syncPages(String shownListId, int shownPosition) {
+        if (viewPager == null) {
+            return;
+        }
+        viewPager.onTouchEvent(null); // a drag in progress ends
+        updateTabsShown();
+        viewPager.fillTabs(false);
+        int target = shownListId == null ? 0 : pageLists.indexOf(shownListId) + 1;
+        if (shownListId != null && target == 0) {
+            target = Math.min(shownPosition, pageLists.size());
+        }
+        if (viewPager.getCurrentPosition() != target) {
+            viewPager.setPosition(target);
+        } else if (target > 0) {
+            final View current = viewPager.getCurrentView();
+            if (current instanceof ProxyListPage && !TextUtils.equals(((ProxyListPage) current).getListId(), pageLists.get(target - 1))) {
+                ((ProxyListPage) current).bind(pageLists.get(target - 1));
+                viewPager.onPageBound(current);
+            }
+            tabsView.selectTab(target, target, 0f);
+        }
+    }
+
+    /** Proxy Lists (R125): shows a list's tab, e.g. right after it was added or made from this screen. */
+    public void selectList(String listId) {
+        AndroidUtilities.runOnUIThread(() -> {
+            final int index = pageLists.indexOf(listId);
+            final Integer id = tabIds.get(listId);
+            if (index < 0 || id == null || viewPager == null || tabsView == null || viewPager.getCurrentPosition() == index + 1) {
+                return;
+            }
+            tabsView.scrollToTab(id, index + 1);
+        });
+    }
+
+    private CharSequence newListTabText() {
+        final SpannableStringBuilder sb = new SpannableStringBuilder("+ " + getString(R.string.ProxyListNewListTab));
+        final ColoredImageSpan span = new ColoredImageSpan(R.drawable.poll_add_plus);
+        span.spaceScaleX = .8f;
+        sb.setSpan(span, 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
+    }
+
+    /** "+ New List": a list by its link, or a list of one's own. */
+    private void showNewListMenu() {
+        View anchor = tabsView;
+        final RecyclerListView tabs = tabsView.getTabsContainer();
+        for (int i = 0; i < tabs.getChildCount(); i++) {
+            final View child = tabs.getChildAt(i);
+            if (child instanceof ViewPagerFixed.TabsView.TabView && ((ViewPagerFixed.TabsView.TabView) child).getId() == TAB_NEW) {
+                anchor = child;
+                break;
+            }
+        }
+        ItemOptions.makeOptions(this, anchor)
+                .add(R.drawable.msg_link, getString(R.string.ProxyListAddListRow), this::showAddListLinkDialog)
+                .add(R.drawable.msg_addfolder, getString(R.string.ProxyListCreateRow), () -> ProxyRowMenu.askNewList(this, l -> selectList(l.id)))
+                .show();
+    }
+
+    /** A list's tab, held: Update Now, Share, Rename, Remove; My Proxies and "+" have no menu. */
+    private boolean onTabLongClick(int tabId, View view) {
+        String listId = null;
+        for (Map.Entry<String, Integer> e : tabIds.entrySet()) {
+            if (e.getValue() == tabId) {
+                listId = e.getKey();
+                break;
+            }
+        }
+        final ListsState.ListInfo l = listId == null ? null : ProxyListsStore.get().list(listId);
+        if (l == null || getParentActivity() == null) {
+            return false;
+        }
+        final String id = l.id;
+        ItemOptions.makeOptions(this, view)
+                .addIf("url".equals(l.sourceType), R.drawable.msg_retry, getString(R.string.ProxyListUpdateNow), () -> ProxyListsController.updateNow(id))
+                .add(R.drawable.msg_share, getString(R.string.ProxyListShareShort), () -> ProxyListPage.share(this, view, l))
+                .add(R.drawable.msg_edit, getString(R.string.ProxyListRenameList), () -> ProxyRowMenu.askRenameList(this, l))
+                .add(R.drawable.msg_delete, getString(R.string.ProxyListRemoveButton), true, () -> ProxyListsController.confirmRemove(getParentActivity(), l, null))
+                .show();
+        return true;
+    }
+
+    private int glassTopInset() {
+        if (simpleActionBar != null && simpleActionBar.getOccupyStatusBar()) {
+            return Math.max(mSystemInsets.top, AndroidUtilities.statusBarHeight);
+        }
+        return mSystemInsets.top;
+    }
+
+    private void applyScrollInsets() {
+        if (listView == null || scrollCoordinator == null) {
+            return;
+        }
+        BaseFragmentSimpleGlass.setListViewParams(listView, glassTopInset(), mSystemInsets.bottom, ActionBar.getCurrentActionBarHeight(), 0);
+        final ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) listView.getLayoutParams();
+        scrollCoordinator.setVerticalBleed(-margins.topMargin, -margins.bottomMargin);
+        scrollCoordinator.invalidateGeometry();
+        if (listTopOverlay != null) {
+            final int height = glassTopInset() + ActionBar.getCurrentActionBarHeight() + dp(44);
+            final ViewGroup.LayoutParams params = listTopOverlay.getLayoutParams();
+            if (params.height != height) {
+                params.height = height;
+                listTopOverlay.setLayoutParams(params);
+            }
+            updateTopOverlayTranslation();
+        }
+    }
+
+    private void updateTopOverlayTranslation() {
+        if (listTopOverlay == null) {
+            return;
+        }
+        final float pinned = tabsPinnedAnimator == null ? 0f : tabsPinnedAnimator.getFloatValue();
+        listTopOverlay.setTranslationY(-(1f - pinned) * dp(44));
+    }
+
+    @Override
+    public void onInsets(int left, int top, int right, int bottom) {
+        applyScrollInsets();
+    }
+
+    /** After rows above the tabs came or went: the tabs stay where they were pinned. */
+    private void commonRowsChanged() {
+        if (commonAdapter == null) {
+            return;
+        }
+        final boolean pinned = scrollCoordinator != null && scrollCoordinator.areTabsPinned();
+        commonAdapter.notifyDataSetChanged();
+        if (pinned) {
+            scrollCoordinator.alignCommonBoundaryToPin();
+        }
+    }
+
     private void updateRows(boolean notify) {
-        rowCount = 0;
-        useProxyRow = rowCount++;
+        // the rows above the tabs
+        commonRowCount = 0;
+        useProxyRow = commonRowCount++;
         if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
-            rotationRow = rowCount++;
+            rotationRow = commonRowCount++;
             if (SharedConfig.proxyRotationEnabled) {
-                rotationTimeoutRow = rowCount++;
-                rotationTimeoutInfoRow = rowCount++;
+                rotationTimeoutRow = commonRowCount++;
+                rotationTimeoutInfoRow = commonRowCount++;
             } else {
                 rotationTimeoutRow = -1;
                 rotationTimeoutInfoRow = -1;
@@ -691,14 +1111,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             rotationTimeoutInfoRow = -1;
         }
         if (rotationTimeoutInfoRow == -1) {
-            useProxyShadowRow = rowCount++;
+            useProxyShadowRow = commonRowCount++;
         } else {
             useProxyShadowRow = -1;
         }
-        connectionsHeaderRow = rowCount++;
+        boundaryRow = commonRowCount++;
+
+        // My Proxies
+        rowCount = 0;
+        connectionsHeaderRow = hasLists ? -1 : rowCount++; // with tabs, its tab names it
 
         if (notify) {
-            hasLists = ProxyListsController.hasSourceLists();
             proxyList.clear();
             proxyList.addAll(hasLists ? myProxies() : SharedConfig.proxyList);
 
@@ -745,14 +1168,23 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         } else {
             deleteAllRow = -1;
         }
-        if (notify || listRows.isEmpty()) {
-            buildListRows(deleteAllRow != -1);
+        if (!hasLists) { // with lists, "+ New List" on the tabs has these
+            addListShadowRow = deleteAllRow != -1 ? rowCount++ : -1;
+            addListRow = rowCount++;
+            createListRow = rowCount++;
+            addListInfoRow = rowCount++;
+        } else {
+            addListShadowRow = -1;
+            addListRow = -1;
+            createListRow = -1;
+            addListInfoRow = -1;
         }
-        listRowsStart = rowCount;
-        rowCount += listRows.size();
         checkProxyList();
-        if (notify && listAdapter != null) {
-            listAdapter.notifyDataSetChanged();
+        if (notify) {
+            commonRowsChanged();
+            if (listAdapter != null) {
+                listAdapter.notifyDataSetChanged();
+            }
         }
     }
 
@@ -772,52 +1204,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
         }
         return out;
-    }
-
-    private void buildListRows(boolean leadingShadow) {
-        listRows.clear();
-        if (leadingShadow) {
-            listRows.add(new ListRow(LIST_ROW_SHADOW, null, null, 0, 0));
-        }
-        if (hasLists) {
-            final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
-            for (ListsState.ListInfo l : ProxyListsStore.get().lists) {
-                if (ListMerger.MY_PROXIES.equals(l.id)) {
-                    continue;
-                }
-                final ArrayList<SharedConfig.ProxyInfo> members = new ArrayList<>();
-                int online = 0;
-                for (String id : ProxyListsStore.membersOf(l.id)) {
-                    final SharedConfig.ProxyInfo info = byId.get(id);
-                    if (info != null) {
-                        members.add(info);
-                        if (info.available) {
-                            online++;
-                        }
-                    }
-                }
-                listRows.add(new ListRow(LIST_ROW_HEADER, l, null, members.size(), online));
-                if (members.isEmpty()) {
-                    listRows.add(new ListRow(LIST_ROW_EMPTY, l, null, 0, 0)); // a list of one's own, not filled yet
-                    listRows.add(new ListRow(LIST_ROW_SHADOW, l, null, 0, 0));
-                    continue;
-                }
-                final SharedConfig.ProxyInfo fastest = fastestOf(members);
-                if (fastest != null) {
-                    listRows.add(new ListRow(LIST_ROW_FASTEST, l, fastest, members.size(), online));
-                }
-                final ArrayList<SharedConfig.ProxyInfo> best = new ArrayList<>(members);
-                Collections.sort(best, ProxyListActivity::compareForList); // stable: ties keep the list's order
-                for (int i = 0; i < Math.min(LIST_TOP_COUNT, best.size()); i++) {
-                    listRows.add(new ListRow(LIST_ROW_PROXY, l, best.get(i), 0, 0));
-                }
-                listRows.add(new ListRow(LIST_ROW_SHOW_ALL, l, null, members.size(), online));
-                listRows.add(new ListRow(LIST_ROW_SHADOW, l, null, 0, 0));
-            }
-        }
-        listRows.add(new ListRow(LIST_ROW_ADD, null, null, 0, 0));
-        listRows.add(new ListRow(LIST_ROW_CREATE, null, null, 0, 0));
-        listRows.add(new ListRow(LIST_ROW_ADD_INFO, null, null, 0, 0));
     }
 
     /** The connected proxy first, then available ones by ping, then those being checked, then the rest. */
@@ -859,13 +1245,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         editor.commit();
         SharedConfig.currentProxy = info;
         updateProxyCells();
-        final int oldRowCount = rowCount;
+        final int oldRowCount = commonRowCount;
         updateRows(false);
-        if (rowCount != oldRowCount && listAdapter != null) {
-            listAdapter.notifyDataSetChanged(); // Auto-switch rows appeared: every position below moved
+        if (commonRowCount != oldRowCount) {
+            commonRowsChanged(); // Auto-switch rows appeared above the tabs
         }
-        RecyclerListView.Holder holder = (RecyclerListView.Holder) listView.findViewHolderForAdapterPosition(useProxyRow);
-        if (holder != null) {
+        RecyclerListView.Holder holder = listView == null ? null : (RecyclerListView.Holder) listView.findViewHolderForAdapterPosition(useProxyRow);
+        if (holder != null && holder.itemView instanceof TextCheckCell) {
             TextCheckCell textCheckCell = (TextCheckCell) holder.itemView;
             textCheckCell.setChecked(true);
         }
@@ -878,44 +1264,23 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     }
 
     private void updateProxyCells() {
-        if (listView == null) {
-            return;
-        }
-        listView.forAllChild(view -> {
-            if (view instanceof TextDetailProxyCell) {
-                TextDetailProxyCell cell = (TextDetailProxyCell) view;
-                cell.setChecked(cell.currentInfo == SharedConfig.currentProxy);
-                cell.updateStatus();
-            } else if (view instanceof ProxyRowCell) {
-                ((ProxyRowCell) view).updateStatus();
-            }
-        });
-    }
-
-    private void onListRowClick(ListRow row) {
-        switch (row.kind) {
-            case LIST_ROW_FASTEST:
-            case LIST_ROW_PROXY:
-                if (row.proxy != null && SharedConfig.proxyList.contains(row.proxy)) {
-                    connectTo(row.proxy);
+        final RecyclerListView my = myList();
+        if (my != null) {
+            my.forAllChild(view -> {
+                if (view instanceof TextDetailProxyCell) {
+                    TextDetailProxyCell cell = (TextDetailProxyCell) view;
+                    cell.setChecked(cell.currentInfo == SharedConfig.currentProxy);
+                    cell.updateStatus();
                 }
-                break;
-            case LIST_ROW_SHOW_ALL:
-            case LIST_ROW_EMPTY:
-                presentFragment(new ProxyListDetailActivity(row.list.id));
-                break;
-            case LIST_ROW_ADD:
-                showAddListLinkDialog();
-                break;
-            case LIST_ROW_CREATE:
-                ProxyRowMenu.askNewList(this, null);
-                break;
+            });
         }
+        forEachListPage(ProxyListPage::updateProxyCells);
     }
 
-    /** Re-sorts the sections once no check runs and the list is still (R21). */
+    /** Re-sorts My Proxies once no check runs and its list is still (R21). */
     private void scheduleResort() {
-        if (listView != null && ProxyCheckScheduler.getInstance().isIdle() && listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+        final RecyclerListView my = myList();
+        if (my != null && ProxyCheckScheduler.getInstance().isIdle() && my.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
             listResortPending = false;
             updateRows(true);
         } else {
@@ -985,9 +1350,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     @Override
     public void onResume() {
         super.onResume();
+        if (commonAdapter != null) {
+            commonAdapter.notifyDataSetChanged();
+        }
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
         }
+        forEachListPage(ProxyListPage::updateProxyCells);
     }
 
     @Override
@@ -995,27 +1364,44 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         if (id == NotificationCenter.proxyChangedByRotation) {
             updateProxyCells();
 
+            final int oldRowCount = commonRowCount;
             updateRows(false);
-        } else if (id == NotificationCenter.proxySettingsChanged || id == NotificationCenter.proxyListsUpdated) {
+            if (commonRowCount != oldRowCount) {
+                commonRowsChanged();
+            }
+        } else if (id == NotificationCenter.proxySettingsChanged) {
             updateRows(true);
+            forEachListPage(ProxyListPage::updateProxyCells);
+            refreshTabs(); // My Proxies' count
+        } else if (id == NotificationCenter.proxyListsUpdated) {
+            final int shownPosition = viewPager != null ? viewPager.getCurrentPosition() : 0;
+            final String shownListId = shownPosition > 0 && shownPosition - 1 < pageLists.size() ? pageLists.get(shownPosition - 1) : null;
+            final boolean changed = collectPages();
+            if (changed && !selectedItems.isEmpty() && listAdapter != null) {
+                listAdapter.clearSelected(); // My Proxies' rows move between the screen and its tab
+            }
+            updateRows(true);
+            if (changed) {
+                syncPages(shownListId, shownPosition);
+            } else {
+                refreshTabs();
+            }
+            forEachListPage(ProxyListPage::rebuild);
         } else if (id == NotificationCenter.didUpdateConnectionState) {
             int state = ConnectionsManager.getInstance(account).getConnectionState();
             if (currentConnectionState != state) {
                 currentConnectionState = state;
-                if (listView != null && SharedConfig.currentProxy != null) {
+                if (viewPager != null && SharedConfig.currentProxy != null) {
+                    final RecyclerListView my = myList();
                     int idx = proxyList.indexOf(SharedConfig.currentProxy);
-                    if (idx >= 0) {
-                        RecyclerListView.Holder holder = (RecyclerListView.Holder) listView.findViewHolderForAdapterPosition(idx + proxyStartRow);
+                    if (my != null && idx >= 0) {
+                        RecyclerListView.Holder holder = (RecyclerListView.Holder) my.findViewHolderForAdapterPosition(idx + proxyStartRow);
                         if (holder != null) {
                             TextDetailProxyCell cell = (TextDetailProxyCell) holder.itemView;
                             cell.updateStatus();
                         }
                     }
-                    listView.forAllChild(view -> {
-                        if (view instanceof ProxyRowCell) {
-                            ((ProxyRowCell) view).updateStatus();
-                        }
-                    });
+                    forEachListPage(ProxyListPage::updateProxyCells);
 
                     if (currentConnectionState == ConnectionsManager.ConnectionStateConnected) {
                         updateRows(true);
@@ -1023,21 +1409,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
             }
         } else if (id == NotificationCenter.proxyCheckDone) {
-            if (listView != null) {
+            if (viewPager != null) {
                 SharedConfig.ProxyInfo proxyInfo = (SharedConfig.ProxyInfo) args[0];
+                final RecyclerListView my = myList();
                 int idx = proxyList.indexOf(proxyInfo);
-                if (idx >= 0) {
-                    RecyclerListView.Holder holder = (RecyclerListView.Holder) listView.findViewHolderForAdapterPosition(idx + proxyStartRow);
+                if (my != null && idx >= 0) {
+                    RecyclerListView.Holder holder = (RecyclerListView.Holder) my.findViewHolderForAdapterPosition(idx + proxyStartRow);
                     if (holder != null) {
                         TextDetailProxyCell cell = (TextDetailProxyCell) holder.itemView;
                         cell.updateStatus();
                     }
                 }
-                listView.forAllChild(view -> {
-                    if (view instanceof ProxyRowCell && ((ProxyRowCell) view).getProxy() == proxyInfo) {
-                        ((ProxyRowCell) view).updateStatus();
-                    }
-                });
+                forEachListPage(page -> page.onProxyChecked(proxyInfo));
 
                 boolean checking = false;
                 if (!wasCheckedAllList) {
@@ -1058,15 +1441,165 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
     }
 
+    /** The rows above the tabs: Use Proxy and Auto-switch (Telegram's own rows). */
+    private class CommonAdapter extends RecyclerListView.SelectionAdapter {
+        private final static int VIEW_TYPE_SHADOW = 0,
+            VIEW_TYPE_TEXT_CHECK = 3,
+            VIEW_TYPE_INFO = 4,
+            VIEW_TYPE_SLIDE_CHOOSER = 6,
+            VIEW_TYPE_BOUNDARY = 8;
+
+        private final Context mContext;
+
+        CommonAdapter(Context context) {
+            mContext = context;
+            setHasStableIds(true);
+        }
+
+        @Override
+        public int getItemCount() {
+            return commonRowCount;
+        }
+
+        @Override
+        public boolean isEnabled(RecyclerView.ViewHolder holder) {
+            final int position = holder.getAdapterPosition();
+            return position == useProxyRow || position == rotationRow;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            if (position == boundaryRow) {
+                return VIEW_TYPE_BOUNDARY;
+            } else if (position == useProxyRow || position == rotationRow) {
+                return VIEW_TYPE_TEXT_CHECK;
+            } else if (position == rotationTimeoutRow) {
+                return VIEW_TYPE_SLIDE_CHOOSER;
+            } else if (position == rotationTimeoutInfoRow) {
+                return VIEW_TYPE_INFO;
+            }
+            return VIEW_TYPE_SHADOW;
+        }
+
+        @Override
+        public long getItemId(int position) {
+            if (position == useProxyRow) {
+                return -4;
+            } else if (position == rotationRow) {
+                return -9;
+            } else if (position == rotationTimeoutRow) {
+                return -10;
+            } else if (position == rotationTimeoutInfoRow) {
+                return -11;
+            } else if (position == useProxyShadowRow) {
+                return -1;
+            }
+            return -12; // the boundary
+        }
+
+        @NonNull
+        @Override
+        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            View view;
+            switch (viewType) {
+                case VIEW_TYPE_BOUNDARY:
+                    view = scrollCoordinator.createBoundarySpacer(mContext);
+                    view.setTag(RecyclerListView.TAG_NOT_SECTION);
+                    view.setLayoutParams(new RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.MATCH_PARENT));
+                    return new RecyclerListView.Holder(view);
+                case VIEW_TYPE_TEXT_CHECK:
+                    view = new TextCheckCell(mContext);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
+                case VIEW_TYPE_INFO:
+                    view = new TextInfoPrivacyCell(mContext);
+                    break;
+                case VIEW_TYPE_SLIDE_CHOOSER:
+                    view = new SlideChooseView(mContext);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
+                case VIEW_TYPE_SHADOW:
+                default:
+                    view = new ShadowSectionCell(mContext);
+                    break;
+            }
+            view.setLayoutParams(new RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.WRAP_CONTENT));
+            return new RecyclerListView.Holder(view);
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+            switch (holder.getItemViewType()) {
+                case VIEW_TYPE_TEXT_CHECK: {
+                    TextCheckCell checkCell = (TextCheckCell) holder.itemView;
+                    if (position == useProxyRow) {
+                        checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
+                    } else if (position == rotationRow) {
+                        checkCell.setTextAndCheck(getString(R.string.UseProxyRotation), SharedConfig.proxyRotationEnabled, true);
+                    }
+                    break;
+                }
+                case VIEW_TYPE_INFO: {
+                    TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
+                    if (position == rotationTimeoutInfoRow) {
+                        cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
+                    }
+                    break;
+                }
+                case VIEW_TYPE_SLIDE_CHOOSER: {
+                    if (position == rotationTimeoutRow) {
+                        SlideChooseView chooseView = (SlideChooseView) holder.itemView;
+                        ArrayList<Integer> options = new ArrayList<>(ProxyRotationController.ROTATION_TIMEOUTS);
+                        String[] values = new String[options.size()];
+                        for (int i = 0; i < options.size(); i++) {
+                            values[i] = LocaleController.formatString(R.string.ProxyRotationTimeoutSeconds, options.get(i));
+                        }
+                        chooseView.setCallback(i -> {
+                            SharedConfig.proxyRotationTimeout = i;
+                            SharedConfig.saveConfig();
+                        });
+                        chooseView.setOptions(SharedConfig.proxyRotationTimeout, values);
+                    }
+                    break;
+                }
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position, @NonNull List payloads) {
+            if (holder.getItemViewType() == VIEW_TYPE_TEXT_CHECK && payloads.contains(ListAdapter.PAYLOAD_CHECKED_CHANGED)) {
+                TextCheckCell checkCell = (TextCheckCell) holder.itemView;
+                if (position == useProxyRow) {
+                    checkCell.setChecked(useProxySettings);
+                } else if (position == rotationRow) {
+                    checkCell.setChecked(SharedConfig.proxyRotationEnabled);
+                }
+            } else {
+                super.onBindViewHolder(holder, position, payloads);
+            }
+        }
+
+        @Override
+        public void onViewAttachedToWindow(@NonNull RecyclerView.ViewHolder holder) {
+            if (holder.getItemViewType() == VIEW_TYPE_TEXT_CHECK) {
+                TextCheckCell checkCell = (TextCheckCell) holder.itemView;
+                int position = holder.getAdapterPosition();
+                if (position == useProxyRow) {
+                    checkCell.setChecked(useProxySettings);
+                } else if (position == rotationRow) {
+                    checkCell.setChecked(SharedConfig.proxyRotationEnabled);
+                }
+            }
+        }
+    }
+
     private class ListAdapter extends RecyclerListView.SelectionAdapter {
         private final static int VIEW_TYPE_SHADOW = 0,
             VIEW_TYPE_TEXT_SETTING = 1,
             VIEW_TYPE_HEADER = 2,
-            VIEW_TYPE_TEXT_CHECK = 3,
             VIEW_TYPE_INFO = 4,
-            VIEW_TYPE_PROXY_DETAIL = 5,
-            VIEW_TYPE_SLIDE_CHOOSER = 6,
-            VIEW_TYPE_LIST_PROXY = 7;
+            VIEW_TYPE_PROXY_DETAIL = 5;
 
         public static final int PAYLOAD_CHECKED_CHANGED = 0;
         public static final int PAYLOAD_SELECTION_CHANGED = 1;
@@ -1120,65 +1653,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             return rowCount;
         }
 
-        private boolean isListRow(int position) {
-            return listRowsStart != -1 && position >= listRowsStart && position < listRowsStart + listRows.size();
-        }
-
-        private void bindListRow(RecyclerView.ViewHolder holder, ListRow row) {
-            switch (row.kind) {
-                case LIST_ROW_HEADER:
-                    ((HeaderCell) holder.itemView).setText(ProxyListsController.displayTitle(row.list));
-                    break;
-                case LIST_ROW_FASTEST: {
-                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
-                    final boolean connected = row.proxy == SharedConfig.currentProxy && useProxySettings;
-                    ThemeBind.textColor(cell.getTextView(), connected ? Theme.key_windowBackgroundWhiteBlueText6 : Theme.key_windowBackgroundWhiteBlueText4);
-                    cell.setTextAndValue(getString(connected ? R.string.ProxyListConnectedFastest : R.string.ProxyListConnectFastest),
-                            LocaleController.formatString(R.string.ProxyListPingMs, row.proxy.ping), true);
-                    break;
-                }
-                case LIST_ROW_PROXY: {
-                    ProxyCheckScheduler.getInstance().request(row.proxy, CheckQueue.Priority.VISIBLE, false); // a row on screen
-                    ((ProxyRowCell) holder.itemView).setProxy(row.proxy, ProxyListsController.displayName(row.proxy, row.list.id), ProxyListsController.isPinned(row.proxy), true);
-                    break;
-                }
-                case LIST_ROW_SHOW_ALL: {
-                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
-                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
-                    cell.setTextAndValue(LocaleController.formatString(R.string.ProxyListShowAll, row.count),
-                            LocaleController.formatString(R.string.ProxyListOnline, row.online), false);
-                    break;
-                }
-                case LIST_ROW_ADD: {
-                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
-                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
-                    cell.setText(getString(R.string.ProxyListAddListRow), true);
-                    break;
-                }
-                case LIST_ROW_CREATE: {
-                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
-                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
-                    cell.setText(getString(R.string.ProxyListCreateRow), false);
-                    break;
-                }
-                case LIST_ROW_EMPTY: {
-                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
-                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteGrayText2);
-                    cell.setText(getString(R.string.ProxyListEmptyManual), false);
-                    break;
-                }
-                case LIST_ROW_ADD_INFO:
-                    ((TextInfoPrivacyCell) holder.itemView).setText(getString(R.string.ProxyListAddListInfo));
-                    break;
-            }
-        }
-
         @Override
         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
-            if (isListRow(position)) {
-                bindListRow(holder, listRows.get(position - listRowsStart));
-                return;
-            }
             switch (holder.getItemViewType()) {
                 case VIEW_TYPE_SHADOW: {
                     break;
@@ -1191,29 +1667,26 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     } else if (position == deleteAllRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
                         textCell.setText(getString(R.string.DeleteAllProxies), false);
+                    } else if (position == addListRow) {
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+                        textCell.setText(getString(R.string.ProxyListAddListRow), true);
+                    } else if (position == createListRow) {
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+                        textCell.setText(getString(R.string.ProxyListCreateRow), false);
                     }
                     break;
                 }
                 case VIEW_TYPE_HEADER: {
                     HeaderCell headerCell = (HeaderCell) holder.itemView;
                     if (position == connectionsHeaderRow) {
-                        headerCell.setText(getString(hasLists ? R.string.ProxyListMyProxies : R.string.ProxyConnections));
-                    }
-                    break;
-                }
-                case VIEW_TYPE_TEXT_CHECK: {
-                    TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                    if (position == useProxyRow) {
-                        checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
-                    } else if (position == rotationRow) {
-                        checkCell.setTextAndCheck(getString(R.string.UseProxyRotation), SharedConfig.proxyRotationEnabled, true);
+                        headerCell.setText(getString(R.string.ProxyConnections));
                     }
                     break;
                 }
                 case VIEW_TYPE_INFO: {
                     TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
-                    if (position == rotationTimeoutInfoRow) {
-                        cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
+                    if (position == addListInfoRow) {
+                        cell.setText(getString(R.string.ProxyListAddListInfo));
                     }
                     break;
                 }
@@ -1225,22 +1698,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     cell.setChecked(SharedConfig.currentProxy == info);
                     cell.setItemSelected(selectedItems.contains(proxyList.get(position - proxyStartRow)), false);
                     cell.setSelectionEnabled(!selectedItems.isEmpty(), false);
-                    break;
-                }
-                case VIEW_TYPE_SLIDE_CHOOSER: {
-                    if (position == rotationTimeoutRow) {
-                        SlideChooseView chooseView = (SlideChooseView) holder.itemView;
-                        ArrayList<Integer> options = new ArrayList<>(ProxyRotationController.ROTATION_TIMEOUTS);
-                        String[] values = new String[options.size()];
-                        for (int i = 0; i < options.size(); i++) {
-                            values[i] = LocaleController.formatString(R.string.ProxyRotationTimeoutSeconds, options.get(i));
-                        }
-                        chooseView.setCallback(i -> {
-                            SharedConfig.proxyRotationTimeout = i;
-                            SharedConfig.saveConfig();
-                        });
-                        chooseView.setOptions(SharedConfig.proxyRotationTimeout, values);
-                    }
                     break;
                 }
             }
@@ -1257,41 +1714,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 if (payloads.contains(PAYLOAD_SELECTION_MODE_CHANGED)) {
                     cell.setSelectionEnabled(!selectedItems.isEmpty(), true);
                 }
-            } else if (holder.getItemViewType() == VIEW_TYPE_TEXT_CHECK && payloads.contains(PAYLOAD_CHECKED_CHANGED)) {
-                TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                if (position == useProxyRow) {
-                    checkCell.setChecked(useProxySettings);
-                } else if (position == rotationRow) {
-                    checkCell.setChecked(SharedConfig.proxyRotationEnabled);
-                }
             } else {
                 super.onBindViewHolder(holder, position, payloads);
             }
         }
 
         @Override
-        public void onViewAttachedToWindow(RecyclerView.ViewHolder holder) {
-            int viewType = holder.getItemViewType();
-            if (viewType == VIEW_TYPE_TEXT_CHECK) {
-                TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                int position = holder.getAdapterPosition();
-                if (position == useProxyRow) {
-                    checkCell.setChecked(useProxySettings);
-                } else if (position == rotationRow) {
-                    checkCell.setChecked(SharedConfig.proxyRotationEnabled);
-                }
-            }
-        }
-
-        @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            if (isListRow(position)) {
-                final int kind = listRows.get(position - listRowsStart).kind;
-                return kind == LIST_ROW_FASTEST || kind == LIST_ROW_PROXY || kind == LIST_ROW_SHOW_ALL || kind == LIST_ROW_ADD
-                        || kind == LIST_ROW_CREATE || kind == LIST_ROW_EMPTY;
-            }
-            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == proxyAddRow || position == deleteAllRow || position == addListRow || position == createListRow
+                    || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -1309,20 +1741,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     view = new HeaderCell(mContext);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
-                case VIEW_TYPE_TEXT_CHECK:
-                    view = new TextCheckCell(mContext);
-                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
-                    break;
                 case VIEW_TYPE_INFO:
                     view = new TextInfoPrivacyCell(mContext);
-                    break;
-                case VIEW_TYPE_SLIDE_CHOOSER:
-                    view = new SlideChooseView(mContext);
-                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
-                    break;
-                case VIEW_TYPE_LIST_PROXY:
-                    view = new ProxyRowCell(mContext);
-                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
                 case VIEW_TYPE_PROXY_DETAIL:
                 default:
@@ -1336,29 +1756,23 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         @Override
         public long getItemId(int position) {
-            if (isListRow(position)) {
-                final ListRow row = listRows.get(position - listRowsStart);
-                return ((long) (row.kind + 1) << 56) ^ ((long) (row.list != null ? row.list.id.hashCode() : 0) << 24) ^ (row.proxy != null ? row.proxy.hashCode() : position);
-            }
             // Random stable ids, could be anything non-repeating
-            if (position == useProxyShadowRow) {
-                return -1;
-            } else if (position == proxyShadowRow) {
+            if (position == proxyShadowRow) {
                 return -2;
             } else if (position == proxyAddRow) {
                 return -3;
-            } else if (position == useProxyRow) {
-                return -4;
             } else if (position == connectionsHeaderRow) {
                 return -6;
             } else if (position == deleteAllRow) {
                 return -8;
-            } else if (position == rotationRow) {
-                return -9;
-            } else if (position == rotationTimeoutRow) {
-                return -10;
-            } else if (position == rotationTimeoutInfoRow) {
-                return -11;
+            } else if (position == addListShadowRow) {
+                return -13;
+            } else if (position == addListRow) {
+                return -14;
+            } else if (position == createListRow) {
+                return -15;
+            } else if (position == addListInfoRow) {
+                return -16;
             } else if (position >= proxyStartRow && position < proxyEndRow) {
                 return proxyList.get(position - proxyStartRow).hashCode();
             } else {
@@ -1368,30 +1782,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         @Override
         public int getItemViewType(int position) {
-            if (isListRow(position)) {
-                switch (listRows.get(position - listRowsStart).kind) {
-                    case LIST_ROW_HEADER:
-                        return VIEW_TYPE_HEADER;
-                    case LIST_ROW_PROXY:
-                        return VIEW_TYPE_LIST_PROXY;
-                    case LIST_ROW_SHADOW:
-                        return VIEW_TYPE_SHADOW;
-                    case LIST_ROW_ADD_INFO:
-                        return VIEW_TYPE_INFO;
-                    default:
-                        return VIEW_TYPE_TEXT_SETTING;
-                }
-            }
-            if (position == useProxyShadowRow || position == proxyShadowRow) {
+            if (position == proxyShadowRow || position == addListShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == proxyAddRow || position == deleteAllRow) {
+            } else if (position == proxyAddRow || position == deleteAllRow || position == addListRow || position == createListRow) {
                 return VIEW_TYPE_TEXT_SETTING;
-            } else if (position == useProxyRow || position == rotationRow) {
-                return VIEW_TYPE_TEXT_CHECK;
             } else if (position == connectionsHeaderRow) {
                 return VIEW_TYPE_HEADER;
-            } else if (position == rotationTimeoutRow) {
-                return VIEW_TYPE_SLIDE_CHOOSER;
             } else if (position >= proxyStartRow && position < proxyEndRow) {
                 return VIEW_TYPE_PROXY_DETAIL;
             } else {
@@ -1403,12 +1799,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     @Override
     public boolean isSupportEdgeToEdge() {
         return true;
-    }
-
-    @Nullable
-    @Override
-    protected RecyclerListView getListViewForSimpleGlass() {
-        return listView;
     }
 
     @Override

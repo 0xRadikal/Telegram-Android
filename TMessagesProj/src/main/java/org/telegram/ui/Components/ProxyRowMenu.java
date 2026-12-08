@@ -135,6 +135,27 @@ public final class ProxyRowMenu {
         }, 200);
     }
 
+    /** R125: a list's own name, from its tab's menu; empty goes back to the name the list gives itself. */
+    public static void askRenameList(BaseFragment fragment, ListsState.ListInfo list) {
+        final Context context = fragment.getParentActivity();
+        if (context == null || list == null) {
+            return;
+        }
+        final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHintList), ProxyListsController.displayTitle(list));
+        final FrameLayout container = new FrameLayout(context);
+        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
+        new AlertDialog.Builder(context)
+                .setTitle(getString(R.string.ProxyListRenameList))
+                .setView(container)
+                .setPositiveButton(getString(R.string.Save), (dialog, which) -> ProxyListsController.renameList(list.id, editText.getText().toString()))
+                .setNegativeButton(getString(R.string.Cancel), null)
+                .show();
+        AndroidUtilities.runOnUIThread(() -> {
+            editText.requestFocus();
+            AndroidUtilities.showKeyboard(editText);
+        }, 200);
+    }
+
     /** Adds proxies to a list and says so. */
     public static void added(BaseFragment fragment, List<SharedConfig.ProxyInfo> infos, ListsState.ListInfo list) {
         final int n = ProxyListsController.addToList(infos, list.id);

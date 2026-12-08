@@ -902,6 +902,24 @@ public final class ProxyListsController {
         return l;
     }
 
+    /**
+     * R125: the user's own name for a list (its tab), sanitized like other names (§2). Empty clears it, and the list's
+     * name comes back: the one it gives itself, or its host. A list of one's own keeps its name.
+     */
+    public static void renameList(String listId, String name) {
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        if (l == null) {
+            return;
+        }
+        final String clean = name == null ? null : NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS);
+        if (TextUtils.isEmpty(clean) && isManual(l)) {
+            return; // it has no other name to fall back to
+        }
+        l.title = TextUtils.isEmpty(clean) ? null : clean;
+        ProxyListsStore.save();
+        notifyUpdated(listId);
+    }
+
     public static boolean isManual(ListsState.ListInfo l) {
         return l != null && "none".equals(l.sourceType) && !ListMerger.MY_PROXIES.equals(l.id);
     }

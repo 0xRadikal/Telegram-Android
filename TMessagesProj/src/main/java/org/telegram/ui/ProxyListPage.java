@@ -1,0 +1,748 @@
+package org.telegram.ui;
+
+import static org.telegram.messenger.AndroidUtilities.dp;
+import static org.telegram.messenger.LocaleController.getString;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.text.style.ReplacementSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.Emoji;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.ProxyCheckScheduler;
+import org.telegram.messenger.ProxyListsController;
+import org.telegram.messenger.ProxyListsStore;
+import org.telegram.messenger.R;
+import org.telegram.messenger.SharedConfig;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Cells.ProxyRowCell;
+import org.telegram.ui.Cells.ShadowSectionCell;
+import org.telegram.ui.Cells.TextInfoPrivacyCell;
+import org.telegram.ui.Cells.TextSettingsCell;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ProxyRowMenu;
+import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.utils.proxy.lists.CheckQueue;
+import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.MembershipGate;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+
+/**
+ * Proxy Lists (M4, REVIEW R125): one list's tab on the proxy screen. On top, the list's card: its avatar, name, how
+ * many of its proxies answered (or how far the checks are), where it comes from, and Update, Share and Sort. Then
+ * "Connect to the fastest" and every proxy of the list, with its ping, and Remove List at the end. Rows are not
+ * re-sorted while checks run or the list moves (R21).
+ */
+public class ProxyListPage extends FrameLayout {
+
+    public interface Delegate {
+        /** The same as tapping a proxy of My Proxies. */
+        void connectTo(SharedConfig.ProxyInfo info);
+    }
+
+    private static final int ROW_CARD = 0, ROW_SHADOW = 1, ROW_FASTEST = 2, ROW_PROXY = 3, ROW_EMPTY = 4, ROW_REMOVE = 5;
+
+    /** Sort order per list for as long as the app runs: by speed unless the user chose the list's own order. */
+    private static final HashMap<String, Boolean> LIST_ORDER = new HashMap<>();
+
+    private final BaseFragment fragment;
+    private final Delegate delegate;
+    private final RecyclerListView listView;
+    private final ListAdapter adapter;
+    private final ArrayList<Integer> rowKinds = new ArrayList<>();
+    private final ArrayList<SharedConfig.ProxyInfo> rowProxies = new ArrayList<>();
+
+    private String listId;
+    private ListsState.ListInfo list;
+    private List<SharedConfig.ProxyInfo> members = new ArrayList<>();
+    private SharedConfig.ProxyInfo fastest;
+    private boolean resortPending;
+    private CardView card;
+
+    public ProxyListPage(Context context, BaseFragment fragment, Delegate delegate) {
+        super(context);
+        this.fragment = fragment;
+        this.delegate = delegate;
+        // The sibling pager lets the list run under the header and the tabs (SiblingRecyclerPagerLayout.Pages).
+        setClipChildren(false);
+        setClipToPadding(false);
+
+        listView = new RecyclerListView(context);
+        listView.setSections();
+        listView.setCaptureSectionsDecoratorAllowed(true);
+        listView.setClipToPadding(false);
+        listView.setVerticalScrollBarEnabled(false);
+        listView.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+        listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+        listView.setAdapter(adapter = new ListAdapter(context));
+        addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE && resortPending) {
+                    scheduleResort();
+                }
+            }
+        });
+        listView.setOnItemClickListener((view, position) -> {
+            if (position < 0 || position >= rowKinds.size()) {
+                return;
+            }
+            switch (rowKinds.get(position)) {
+                case ROW_FASTEST:
+                case ROW_PROXY: {
+                    final SharedConfig.ProxyInfo info = rowProxies.get(position);
+                    if (info != null && SharedConfig.proxyList.contains(info)) {
+                        delegate.connectTo(info);
+                    }
+                    break;
+                }
+                case ROW_REMOVE:
+                    if (list != null && fragment.getParentActivity() != null) {
+                        ProxyListsController.confirmRemove(fragment.getParentActivity(), list, null); // the tab goes with it
+                    }
+                    break;
+            }
+        });
+        listView.setOnItemLongClickListener((view, position) -> {
+            if (position < 0 || position >= rowKinds.size() || rowKinds.get(position) != ROW_PROXY) {
+                return false;
+            }
+            final SharedConfig.ProxyInfo info = rowProxies.get(position);
+            ProxyRowMenu.show(fragment, view, info, listId, () -> {
+                if (SharedConfig.proxyList.contains(info)) {
+                    delegate.connectTo(info);
+                }
+            });
+            return true;
+        });
+    }
+
+    public RecyclerListView getListView() {
+        return listView;
+    }
+
+    public String getListId() {
+        return listId;
+    }
+
+    /** Shows a list; the pager binds pages again as they come back into view. */
+    public void bind(String listId) {
+        if (!TextUtils.equals(this.listId, listId)) {
+            resortPending = false;
+        }
+        this.listId = listId;
+        rebuild();
+    }
+
+    /** The list's members, names or order changed (proxyListsUpdated). */
+    public void rebuild() {
+        list = listId == null ? null : ProxyListsStore.get().list(listId);
+        members = list == null ? new ArrayList<>() : ProxyListsController.members(listId);
+        fastest = ProxyListActivity.fastestOf(members);
+        final List<SharedConfig.ProxyInfo> ordered = new ArrayList<>(members);
+        if (!isListOrder()) {
+            Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
+        }
+        rowKinds.clear();
+        rowProxies.clear();
+        addRow(ROW_CARD, null);
+        if (list != null) {
+            if (ordered.isEmpty()) {
+                addRow(ROW_EMPTY, null); // a list of one's own, not filled yet
+            } else {
+                addRow(ROW_SHADOW, null);
+                if (fastest != null) {
+                    addRow(ROW_FASTEST, fastest);
+                }
+                for (SharedConfig.ProxyInfo info : ordered) {
+                    addRow(ROW_PROXY, info);
+                }
+                addRow(ROW_SHADOW, null);
+            }
+            addRow(ROW_REMOVE, null);
+            addRow(ROW_SHADOW, null);
+        }
+        adapter.notifyDataSetChanged();
+    }
+
+    private void addRow(int kind, SharedConfig.ProxyInfo info) {
+        rowKinds.add(kind);
+        rowProxies.add(info);
+    }
+
+    private boolean isListOrder() {
+        final Boolean listOrder = listId == null ? null : LIST_ORDER.get(listId);
+        return listOrder != null && listOrder;
+    }
+
+    /** A check finished: the proxy's row and the card follow at once, the order once all checks are done (R21). */
+    public void onProxyChecked(SharedConfig.ProxyInfo info) {
+        listView.forAllChild(view -> {
+            if (view instanceof ProxyRowCell && ((ProxyRowCell) view).getProxy() == info) {
+                ((ProxyRowCell) view).updateStatus();
+            }
+        });
+        if (card != null && card.getParent() != null) {
+            card.updateCounts();
+        }
+        if (ProxyCheckScheduler.getInstance().isIdle()) {
+            scheduleResort();
+        }
+    }
+
+    /** The current proxy or the connection changed. */
+    public void updateProxyCells() {
+        listView.forAllChild(view -> {
+            if (view instanceof ProxyRowCell) {
+                ((ProxyRowCell) view).updateStatus();
+            }
+        });
+        for (int i = 0; i < rowKinds.size(); i++) {
+            if (rowKinds.get(i) == ROW_FASTEST) {
+                adapter.notifyItemChanged(i);
+            }
+        }
+    }
+
+    private void scheduleResort() {
+        if (ProxyCheckScheduler.getInstance().isIdle() && listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+            resortPending = false;
+            rebuild();
+        } else {
+            resortPending = true;
+        }
+    }
+
+    private int countOnline() {
+        int online = 0;
+        for (SharedConfig.ProxyInfo info : members) {
+            if (info.available) {
+                online++;
+            }
+        }
+        return online;
+    }
+
+    private int countPending() {
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        int pending = 0;
+        for (SharedConfig.ProxyInfo info : members) {
+            if (scheduler.isPending(info)) {
+                pending++;
+            }
+        }
+        return pending;
+    }
+
+    // ------------------------------------------------------------------ actions of the card
+
+    /** SPEC §5.7: only an open list with a public URL is shared by its link; never a personal or private one. */
+    public static boolean canShareLink(ListsState.ListInfo l) {
+        if (l == null || !"url".equals(l.sourceType) || TextUtils.isEmpty(l.sourceValue)) {
+            return false;
+        }
+        try {
+            return MembershipGate.mayShareListReference(MembershipGate.Gate.valueOf(l.gate), l.personal);
+        } catch (IllegalArgumentException e) {
+            return false; // a gate this version doesn't know: not shared
+        }
+    }
+
+    /** The list's link (SPEC §3), with its name, for others to add the same list. */
+    public static String listLink(ListsState.ListInfo l) {
+        final String title = ProxyListsController.displayTitle(l);
+        return "https://t.me/proxylist?url=" + Uri.encode(l.sourceValue)
+                + (TextUtils.isEmpty(title) ? "" : "&name=" + Uri.encode(title));
+    }
+
+    /** Share: the list's link when it may be shared, and the proxies that answered their last check. */
+    public static void share(BaseFragment fragment, View anchor, ListsState.ListInfo l) {
+        if (fragment == null || fragment.getParentActivity() == null || l == null) {
+            return;
+        }
+        final List<SharedConfig.ProxyInfo> working = new ArrayList<>();
+        for (SharedConfig.ProxyInfo info : ProxyListsController.members(l.id)) {
+            if (info.available) {
+                working.add(info);
+            }
+        }
+        final boolean link = canShareLink(l);
+        if (!link) {
+            shareWorking(fragment, l, working);
+            return;
+        }
+        ItemOptions.makeOptions(fragment, anchor)
+                .add(R.drawable.msg_link, getString(R.string.ProxyListShareLink), () -> shareText(fragment, listLink(l), getString(R.string.ShareLink)))
+                .addIf(!working.isEmpty(), R.drawable.msg_share, LocaleController.formatString(R.string.ProxyListShareWorking, working.size()),
+                        () -> shareWorking(fragment, l, working))
+                .show();
+    }
+
+    private static void shareWorking(BaseFragment fragment, ListsState.ListInfo l, List<SharedConfig.ProxyInfo> working) {
+        if (working.isEmpty()) {
+            BulletinFactory.of(fragment).createErrorBulletin(getString(R.string.ProxyListNoneWorking)).show();
+            return;
+        }
+        final StringBuilder links = new StringBuilder();
+        for (SharedConfig.ProxyInfo info : working) {
+            if (links.length() > 0) {
+                links.append("\n\n");
+            }
+            links.append(ProxyListsController.linkWithName(info, ProxyListsController.displayName(info, l.id)));
+        }
+        shareText(fragment, links.toString(), getString(R.string.ShareLinks));
+    }
+
+    private static void shareText(BaseFragment fragment, String text, String title) {
+        final Intent shareIntent = new Intent(Intent.ACTION_SEND);
+        shareIntent.setType("text/plain");
+        shareIntent.putExtra(Intent.EXTRA_TEXT, text);
+        final Intent chooser = Intent.createChooser(shareIntent, title);
+        chooser.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        fragment.getParentActivity().startActivity(chooser);
+    }
+
+    /** Sort: by speed (the default) or the list's own order; the current one is checked. */
+    private void showSortMenu(View anchor) {
+        if (listId == null) {
+            return;
+        }
+        final boolean listOrder = isListOrder();
+        ItemOptions.makeOptions(fragment, anchor)
+                .addChecked(!listOrder, R.drawable.msg_speed, getString(R.string.ProxyListSortSpeed), () -> setListOrder(false))
+                .addChecked(listOrder, R.drawable.msg_list, getString(R.string.ProxyListSortListOrder), () -> setListOrder(true))
+                .show();
+    }
+
+    private void setListOrder(boolean listOrder) {
+        if (listId == null || listOrder == isListOrder()) {
+            return;
+        }
+        LIST_ORDER.put(listId, listOrder);
+        resortPending = false;
+        rebuild(); // the user asked for it: now, even while checks run
+    }
+
+    // ------------------------------------------------------------------ texts
+
+    /** "raw.githubusercontent.com · updated 5 min ago", or the list's last error. */
+    static String updatedText(ListsState.ListInfo l) {
+        final long minutes = Math.max(0, (System.currentTimeMillis() - l.lastUpdatedAt) / 60_000);
+        final String ago;
+        if (minutes < 1) {
+            ago = getString(R.string.ProxyListUpdatedJustNow);
+        } else if (minutes < 60) {
+            ago = LocaleController.formatString(R.string.ProxyListUpdatedMinutes, (int) minutes);
+        } else if (minutes < 48 * 60) {
+            ago = LocaleController.formatString(R.string.ProxyListUpdatedHours, (int) (minutes / 60));
+        } else {
+            ago = LocaleController.formatString(R.string.ProxyListUpdatedDays, (int) (minutes / (24 * 60)));
+        }
+        return LocaleController.formatString(R.string.ProxyListCardUpdated, ago);
+    }
+
+    /** A tab's title: the list's name and how many proxies it holds, the count in a small pill (R125). */
+    public static CharSequence tabTitle(String title, int count) {
+        final SpannableStringBuilder sb = new SpannableStringBuilder(title == null ? "" : title);
+        final int start = sb.length();
+        sb.append(" ").append(String.valueOf(count));
+        sb.setSpan(new CountSpan(count), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
+    }
+
+    /** The count after a tab's name, in the tab's own text color (active or not). */
+    private static final class CountSpan extends ReplacementSpan {
+        private final String text;
+        private final TextPaint countPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        CountSpan(int count) {
+            text = String.valueOf(count);
+            countPaint.setTextSize(dp(11.5f));
+            countPaint.setTypeface(AndroidUtilities.bold());
+        }
+
+        private float pillWidth() {
+            return Math.max(dp(18), countPaint.measureText(text) + dp(10));
+        }
+
+        @Override
+        public int getSize(@NonNull Paint paint, CharSequence s, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm != null) {
+                paint.getFontMetricsInt(fm);
+            }
+            return (int) Math.ceil(dp(6) + pillWidth());
+        }
+
+        @Override
+        public void draw(@NonNull Canvas canvas, CharSequence s, int start, int end, float x, int top, int y, int bottom, @NonNull Paint paint) {
+            final int color = paint.getColor();
+            final float cy = (top + bottom) / 2f;
+            final float h = dp(17);
+            rect.set(x + dp(6), cy - h / 2f, x + dp(6) + pillWidth(), cy + h / 2f);
+            pillPaint.setColor(Theme.multAlpha(color, .14f));
+            canvas.drawRoundRect(rect, h / 2f, h / 2f, pillPaint);
+            countPaint.setColor(color);
+            final Paint.FontMetrics m = countPaint.getFontMetrics();
+            canvas.drawText(text, rect.centerX() - countPaint.measureText(text) / 2f, cy - (m.ascent + m.descent) / 2f, countPaint);
+        }
+    }
+
+    /** The first letter of a list's name, or its first emoji, for its avatar. */
+    static String firstSymbol(String title) {
+        final String t = title == null ? "" : title.trim();
+        if (t.isEmpty()) {
+            return "";
+        }
+        final ArrayList<Emoji.EmojiSpanRange> ranges = Emoji.parseEmojis(t);
+        if (ranges != null && !ranges.isEmpty() && ranges.get(0).start == 0) {
+            return t.substring(0, ranges.get(0).end);
+        }
+        return t.substring(0, t.offsetByCodePoints(0, 1)).toUpperCase();
+    }
+
+    // ------------------------------------------------------------------ the card
+
+    /** The list's card, in the manner of a profile's header: avatar, name, counts, source, then its actions. */
+    private final class CardView extends LinearLayout implements Theme.Colorable {
+        private final AvatarDrawable avatarDrawable = new AvatarDrawable();
+        private final View avatarView;
+        private final TextView titleView;
+        private final TextView statsView;
+        private final TextView sourceView;
+        private final ProgressLine progressView;
+        private final LinearLayout buttons;
+        private final TextView updateButton;
+        private final TextView shareButton;
+        private final TextView sortButton;
+
+        CardView(Context context) {
+            super(context);
+            setOrientation(VERTICAL);
+            setPadding(dp(16), dp(16), dp(16), dp(14));
+
+            final LinearLayout header = new LinearLayout(context);
+            header.setOrientation(HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            avatarDrawable.setTextSize(dp(22));
+            avatarView = new View(context) {
+                @Override
+                protected void onDraw(@NonNull Canvas canvas) {
+                    avatarDrawable.setBounds(0, 0, getWidth(), getHeight());
+                    avatarDrawable.draw(canvas);
+                }
+            };
+            avatarView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+            final LinearLayout texts = new LinearLayout(context);
+            texts.setOrientation(VERTICAL);
+
+            titleView = new TextView(context);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+            titleView.setTypeface(AndroidUtilities.bold());
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            statsView = new TextView(context);
+            statsView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            statsView.setSingleLine(true);
+            statsView.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(statsView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+            sourceView = new TextView(context);
+            sourceView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            sourceView.setMaxLines(2);
+            sourceView.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(sourceView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+
+            final int textGravity = LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT;
+            titleView.setGravity(textGravity);
+            statsView.setGravity(textGravity);
+            sourceView.setGravity(textGravity);
+            if (LocaleController.isRTL) {
+                header.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 14, 0));
+                header.addView(avatarView, LayoutHelper.createLinear(56, 56));
+            } else {
+                header.addView(avatarView, LayoutHelper.createLinear(56, 56));
+                header.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 14, 0, 0, 0));
+            }
+
+            progressView = new ProgressLine(context);
+            addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 3, 0, 12, 0, 0));
+
+            buttons = new LinearLayout(context);
+            buttons.setOrientation(HORIZONTAL);
+            addView(buttons, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 9, 0, 0));
+            updateButton = button(context, v -> {
+                if (listId != null) {
+                    ProxyListsController.updateNow(listId);
+                }
+            });
+            shareButton = button(context, v -> share(fragment, v, list));
+            sortButton = button(context, ProxyListPage.this::showSortMenu);
+        }
+
+        private TextView button(Context context, View.OnClickListener listener) {
+            final TextView b = new TextView(context);
+            b.setGravity(Gravity.CENTER);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            b.setTypeface(AndroidUtilities.bold());
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setPadding(dp(4), dp(9), dp(4), dp(8));
+            b.setCompoundDrawablePadding(dp(4));
+            b.setOnClickListener(listener);
+            return b;
+        }
+
+        private void setButton(TextView b, int icon, String text) {
+            final int color = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+            final Drawable d = ContextCompat.getDrawable(getContext(), icon);
+            if (d != null) {
+                final Drawable tinted = d.mutate();
+                tinted.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
+                b.setCompoundDrawablesWithIntrinsicBounds(null, tinted, null, null);
+            }
+            b.setText(text);
+            b.setTextColor(color);
+            b.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(12), Theme.multAlpha(color, .09f), Theme.multAlpha(color, .2f)));
+        }
+
+        /** Counts, progress and texts of the bound list. */
+        void update() {
+            if (list == null) {
+                return;
+            }
+            final String title = ProxyListsController.displayTitle(list);
+            avatarDrawable.setInfo(Math.abs((long) list.id.hashCode()), null, null, firstSymbol(title));
+            avatarView.invalidate();
+            titleView.setText(title);
+            ThemeBind.textColor(titleView, Theme.key_windowBackgroundWhiteBlackText);
+            updateCounts();
+
+            final String error = ProxyListsController.lastErrorText(list);
+            final boolean url = "url".equals(list.sourceType);
+            if (error != null) {
+                sourceView.setText(error);
+                ThemeBind.textColor(sourceView, Theme.key_text_RedRegular);
+            } else {
+                final String host = url ? ProxyListsController.hostOf(list.sourceValue) : null;
+                sourceView.setText(url
+                        ? (list.lastUpdatedAt > 0 ? host + " · " + updatedText(list) : host)
+                        : getString(R.string.ProxyListOwnList));
+                ThemeBind.textColor(sourceView, Theme.key_windowBackgroundWhiteGrayText2);
+            }
+
+            final ArrayList<TextView> order = new ArrayList<>();
+            if (url) {
+                setButton(updateButton, R.drawable.msg_retry, getString(R.string.ProxyListUpdateShort));
+                order.add(updateButton);
+            }
+            setButton(shareButton, R.drawable.msg_share, getString(R.string.ProxyListShareShort));
+            order.add(shareButton);
+            setButton(sortButton, isListOrder() ? R.drawable.msg_list : R.drawable.msg_speed, getString(R.string.ProxyListSort));
+            sortButton.setContentDescription(getString(R.string.ProxyListSort) + ": "
+                    + getString(isListOrder() ? R.string.ProxyListSortListOrder : R.string.ProxyListSortSpeed));
+            order.add(sortButton);
+            if (LocaleController.isRTL) {
+                Collections.reverse(order); // this screen mirrors itself, as Telegram's own cells do
+            }
+            buttons.removeAllViews();
+            for (int i = 0; i < order.size(); i++) {
+                buttons.addView(order.get(i), LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 8, 0, 0, 0));
+            }
+        }
+
+        @Override
+        public void updateColors() {
+            update(); // the buttons' tints and the avatar's colors come from the theme
+            progressView.invalidate();
+        }
+
+        /** How many proxies answered, or how far the checks are; cheap enough for every check result. */
+        void updateCounts() {
+            if (list == null) {
+                return;
+            }
+            final int count = members.size();
+            final int pending = countPending();
+            if (pending > 0) {
+                statsView.setText(LocaleController.formatString(R.string.ProxyListCheckingOf, count - pending, count));
+                ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteBlueText4);
+            } else {
+                statsView.setText(LocaleController.formatPluralString("ProxyListProxyCount", count)
+                        + " · " + LocaleController.formatString(R.string.ProxyListOnline, countOnline()));
+                ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteGrayText2);
+            }
+            progressView.set(count == 0 ? 0f : (count - pending) / (float) count, pending > 0);
+        }
+    }
+
+    /** A thin line under the card's texts that fills as the list's proxies are checked. */
+    private static final class ProgressLine extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private float progress;
+        private boolean shown;
+
+        ProgressLine(Context context) {
+            super(context);
+            setAlpha(0f);
+        }
+
+        void set(float value, boolean show) {
+            progress = value;
+            if (shown != show) {
+                shown = show;
+                animate().cancel();
+                animate().alpha(show ? 1f : 0f).setDuration(220).start();
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            final int color = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+            final float r = getHeight() / 2f;
+            paint.setColor(Theme.multAlpha(color, .15f));
+            rect.set(0, 0, getWidth(), getHeight());
+            canvas.drawRoundRect(rect, r, r, paint);
+            paint.setColor(color);
+            final float w = getWidth() * Math.max(0f, Math.min(1f, progress));
+            if (LocaleController.isRTL) {
+                rect.set(getWidth() - w, 0, getWidth(), getHeight());
+            } else {
+                rect.set(0, 0, w, getHeight());
+            }
+            canvas.drawRoundRect(rect, r, r, paint);
+        }
+    }
+
+    // ------------------------------------------------------------------ rows
+
+    private class ListAdapter extends RecyclerListView.SelectionAdapter {
+        private final Context context;
+
+        ListAdapter(Context context) {
+            this.context = context;
+        }
+
+        @Override
+        public boolean isEnabled(RecyclerView.ViewHolder holder) {
+            final int kind = holder.getItemViewType();
+            return kind == ROW_FASTEST || kind == ROW_PROXY || kind == ROW_REMOVE;
+        }
+
+        @Override
+        public int getItemCount() {
+            return rowKinds.size();
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return rowKinds.get(position);
+        }
+
+        @NonNull
+        @Override
+        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            final View view;
+            switch (viewType) {
+                case ROW_CARD:
+                    view = card = new CardView(context);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
+                case ROW_PROXY:
+                    view = new ProxyRowCell(context);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
+                case ROW_EMPTY:
+                    view = new TextInfoPrivacyCell(context);
+                    break;
+                case ROW_SHADOW:
+                    view = new ShadowSectionCell(context);
+                    break;
+                case ROW_FASTEST:
+                case ROW_REMOVE:
+                default:
+                    view = new TextSettingsCell(context);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
+            }
+            view.setLayoutParams(new RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.WRAP_CONTENT));
+            return new RecyclerListView.Holder(view);
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+            switch (rowKinds.get(position)) {
+                case ROW_CARD:
+                    ((CardView) holder.itemView).update();
+                    break;
+                case ROW_FASTEST: {
+                    final SharedConfig.ProxyInfo info = rowProxies.get(position);
+                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+                    final boolean connected = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
+                    ThemeBind.textColor(cell.getTextView(), connected ? Theme.key_windowBackgroundWhiteBlueText6 : Theme.key_windowBackgroundWhiteBlueText4);
+                    cell.setTextAndValue(getString(connected ? R.string.ProxyListConnectedFastest : R.string.ProxyListConnectFastest),
+                            LocaleController.formatString(R.string.ProxyListPingMs, info.ping), true);
+                    break;
+                }
+                case ROW_PROXY: {
+                    final SharedConfig.ProxyInfo info = rowProxies.get(position);
+                    ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, false); // a row on screen
+                    final boolean divider = position + 1 < rowKinds.size() && rowKinds.get(position + 1) == ROW_PROXY;
+                    ((ProxyRowCell) holder.itemView).setProxy(info, ProxyListsController.displayName(info, listId), ProxyListsController.isPinned(info), divider);
+                    break;
+                }
+                case ROW_EMPTY:
+                    ((TextInfoPrivacyCell) holder.itemView).setText(getString(R.string.ProxyListEmptyManual));
+                    break;
+                case ROW_REMOVE: {
+                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+                    ThemeBind.textColor(cell.getTextView(), Theme.key_text_RedRegular);
+                    cell.setText(getString(R.string.ProxyListRemoveButton), false);
+                    break;
+                }
+            }
+        }
+    }
+}

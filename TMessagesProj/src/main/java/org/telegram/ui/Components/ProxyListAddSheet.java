@@ -26,7 +26,7 @@ import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.LaunchActivity;
-import org.telegram.ui.ProxyListDetailActivity;
+import org.telegram.ui.ProxyListActivity;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyListLink;
@@ -114,13 +114,19 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_SUCCESS,
                             LocaleController.formatString(existed ? R.string.ProxyListAlreadyAdded : R.string.ProxyListAdded,
                                     ProxyListsController.displayTitle(list), proxies));
+                    final BaseFragment fragment = getBaseFragment();
+                    if (fragment instanceof ProxyListActivity) {
+                        ((ProxyListActivity) fragment).selectList(list.id); // R125: its new tab
+                    }
                 }
             });
         } else if (existing != null) {
             dismiss();
             final BaseFragment fragment = getBaseFragment();
-            if (fragment != null) {
-                fragment.presentFragment(new ProxyListDetailActivity(existing.id));
+            if (fragment instanceof ProxyListActivity) {
+                ((ProxyListActivity) fragment).selectList(existing.id); // R125: the list is a tab of this screen
+            } else if (fragment != null) {
+                fragment.presentFragment(new ProxyListActivity(existing.id));
             }
         } else {
             load(); // after a problem: Try Again

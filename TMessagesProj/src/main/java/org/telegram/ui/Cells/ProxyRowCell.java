@@ -27,19 +27,22 @@ import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.utils.proxy.ProxySettings;
 
 /**
- * Proxy Lists (PLAN §3.2, §3.3): a proxy of a list. Same layout and status texts as ProxyListActivity's own proxy
- * row (TextDetailProxyCell), so the two read alike on one screen; the title is the proxy's name when the list gives
- * one. Status follows the live ProxyInfo fields that the check scheduler sets.
+ * Proxy Lists (PLAN §3.2, §3.3): a proxy of a list. The status texts of ProxyListActivity's own proxy row
+ * (TextDetailProxyCell); the title is the proxy's name when the list gives one. The ping stands apart at the end of
+ * the row, in the status's color, so a long list reads at a glance (REVIEW R125). Status follows the live ProxyInfo
+ * fields that the check scheduler sets.
  */
 public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
 
     private final TextView textView;
     private final TextView valueTextView;
+    private final TextView pingView;
     private SharedConfig.ProxyInfo info;
     private Drawable checkDrawable;
     private boolean divider;
     private int colorKey = -1;
     private String addressPrefix; // "server:port · " under a name (PLAN §3.2: same names stay told apart)
+    private static final int PING_SPACE = 92; // dp kept free for the ping at the row's end
 
     public ProxyRowCell(Context context) {
         super(context);
@@ -50,8 +53,8 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         textView.setSingleLine(true);
         textView.setEllipsize(TextUtils.TruncateAt.END);
         textView.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
-        // WRAP_CONTENT keeps the pin right after the name rather than at the far edge.
-        addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 21, 10, 21, 0));
+        // WRAP_CONTENT keeps the pin right after the name rather than at the far edge; the ping's place stays free.
+        addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, LocaleController.isRTL ? PING_SPACE : 21, 10, LocaleController.isRTL ? 21 : PING_SPACE, 0));
 
         valueTextView = new TextView(context);
         valueTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -59,7 +62,16 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         valueTextView.setSingleLine(true);
         valueTextView.setCompoundDrawablePadding(AndroidUtilities.dp(6));
         valueTextView.setEllipsize(TextUtils.TruncateAt.END);
-        addView(valueTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 21, 35, 21, 0));
+        addView(valueTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, LocaleController.isRTL ? PING_SPACE : 21, 35, LocaleController.isRTL ? 21 : PING_SPACE, 0));
+
+        pingView = new TextView(context);
+        pingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        pingView.setTypeface(AndroidUtilities.bold());
+        pingView.setSingleLine(true);
+        pingView.setGravity(Gravity.CENTER);
+        pingView.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3), AndroidUtilities.dp(8), AndroidUtilities.dp(3));
+        pingView.setVisibility(GONE);
+        addView(pingView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 18, 0, 18, 0));
 
         setWillNotDraw(false);
     }
@@ -110,13 +122,13 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         }
         final boolean current = SharedConfig.currentProxy == info && SharedConfig.isProxyEnabled();
         final int key;
+        boolean showPing = false;
         if (current) {
             final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
             if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) {
                 key = Theme.key_windowBackgroundWhiteBlueText6;
-                valueTextView.setText(info.ping != 0
-                        ? getString(R.string.Connected) + ", " + LocaleController.formatString(R.string.Ping, info.ping)
-                        : getString(R.string.Connected));
+                valueTextView.setText(getString(R.string.Connected));
+                showPing = info.ping != 0;
             } else {
                 key = Theme.key_windowBackgroundWhiteGrayText2;
                 valueTextView.setText(getString(R.string.Connecting));
@@ -126,9 +138,8 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
             valueTextView.setText(getString(R.string.Checking));
         } else if (info.available) {
             key = Theme.key_windowBackgroundWhiteGreenText;
-            valueTextView.setText(info.ping != 0
-                    ? getString(R.string.Available) + ", " + LocaleController.formatString(R.string.Ping, info.ping)
-                    : getString(R.string.Available));
+            valueTextView.setText(getString(R.string.Available));
+            showPing = info.ping != 0;
         } else {
             key = Theme.key_text_RedRegular;
             valueTextView.setText(getString(R.string.Unavailable));
@@ -136,6 +147,11 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         if (addressPrefix != null) {
             valueTextView.setText(addressPrefix + valueTextView.getText());
         }
+        if (showPing) {
+            pingView.setText(LocaleController.formatString(R.string.ProxyListPingMs, info.ping));
+            pingView.setContentDescription(LocaleController.formatString(R.string.Ping, info.ping));
+        }
+        pingView.setVisibility(showPing ? VISIBLE : GONE);
         colorKey = key;
         applyColor(current);
     }
@@ -143,6 +159,8 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
     private void applyColor(boolean current) {
         final int color = Theme.getColor(colorKey);
         valueTextView.setTextColor(color);
+        pingView.setTextColor(color);
+        pingView.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(9), Theme.multAlpha(color, .12f)));
         if (current) {
             if (checkDrawable == null) {
                 final Drawable d = ContextCompat.getDrawable(getContext(), R.drawable.proxy_check);
