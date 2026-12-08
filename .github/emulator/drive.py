@@ -987,7 +987,15 @@ def scenario_manual(state, lc):
     nodes = ui_nodes()
     fav = section_rows(nodes, 'Favorites')
     r['favorites_rows'] = fav[:6]
-    target = next((n for n in nodes if (n['text'] or '').strip() in fav and ADDR_RX.match((n['text'] or '').strip())), None)
+    # The same proxy can be in several sections: take the row that is inside the Favorites card (by position).
+    header = next((n for n in nodes if (n['text'] or '').strip() == 'Favorites'), None)
+    target = None
+    if header is not None:
+        below = [n for n in nodes if n['b'][1] > header['b'][3]]
+        ends = [n['b'][1] for n in below if (n['text'] or '').startswith('Show all') or (n['text'] or '') in ('Add Proxy List', 'Create a List')]
+        end = min(ends) if ends else 10 ** 6
+        target = next((n for n in below if n['b'][1] < end and ADDR_RX.match((n['text'] or '').strip())), None)
+    r['remove_target_y'] = target['b'][1] if target else None
     if target is not None:
         long_press(target)
         if tap_label('Remove from List', attempts=2, exact=True) is not None:
@@ -996,6 +1004,49 @@ def scenario_manual(state, lc):
             r['after_remove'] = section_rows(ui_nodes(), 'Favorites')[:6]
     flags = [v for v in r.values() if isinstance(v, bool)]
     step('manual', ok=bool(flags) and all(flags), **r)
+    return state
+
+
+def scenario_rtl(state, lc):
+    """M4 quality: the new screens right to left. Arabic is a built-in language of Telegram (LocaleController:
+    builtIn, isRtl) chosen at start from mainconfig's "language"; the new strings stay English, the layout flips."""
+    r = {}
+    shell(f'am force-stop {PKG}')
+    time.sleep(1)
+    xml = read_prefs()[1]
+    if '<map' in xml:
+        if 'name="language"' in xml:
+            xml = re.sub(r'<string name="language">[^<]*</string>', '<string name="language">ar</string>', xml)
+        else:
+            xml = xml.replace('<map>', '<map>\n    <string name="language">ar</string>', 1)
+        w = subprocess.run(['adb', 'shell', f'run-as {PKG} sh -c "cat > shared_prefs/mainconfig.xml"'], input=xml.encode('utf-8'), capture_output=True, timeout=60)
+        r['prefs_written'] = w.returncode == 0
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    time.sleep(8)
+    screenshot('60-rtl-intro')
+    # The start button: the widest clickable text (the intro also offers "Continue in English" in smaller text).
+    nodes = [n for n in ui_nodes() if n['clickable'] and n['cls'].endswith('TextView') and n['text']]
+    if nodes:
+        widest = max(nodes, key=lambda n: (n['b'][2] - n['b'][0]) * (n['b'][3] - n['b'][1]))
+        r['start_button'] = widest['text']
+        tap_timed(widest)
+        time.sleep(4)
+    screenshot('61-rtl-login')
+    t_open = open_proxy_screen()
+    r['screen_opened'] = t_open is not None
+    time.sleep(4)
+    screenshot('62-rtl-proxy-screen')
+    r['texts'] = texts_now()[:16]
+    if tap_label('Show all', attempts=3) is not None:
+        time.sleep(3)
+        screenshot('63-rtl-list-screen')
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1.5)
+    view(perf_link(2))
+    time.sleep(3)
+    screenshot('64-rtl-sheet')
+    shell('input keyevent KEYCODE_BACK')
+    step('rtl', ok=r.get('prefs_written', False) and r['screen_opened'], **r)
     return state
 
 
@@ -1204,6 +1255,8 @@ def main():
             state = scenario_manual(state, lc)
         if 'perf' in SCENARIOS:
             state = scenario_perf(state, lc)
+        if 'rtl' in SCENARIOS:
+            state = scenario_rtl(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
