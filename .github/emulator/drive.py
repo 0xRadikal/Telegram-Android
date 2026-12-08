@@ -612,7 +612,7 @@ def scenario_ui(state, lc):
     if tap_label('Show all', attempts=3, name='22-no-show-all') is not None:
         time.sleep(2.5)
         screenshot('22-list-screen')
-        expect_texts(found, ['Source', 'Updated', 'Online', 'Sort', 'List order'])
+        expect_texts(found, ['Source', 'Updated', 'Online', 'Update Now', 'Share working', 'Sort', 'List order'])
         if tap_label('Sort', attempts=3) is not None:
             time.sleep(1.5)
             screenshot('23-list-by-speed')
@@ -629,14 +629,14 @@ def scenario_ui(state, lc):
             screenshot('23b-connected-fastest')
         else:
             r['fastest_tapped'] = False
-        for _ in range(6):
-            swipe_up()
-        screenshot('24-list-actions')
-        expect_texts(found, ['Update Now', 'Share working', 'Remove List'])
         if tap_label('Update Now', attempts=2) is not None:
             time.sleep(4)
             screenshot('25-update-now')
             r['update_bulletin'] = [x for x in texts_now() if 'up to date' in x or 'updated' in x][:2]
+        for _ in range(18):
+            swipe_up()
+        screenshot('24-list-end')
+        expect_texts(found, ['Remove List'])
         shell('input keyevent KEYCODE_BACK')
         time.sleep(2)
     for _ in range(3):
