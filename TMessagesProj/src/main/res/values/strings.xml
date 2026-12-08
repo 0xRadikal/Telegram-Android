@@ -12177,7 +12177,7 @@
     <string name="ProxyListShowAll">Show all %1$d</string>
     <string name="ProxyListOnline">%1$d online</string>
     <string name="ProxyListAddListRow">Add Proxy List</string>
-    <string name="ProxyListAddListInfo">Paste the link of a proxy list. The list stays up to date, and its proxies are checked automatically.</string>
+    <string name="ProxyListAddListInfo">A list added by its link stays up to date, and its proxies are checked automatically. A list of your own holds the proxies you add to it from their menu.</string>
     <string name="ProxyListLinkHint">Link or address of a proxy list</string>
     <string name="ProxyListSwitchedTo">Switched to %1$s · %2$d ms</string>
     <string name="ProxyListSource">Source</string>
@@ -12205,4 +12205,15 @@
     <string name="ProxyListNameHint">Name</string>
     <string name="ProxyListVia">via @%1$s</string>
     <string name="ProxyListUpdatedDiff">%1$s updated · +%2$d new · −%3$d removed</string>
+    <string name="ProxyListCreateRow">Create a List</string>
+    <string name="ProxyListCreateTitle">New list</string>
+    <string name="ProxyListNameHintList">List name</string>
+    <string name="ProxyListNameEmpty">Enter a name for the list</string>
+    <string name="ProxyListCreated">%1$s created</string>
+    <string name="ProxyListAddToList">Add to List…</string>
+    <string name="ProxyListNewList">New List…</string>
+    <string name="ProxyListAddedTo">Added to %1$s</string>
+    <string name="ProxyListAddedToCount">%1$d added to %2$s</string>
+    <string name="ProxyListRemoveFromList">Remove from List</string>
+    <string name="ProxyListEmptyManual">No proxies yet. Add them from a proxy\'s menu.</string>
 </resources>

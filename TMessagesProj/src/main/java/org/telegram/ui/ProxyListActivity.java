@@ -93,6 +93,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private final static boolean IS_PROXY_ROTATION_AVAILABLE = true;
     private static final int MENU_DELETE = 0;
     private static final int MENU_SHARE = 1;
+    private static final int MENU_ADD_TO_LIST = 2; // Proxy Lists (H8): selected proxies into a list of one's own
 
     private ListAdapter listAdapter;
     private RecyclerListView listView;
@@ -131,7 +132,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     // checks run or the list is touched (R21): that waits until the checks are done and the list is still.
     private static final int LIST_TOP_COUNT = 3;
     private static final int LIST_ROW_HEADER = 0, LIST_ROW_FASTEST = 1, LIST_ROW_PROXY = 2, LIST_ROW_SHOW_ALL = 3,
-            LIST_ROW_SHADOW = 4, LIST_ROW_ADD = 5, LIST_ROW_ADD_INFO = 6;
+            LIST_ROW_SHADOW = 4, LIST_ROW_ADD = 5, LIST_ROW_ADD_INFO = 6, LIST_ROW_CREATE = 7, LIST_ROW_EMPTY = 8;
 
     private static final class ListRow {
         final int kind;
@@ -580,6 +581,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         shareMenuItem = actionMode.addItemWithWidth(MENU_SHARE, R.drawable.msg_share, AndroidUtilities.dp(54));
         shareMenuItem.setContentDescription(getString(R.string.StickersShare));
+        actionMode.addItemWithWidth(MENU_ADD_TO_LIST, R.drawable.msg_addfolder, AndroidUtilities.dp(54))
+                .setContentDescription(getString(R.string.ProxyListAddToList));
         deleteMenuItem = actionMode.addItemWithWidth(MENU_DELETE, R.drawable.msg_delete, AndroidUtilities.dp(54));
         deleteMenuItem.setContentDescription(getString(R.string.Delete));
 
@@ -624,6 +627,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                             ThemeBind.textColor(button, Theme.key_text_RedBold);
                         }
                         break;
+                    case MENU_ADD_TO_LIST: {
+                        final List<SharedConfig.ProxyInfo> chosen = new ArrayList<>(selectedItems);
+                        ProxyRowMenu.chooseList(ProxyListActivity.this, null, list -> {
+                            ProxyRowMenu.added(ProxyListActivity.this, chosen, list);
+                            if (listAdapter != null) {
+                                listAdapter.clearSelected();
+                            }
+                        });
+                        break;
+                    }
                     case MENU_SHARE:
                         StringBuilder links = new StringBuilder();
                         for (SharedConfig.ProxyInfo info : selectedItems) {
@@ -784,6 +797,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
                 listRows.add(new ListRow(LIST_ROW_HEADER, l, null, members.size(), online));
+                if (members.isEmpty()) {
+                    listRows.add(new ListRow(LIST_ROW_EMPTY, l, null, 0, 0)); // a list of one's own, not filled yet
+                    listRows.add(new ListRow(LIST_ROW_SHADOW, l, null, 0, 0));
+                    continue;
+                }
                 final SharedConfig.ProxyInfo fastest = fastestOf(members);
                 if (fastest != null) {
                     listRows.add(new ListRow(LIST_ROW_FASTEST, l, fastest, members.size(), online));
@@ -798,6 +816,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
         }
         listRows.add(new ListRow(LIST_ROW_ADD, null, null, 0, 0));
+        listRows.add(new ListRow(LIST_ROW_CREATE, null, null, 0, 0));
         listRows.add(new ListRow(LIST_ROW_ADD_INFO, null, null, 0, 0));
     }
 
@@ -882,10 +901,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 break;
             case LIST_ROW_SHOW_ALL:
+            case LIST_ROW_EMPTY:
                 presentFragment(new ProxyListDetailActivity(row.list.id));
                 break;
             case LIST_ROW_ADD:
                 showAddListLinkDialog();
+                break;
+            case LIST_ROW_CREATE:
+                ProxyRowMenu.askNewList(this, null);
                 break;
         }
     }
@@ -1129,7 +1152,19 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case LIST_ROW_ADD: {
                     final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
                     ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
-                    cell.setText(getString(R.string.ProxyListAddListRow), false);
+                    cell.setText(getString(R.string.ProxyListAddListRow), true);
+                    break;
+                }
+                case LIST_ROW_CREATE: {
+                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+                    cell.setText(getString(R.string.ProxyListCreateRow), false);
+                    break;
+                }
+                case LIST_ROW_EMPTY: {
+                    final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteGrayText2);
+                    cell.setText(getString(R.string.ProxyListEmptyManual), false);
                     break;
                 }
                 case LIST_ROW_ADD_INFO:
@@ -1253,7 +1288,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             int position = holder.getAdapterPosition();
             if (isListRow(position)) {
                 final int kind = listRows.get(position - listRowsStart).kind;
-                return kind == LIST_ROW_FASTEST || kind == LIST_ROW_PROXY || kind == LIST_ROW_SHOW_ALL || kind == LIST_ROW_ADD;
+                return kind == LIST_ROW_FASTEST || kind == LIST_ROW_PROXY || kind == LIST_ROW_SHOW_ALL || kind == LIST_ROW_ADD
+                        || kind == LIST_ROW_CREATE || kind == LIST_ROW_EMPTY;
             }
             return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
         }

@@ -202,8 +202,10 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
             Collections.sort(ordered, ProxyListActivity::compareForList);
         }
         rows.clear();
-        rows.add(new Row(ROW_SOURCE, null));
-        rows.add(new Row(ROW_UPDATED, null));
+        if ("url".equals(list.sourceType)) { // a list of one's own has no source and no updates (H8)
+            rows.add(new Row(ROW_SOURCE, null));
+            rows.add(new Row(ROW_UPDATED, null));
+        }
         rows.add(new Row(ROW_ONLINE, null));
         rows.add(new Row(ProxyListsController.lastErrorText(list) != null ? ROW_ERROR : ROW_SHADOW, null));
         // Actions above the proxies, which can be hundreds; only Remove waits at the end, as in Telegram's own screens.

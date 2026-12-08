@@ -884,6 +884,64 @@ public final class ProxyListsController {
         return TextUtils.isEmpty(name) ? link : link + (link.indexOf('?') >= 0 ? "&" : "?") + "name=" + Uri.encode(name);
     }
 
+    // ------------------------------------------------------------------ lists of one's own (H8, PLAN §3.6)
+
+    /** A list without a source, filled by hand. Never downloaded (checkDue, updateList: url only). @return null at the limit */
+    public static ListsState.ListInfo createManualList(String name) {
+        final String clean = name == null ? null : NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS);
+        if (TextUtils.isEmpty(clean) || countLists() >= Limits.MAX_LISTS) {
+            return null;
+        }
+        final ListsState.ListInfo l = new ListsState.ListInfo();
+        l.id = "l" + UUID.randomUUID().toString().replace("-", "");
+        l.title = clean;
+        l.sourceType = "none";
+        ProxyListsStore.get().lists.add(l);
+        SharedConfig.saveProxyList(); // writes "proxy_list" and the lists state together
+        notifyUpdated(l.id);
+        return l;
+    }
+
+    public static boolean isManual(ListsState.ListInfo l) {
+        return l != null && "none".equals(l.sourceType) && !ListMerger.MY_PROXIES.equals(l.id);
+    }
+
+    /** Lists of one's own, in the order they were made. */
+    public static List<ListsState.ListInfo> manualLists() {
+        final List<ListsState.ListInfo> out = new ArrayList<>();
+        for (ListsState.ListInfo l : ProxyListsStore.get().lists) {
+            if (isManual(l)) {
+                out.add(l);
+            }
+        }
+        return out;
+    }
+
+    /** Adds proxies to a list of one's own; they stay in their other lists. @return how many were not in it yet */
+    public static int addToList(List<SharedConfig.ProxyInfo> infos, String listId) {
+        int added = 0;
+        for (SharedConfig.ProxyInfo info : infos) {
+            final String id = ProxyListsStore.identity(info.settings);
+            if (ProxyListsStore.membership(id, listId) == null) {
+                ProxyListsStore.addMembership(id, listId);
+                added++;
+            }
+        }
+        if (added > 0) {
+            SharedConfig.saveProxyList();
+            notifyUpdated(listId);
+        }
+        return added;
+    }
+
+    /** Takes a proxy out of a list of one's own; if it is then in no list, it goes back to My Proxies (reconcile). */
+    public static void removeFromList(SharedConfig.ProxyInfo info, String listId) {
+        ProxyListsStore.removeMembership(ProxyListsStore.identity(info.settings), listId);
+        ProxyListsStore.reconcile();
+        SharedConfig.saveProxyList();
+        notifyUpdated(listId);
+    }
+
     /** The proxies of a list, in the list's order. */
     public static List<SharedConfig.ProxyInfo> members(String listId) {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
