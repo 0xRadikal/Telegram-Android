@@ -18,26 +18,91 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             5, 10, 15, 30, 60
     );
 
-    private boolean isCurrentlyChecking;
     // Proxy Lists (SPEC §5.4, §5.5): the candidates are the current proxy's lists, best first (FailoverPlanner);
     // the first 8 are checked, and the rest only if all of them fail. Checks go through ProxyCheckScheduler.
+    //
+    // When to switch. The rotation timeout starts when the connection to the proxy drops. With tgnet's MTProto engine
+    // (ConnectionsManagerEngine.cpp engineApplyConnectionState) "connected" means the transport is connected, before
+    // any answer: a proxy that accepts the connection and then fails (a wrong secret, a proxy that cuts MTProto) goes
+    // back to "connected" for a few seconds after each drop. Measured on an emulator: every 16-20 s it dropped and was
+    // "connected" again within 4 s, so a timeout that stops on "connected" never ran out and the app stayed on the
+    // broken proxy. So the timeout is not stopped by "connected"; when it runs out:
+    //   - still not connected and never connected since the drop: the proxy is down; switch to the best candidate;
+    //   - connected again meanwhile: the state cannot tell, so the current proxy is checked itself first. If it
+    //     answers it works and is kept (stickiness, §5.5: a working proxy is never switched away from); if it fails,
+    //     the best candidate is chosen.
+    // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
+    // reports "connecting"), so there too the current proxy is checked first; a real failure still switches.
+    private boolean armed;                // the rotation timeout is running
+    private boolean flapped;              // "connected" was reported since the drop
+    private boolean isCurrentlyChecking;  // a failover round is running
+    private boolean verdictRequested;     // the round asked for a check of the current proxy
+    private boolean currentFailed;        // that check failed
+    private boolean batchesStarted;
+    private SharedConfig.ProxyInfo roundProxy;
+    private long roundStartedAt;
     private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
     private int failoverBatch;
 
     private Runnable checkProxyAndSwitchRunnable = () -> {
+        armed = false;
+        if (!SharedConfig.isProxyEnabled() || !SharedConfig.proxyRotationEnabled || SharedConfig.currentProxy == null) {
+            return;
+        }
         isCurrentlyChecking = true;
+        roundProxy = SharedConfig.currentProxy;
+        roundStartedAt = System.currentTimeMillis();
+        verdictRequested = false;
+        currentFailed = false;
+        batchesStarted = false;
         failoverBatches = ProxyListsController.failoverBatches();
         failoverBatch = 0;
-        startFailoverBatch();
+        FileLog.d("proxy lists: auto-switch round (" + (flapped ? "reconnected meanwhile" : "still connecting") + (ApplicationLoader.mainInterfacePaused ? ", in the background" : "") + "), " + failoverBatches.size() + " batches");
+        switchToAvailable();
     };
 
     public static void init() {
         INSTANCE.initInternal();
     }
 
+    private static boolean connectingToProxy() {
+        return ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() == ConnectionsManager.ConnectionStateConnectingToProxy;
+    }
+
+    private void endRound(String why) {
+        if (isCurrentlyChecking) {
+            FileLog.d("proxy lists: auto-switch round ended: " + why);
+        }
+        isCurrentlyChecking = false;
+        verdictRequested = false;
+        currentFailed = false;
+        batchesStarted = false;
+        flapped = false;
+        roundProxy = null;
+    }
+
+    private void requestVerdict() {
+        verdictRequested = true;
+        FileLog.d("proxy lists: auto-switch: checking the current proxy " + ProxyCheckScheduler.tag(ProxyListsStore.identity(roundProxy.settings)));
+        ProxyCheckScheduler.getInstance().request(roundProxy, CheckQueue.Priority.FAILOVER, true);
+    }
+
+    /** The current proxy's check asked for by this round has answered: failed or not. */
+    private void readVerdict() {
+        if (!verdictRequested || currentFailed || roundProxy == null || ProxyCheckScheduler.getInstance().isPending(roundProxy)) {
+            return;
+        }
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(roundProxy.settings), false);
+        if (meta != null && meta.lastCheckAt >= roundStartedAt && meta.lastOkAt != meta.lastCheckAt) {
+            currentFailed = true;
+            FileLog.d("proxy lists: auto-switch: the current proxy failed its check");
+        }
+    }
+
     private void startFailoverBatch() {
+        batchesStarted = true;
         if (failoverBatch >= failoverBatches.size()) {
-            isCurrentlyChecking = false; // nothing (more) to try; the next failing period starts a new round
+            endRound("no working proxy"); // the next drop starts a new round
             return;
         }
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
@@ -50,13 +115,32 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (!isCurrentlyChecking) {
             return;
         }
-        if (!SharedConfig.proxyRotationEnabled || failoverBatch >= failoverBatches.size()) {
-            isCurrentlyChecking = false;
+        if (!SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()) {
+            endRound("auto-switch or proxy turned off");
             return;
         }
-        // Stickiness (§5.5): only while the connection is still failing. If it recovered, nothing is switched.
-        if (ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() != ConnectionsManager.ConnectionStateConnectingToProxy) {
-            isCurrentlyChecking = false;
+        if (SharedConfig.currentProxy != roundProxy) {
+            endRound("the proxy was changed");
+            return;
+        }
+        final boolean failing = currentFailed || !flapped && !ApplicationLoader.mainInterfacePaused && connectingToProxy();
+        if (!failing) {
+            if (!verdictRequested) {
+                requestVerdict();
+                return;
+            }
+            if (ProxyCheckScheduler.getInstance().isPending(roundProxy)) {
+                return; // wait for the current proxy's answer
+            }
+            endRound("the current proxy answered its check, or gave no answer");
+            return;
+        }
+        if (!batchesStarted) {
+            startFailoverBatch();
+            return;
+        }
+        if (failoverBatch >= failoverBatches.size()) {
+            endRound("no working proxy");
             return;
         }
 
@@ -65,8 +149,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         long bestPing = Long.MAX_VALUE;
         boolean waiting = false;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
-            if (info == null || info == SharedConfig.currentProxy) {
-                continue;
+            if (info == null || info == SharedConfig.currentProxy || !SharedConfig.proxyList.contains(info)) {
+                continue; // the current one, or removed meanwhile (its list was removed)
             }
             if (ProxyCheckScheduler.getInstance().isPending(info)) {
                 waiting = true;
@@ -90,7 +174,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return;
         }
 
-        isCurrentlyChecking = false;
+        endRound("switching to " + ProxyCheckScheduler.tag(ProxyListsStore.identity(best.settings)) + " (" + bestPing + " ms)");
         SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
         editor.putBoolean("proxy_enabled", true);
         best.settings.toSharedPreferences(editor);
@@ -113,14 +197,15 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.proxyCheckDone) {
-            if (!SharedConfig.isProxyEnabled() || !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1 || !isCurrentlyChecking) {
+            if (!isCurrentlyChecking) {
                 return;
             }
-
-            switchToAvailable();
+            readVerdict();
+            switchToAvailable(); // also ends the round if auto-switch or the proxy was turned off meanwhile
         } else if (id == NotificationCenter.proxySettingsChanged) {
             AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
-            isCurrentlyChecking = false; // the user (or a finished round) chose a proxy: no later switch away from it
+            armed = false;
+            endRound("the proxy was changed"); // the user (or a finished round) chose a proxy: no later switch away from it
         } else if (id == NotificationCenter.didUpdateConnectionState && account == UserConfig.selectedAccount) {
             if (!SharedConfig.isProxyEnabled() && !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1) {
                 return;
@@ -129,12 +214,23 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             int state = ConnectionsManager.getInstance(account).getConnectionState();
 
             if (state == ConnectionsManager.ConnectionStateConnectingToProxy) {
-                if (!isCurrentlyChecking) {
-                    AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout) * 1000L);
+                if (!isCurrentlyChecking && !armed && SharedConfig.proxyRotationEnabled) {
+                    armed = true;
+                    flapped = false;
+                    final int seconds = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout);
+                    FileLog.d("proxy lists: connection to the proxy dropped; auto-switch after " + seconds + " s");
+                    AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, seconds * 1000L);
                 }
+            } else if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) {
+                if (armed || isCurrentlyChecking) {
+                    flapped = true; // the timeout keeps running: see above
+                }
+                switchToAvailable(); // a running round now needs the current proxy's own check
             } else {
+                // No network, or not through a proxy: nothing to judge.
                 AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
-                isCurrentlyChecking = false; // the connection works again (or there is no network): stay
+                armed = false;
+                endRound("no network or no proxy");
             }
         }
     }

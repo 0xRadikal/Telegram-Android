@@ -57,7 +57,13 @@ public final class ProxyCheckScheduler {
     private final Map<String, Integer> tokens = new HashMap<>();
     private int nextToken;
     private long lastSweepAt;
+    private boolean savePending;
+    /**
+     * Saves at most 3 s after a result, also while results keep coming (a sweep of 100 proxies takes about a minute:
+     * measured 53 s on an emulator), so an app killed during a sweep keeps what was checked before.
+     */
     private final Runnable saveRunnable = () -> {
+        savePending = false;
         try {
             ProxyListsStore.save();
         } catch (Throwable t) {
@@ -134,6 +140,11 @@ public final class ProxyCheckScheduler {
         return queue.isQueued(id) || queue.isRunning(id);
     }
 
+    /** A short, stable label of a proxy for the debug log (not its address or secret). */
+    static String tag(String id) {
+        return Integer.toHexString(id.hashCode());
+    }
+
     private void pump() {
         for (String id : queue.dispatch()) {
             start(id);
@@ -143,9 +154,18 @@ public final class ProxyCheckScheduler {
     private void start(String id) {
         final List<SharedConfig.ProxyInfo> infos = pending.get(id);
         if (infos == null || infos.isEmpty() || !infos.get(0).settings.isValid()) {
-            // checkProxy() returns without ever calling back for invalid settings: never hold a slot for it.
+            // checkProxy() returns without ever calling back for invalid settings: never hold a slot for it, and tell
+            // whoever waits for it (ProxyRotationController) that there is no answer.
             pending.remove(id);
             queue.finished(id);
+            if (infos != null) {
+                for (SharedConfig.ProxyInfo info : infos) {
+                    info.checking = false;
+                }
+                for (SharedConfig.ProxyInfo info : infos) {
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyCheckDone, info);
+                }
+            }
             return;
         }
         final int token = ++nextToken;
@@ -153,6 +173,7 @@ public final class ProxyCheckScheduler {
         for (SharedConfig.ProxyInfo info : infos) {
             info.checking = true;
         }
+        FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")");
         ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(infos.get(0).settings,
                 time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time)));
         AndroidUtilities.runOnUIThread(() -> onWatchdog(id, token), WATCHDOG_MS);
@@ -166,12 +187,15 @@ public final class ProxyCheckScheduler {
         tokens.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         queue.finished(id);
+        FileLog.d("proxy lists: check " + tag(id) + (time == -1 ? " failed" : " ok, " + time + " ms"));
         if (infos != null && !infos.isEmpty()) {
             try {
                 // Health first: ProxyRotationController reads it when it hears proxyCheckDone.
                 ProxyHealth.applyCheck(ProxyListsStore.meta(id, true), System.currentTimeMillis(), time == -1 ? -1 : time);
-                AndroidUtilities.cancelRunOnUIThread(saveRunnable);
-                AndroidUtilities.runOnUIThread(saveRunnable, SAVE_DELAY_MS);
+                if (!savePending) {
+                    savePending = true;
+                    AndroidUtilities.runOnUIThread(saveRunnable, SAVE_DELAY_MS);
+                }
             } catch (Throwable t) {
                 FileLog.e(t);
             }
