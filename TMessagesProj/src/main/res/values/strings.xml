@@ -12170,4 +12170,27 @@
     <string name="ProxyListReasonBusySeconds">the server is busy (429). Try again in %1$d s.</string>
     <string name="ProxyListReasonBusyMinutes">the server is busy (429). Try again in %1$d min.</string>
     <string name="ProxyListLastError">Last error: %1$s</string>
+    <string name="ProxyListMyProxies">My Proxies</string>
+    <string name="ProxyListConnectFastest">Connect to the fastest</string>
+    <string name="ProxyListConnectedFastest">Connected to the fastest</string>
+    <string name="ProxyListPingMs">%1$d ms</string>
+    <string name="ProxyListShowAll">Show all %1$d</string>
+    <string name="ProxyListOnline">%1$d online</string>
+    <string name="ProxyListAddListRow">Add Proxy List</string>
+    <string name="ProxyListAddListInfo">Paste the link of a proxy list. The list stays up to date, and its proxies are checked automatically.</string>
+    <string name="ProxyListLinkHint">Link or address of a proxy list</string>
+    <string name="ProxyListSwitchedTo">Switched to %1$s · %2$d ms</string>
+    <string name="ProxyListSource">Source</string>
+    <string name="ProxyListLastUpdated">Updated</string>
+    <string name="ProxyListUpdatedNever">Never</string>
+    <string name="ProxyListUpdatedJustNow">Just now</string>
+    <string name="ProxyListUpdatedMinutes">%1$d min ago</string>
+    <string name="ProxyListUpdatedHours">%1$d h ago</string>
+    <string name="ProxyListUpdatedDays">%1$d d ago</string>
+    <string name="ProxyListOnlineTitle">Online</string>
+    <string name="ProxyListOnlineOf">%1$d of %2$d</string>
+    <string name="ProxyListSort">Sort</string>
+    <string name="ProxyListSortSpeed">By speed</string>
+    <string name="ProxyListSortListOrder">List order</string>
+    <string name="ProxyListShareWorking">Share working proxies (%1$d)</string>
 </resources>

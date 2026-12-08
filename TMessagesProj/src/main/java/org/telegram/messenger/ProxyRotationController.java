@@ -69,6 +69,18 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         return ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() == ConnectionsManager.ConnectionStateConnectingToProxy;
     }
 
+    /** Starts the rotation timeout, unless it runs already or a round is on. */
+    private void arm() {
+        if (isCurrentlyChecking || armed || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()) {
+            return;
+        }
+        armed = true;
+        flapped = false;
+        final int seconds = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout);
+        FileLog.d("proxy lists: connection to the proxy dropped; auto-switch after " + seconds + " s");
+        AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, seconds * 1000L);
+    }
+
     private void endRound(String why) {
         if (isCurrentlyChecking) {
             FileLog.d("proxy lists: auto-switch round ended: " + why);
@@ -184,6 +196,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
         ConnectionsManager.setProxySettings(true, SharedConfig.currentProxy.settings);
+        ProxyListsController.switchedBulletin(best, bestPing); // PLAN §3.8: only on a switch the user did not make
     }
 
     private void initInternal() {
@@ -206,6 +219,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
             armed = false;
             endRound("the proxy was changed"); // the user (or a finished round) chose a proxy: no later switch away from it
+            // A proxy chosen while the connection is down gets a timeout of its own: the state may stay "connecting"
+            // with no change to report, and without this no round would ever start for it (REVIEW R122).
+            if (connectingToProxy()) {
+                arm();
+            }
         } else if (id == NotificationCenter.didUpdateConnectionState && account == UserConfig.selectedAccount) {
             if (!SharedConfig.isProxyEnabled() && !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1) {
                 return;
@@ -214,13 +232,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             int state = ConnectionsManager.getInstance(account).getConnectionState();
 
             if (state == ConnectionsManager.ConnectionStateConnectingToProxy) {
-                if (!isCurrentlyChecking && !armed && SharedConfig.proxyRotationEnabled) {
-                    armed = true;
-                    flapped = false;
-                    final int seconds = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout);
-                    FileLog.d("proxy lists: connection to the proxy dropped; auto-switch after " + seconds + " s");
-                    AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, seconds * 1000L);
-                }
+                arm();
             } else if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) {
                 if (armed || isCurrentlyChecking) {
                     flapped = true; // the timeout keeps running: see above

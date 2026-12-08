@@ -145,6 +145,11 @@ public final class ProxyCheckScheduler {
         }
     }
 
+    /** True when no check is queued or running (the proxy screens re-sort then, R21). */
+    public boolean isIdle() {
+        return queue.queuedCount() == 0 && queue.runningCount() == 0;
+    }
+
     /** True while the proxy is queued or being checked. */
     public boolean isPending(SharedConfig.ProxyInfo info) {
         if (info == null || info.settings == null) {

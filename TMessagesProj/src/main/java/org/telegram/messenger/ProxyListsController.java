@@ -713,6 +713,67 @@ public final class ProxyListsController {
 
     // ------------------------------------------------------------------ texts
 
+    /** Whether there is a list besides My Proxies (the proxy screen then shows sections, PLAN §3.2). */
+    public static boolean hasSourceLists() {
+        for (ListsState.ListInfo l : ProxyListsStore.get().lists) {
+            if (!ListMerger.MY_PROXIES.equals(l.id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The name a list gives this proxy (its `name`, sanitized when parsed), or null. */
+    public static String nameIn(SharedConfig.ProxyInfo info, String listId) {
+        final ListsState.Membership m = ProxyListsStore.membership(ProxyListsStore.identity(info.settings), listId);
+        return m != null && !TextUtils.isEmpty(m.providerName) ? m.providerName : null;
+    }
+
+    /** The proxies of a list, in the list's order. */
+    public static List<SharedConfig.ProxyInfo> members(String listId) {
+        final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
+        final List<SharedConfig.ProxyInfo> out = new ArrayList<>();
+        for (String id : ProxyListsStore.membersOf(listId)) {
+            final SharedConfig.ProxyInfo info = byId.get(id);
+            if (info != null) {
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    /** "Update now" with its bulletins (the list screen and the dialog of an added list's link). */
+    public static void updateNow(String listId) {
+        final boolean started = getInstance().updateList(listId, true, (l, problem, notModified) -> {
+            if (problem != null) {
+                bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
+            } else if (notModified) {
+                bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
+            } else {
+                bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpdated, displayTitle(l), ProxyListsStore.membersOf(l.id).size()));
+            }
+        });
+        if (!started) {
+            bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyListUpdateBusy));
+        }
+    }
+
+    /** PLAN §3.8: shown only when auto-switch changed the proxy (stickiness keeps it rare). */
+    public static void switchedBulletin(SharedConfig.ProxyInfo info, long pingMs) {
+        String name = null;
+        final String id = ProxyListsStore.identity(info.settings);
+        for (ListsState.Membership m : ProxyListsStore.get().memberships) {
+            if (m.proxyId.equals(id) && !TextUtils.isEmpty(m.providerName)) {
+                name = m.providerName;
+                break;
+            }
+        }
+        if (name == null) {
+            name = info.settings.getAddress();
+        }
+        bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListSwitchedTo, name, (int) pingMs));
+    }
+
     public static String hostOf(String url) {
         try {
             final String host = Uri.parse(url).getHost();
@@ -789,7 +850,7 @@ public final class ProxyListsController {
     }
 
     /** "Last error: …" for list info, from the stored code; null if there is none or it is not readable. */
-    private static String lastErrorText(ListsState.ListInfo l) {
+    public static String lastErrorText(ListsState.ListInfo l) {
         final Problem p = Problem.fromCode(l.lastError);
         if (p == null) {
             return null;
@@ -877,27 +938,15 @@ public final class ProxyListsController {
         new AlertDialog.Builder(activity)
                 .setTitle(displayTitle(list))
                 .setMessage(message)
-                .setPositiveButton(LocaleController.getString(R.string.ProxyListUpdateNow), (dialog, which) -> {
-                    final boolean started = getInstance().updateList(list.id, true, (l, problem, notModified) -> {
-                        if (problem != null) {
-                            bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
-                        } else if (notModified) {
-                            bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
-                        } else {
-                            bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpdated, displayTitle(l), ProxyListsStore.membersOf(l.id).size()));
-                        }
-                    });
-                    if (!started) {
-                        bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyListUpdateBusy));
-                    }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.ProxyListRemoveButton), (dialog, which) -> confirmRemove(activity, list))
+                .setPositiveButton(LocaleController.getString(R.string.ProxyListUpdateNow), (dialog, which) -> updateNow(list.id))
+                .setNegativeButton(LocaleController.getString(R.string.ProxyListRemoveButton), (dialog, which) -> confirmRemove(activity, list, null))
                 .setNeutralButton(LocaleController.getString(R.string.Close), null)
                 .makeRed(AlertDialog.BUTTON_NEGATIVE)
                 .show();
     }
 
-    private static void confirmRemove(Activity activity, ListsState.ListInfo list) {
+    /** @param onRemoved runs after the list is removed (the list screen closes itself), or null */
+    public static void confirmRemove(Activity activity, ListsState.ListInfo list, Runnable onRemoved) {
         final String title = displayTitle(list);
         new AlertDialog.Builder(activity)
                 .setTitle(LocaleController.getString(R.string.ProxyListRemoveTitle))
@@ -905,6 +954,9 @@ public final class ProxyListsController {
                 .setPositiveButton(LocaleController.getString(R.string.ProxyListRemoveButton), (dialog, which) -> {
                     getInstance().removeList(list.id);
                     bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListRemoved, title));
+                    if (onRemoved != null) {
+                        onRemoved.run();
+                    }
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
