@@ -127,6 +127,7 @@ def stop_recording(proc, name):
 # ---------------------------------------------------------------- UI
 
 SCREEN = [1080, 2340]
+APK_PATH = [None]
 
 
 def ui_nodes():
@@ -328,6 +329,7 @@ def setup(lc_holder):
         raise RuntimeError('no APK in ' + APK_DIR)
     r = adb('install', '-r', '-g', apks[0], timeout=300)
     out = (r.stdout + r.stderr).decode('utf-8', 'replace').strip()
+    APK_PATH[0] = apks[0]
     step('install', apk=os.path.basename(apks[0]), output=out[-300:])
     if 'Success' not in out:
         raise RuntimeError('install failed: ' + out[-300:])
@@ -838,6 +840,10 @@ def scenario_perf(state, lc):
     """M4 quality: 1000 proxies (5 lists of 200, SPEC limits) without lag; the dark theme of the new screens."""
     # A clean app (the cap is 1000 proxies, SPEC limits): data cleared, launched again, before login as before.
     shell(f'pm clear {PKG}')
+    # pm clear also revokes the runtime permissions that install -g granted: without them the login screen asks
+    # for phone permissions, and that system dialog covers the sheet (run 48067679093). Granted again the same way.
+    r0 = adb('install', '-r', '-g', APK_PATH[0], timeout=300)
+    log('reinstall after pm clear:', (r0.stdout + r0.stderr).decode('utf-8', 'replace').strip()[-60:])
     time.sleep(2)
     t = device_ms()
     shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
