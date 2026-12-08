@@ -90,15 +90,12 @@ public class ProxyListPage extends FrameLayout {
     private List<SharedConfig.ProxyInfo> members = new ArrayList<>();
     private SharedConfig.ProxyInfo fastest;
     private boolean resortPending;
-    private CardView card;
     private boolean countsUpdatePending;
     // The card's counts follow the checks at most four times a second: a sweep of a big list reports many results.
-    private final Runnable updateCounts = () -> {
-        countsUpdatePending = false;
-        if (card != null && card.getParent() != null) {
-            card.updateCounts();
-        }
-    };
+    // Every card view in the list is updated, not one kept in a field: a rebuild can give the row a new view (a change
+    // animation) and reuse the old one later (emulator run 48173631476: the card stayed on "100 online" while rows
+    // were checked).
+    private final Runnable updateCounts = this::updateCardCounts;
 
     public ProxyListPage(Context context, BaseFragment fragment, Delegate delegate) {
         super(context);
@@ -231,6 +228,15 @@ public class ProxyListPage extends FrameLayout {
         if (ProxyCheckScheduler.getInstance().isIdle()) {
             scheduleResort();
         }
+    }
+
+    private void updateCardCounts() {
+        countsUpdatePending = false;
+        listView.forAllChild(view -> {
+            if (view instanceof CardView) {
+                ((CardView) view).updateCounts();
+            }
+        });
     }
 
     /** The current proxy or the connection changed. */
@@ -699,7 +705,7 @@ public class ProxyListPage extends FrameLayout {
             final View view;
             switch (viewType) {
                 case ROW_CARD:
-                    view = card = new CardView(context);
+                    view = new CardView(context);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
                 case ROW_PROXY:
