@@ -18,6 +18,7 @@ import sys
 import time
 import traceback
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 
 PKG = 'org.telegram.messenger.beta'
@@ -647,7 +648,6 @@ def r24_links(n):
     """MTProto links of the list (the build under test may not know list links): rebuilt from server, port, secret."""
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(LIST_LINK).query)
     url = q['url'][0]
-    import urllib.request
     body = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'emulator-test'}), timeout=30).read().decode()
     out = []
     for m in re.finditer(r'server=([A-Za-z0-9.\-]+)&port=(\d+)&secret=([0-9a-fA-F]+)', body):
@@ -698,6 +698,9 @@ def r24_flow(label, apk, lc_holder, links):
             break
         time.sleep(3)
     time.sleep(8)
+    for cmd in ('input keyevent KEYCODE_WAKEUP', 'wm dismiss-keyguard', 'input keyevent 82'):
+        shell(cmd)  # the lock screen after a reboot would hide the app
+        time.sleep(1)
     res['uptime_after_boot_s'] = round(uptime_s())
     lc2 = Logcat(f'logcat-r24-{label}-after-reboot.txt')
     lc_holder.append(lc2)
