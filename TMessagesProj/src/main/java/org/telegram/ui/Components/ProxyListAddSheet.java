@@ -41,7 +41,7 @@ import java.util.List;
  */
 public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
 
-    private static final int SAMPLE_COUNT = 5;
+    private static final int SAMPLE_COUNT = 3; // keeps the consent text above the button in view (§5.4)
     private static final int ROW_HEADER = 0, ROW_PROXY = 1, ROW_MORE = 2, ROW_INFO = 3, ROW_SHADOW = 4;
 
     private final ProxyListLink link;
