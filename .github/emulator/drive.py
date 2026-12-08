@@ -922,9 +922,11 @@ def scenario_menu(state, lc):
             if renamed is not None:
                 long_press(renamed)
                 if tap_label('Pin', attempts=2, exact=True) is not None:
-                    time.sleep(1)
-                    r['h7_pin_bulletin'] = any('Pinned' in x for x in texts_now())
+                    r['pin_bulletin_seen'] = seen_soon(lambda x: 'Pinned' in x) is not None  # information only
                     screenshot('35-pinned')
+                    time.sleep(1)
+                    pins = [k for k, v in dump_state(read_prefs()[1], 'menu-pinned').get('proxies', {}).items() if v.get('pinned')]
+                    r['h7_pinned_saved'] = len(pins) == 1
                 long_press(renamed)
                 if tap_label('Copy Link', attempts=2, exact=True) is not None:
                     time.sleep(0.3)
@@ -939,7 +941,7 @@ def scenario_menu(state, lc):
                         r['h7_copy_has_name'] = bool(pasted) and 'name=My%20Fast%20One' in pasted[0]
                         screenshot('37-pasted')
                         tap_label('Cancel', attempts=2, exact=True)
-    flags = [v for k, v in r.items() if isinstance(v, bool)] + [v for v in (r.get('h7_menu') or {}).values()]
+    flags = [v for k, v in r.items() if isinstance(v, bool) and not k.endswith('_seen')] + [v for v in (r.get('h7_menu') or {}).values()]
     step('menu', ok=bool(flags) and all(flags), **r)
     return state
 
@@ -1058,8 +1060,10 @@ def scenario_perf(state, lc):
     if tap_tab('Perf list 1') is not None:
         time.sleep(3)
         shell(f'dumpsys gfxinfo {PKG} reset')
+        t_fling = device_ms()
         fling(15)
         r['list_tab_200'] = gfx()
+        r['checks_during_fling'] = len(lc.lines_since(t_fling, r'engine proxy check'))
         screenshot('41-perf-list-scrolled')
         page_to_top()
         shell(f'dumpsys gfxinfo {PKG} reset')
@@ -1083,7 +1087,7 @@ def scenario_perf(state, lc):
     shell('cmd uimode night no')
     time.sleep(2)
     janky = [r.get(k, {}).get('Janky frames') for k in ('baseline_country_list', 'list_tab_200', 'tab_swipes')]
-    step('perf', ok=all(r['added']) and r['proxies'] >= 1000 and r['screen_opened'] and len(r['perf_tabs']) == 5
+    step('perf', ok=all(r['added']) and r['lists'] == 5 and r['proxies'] >= 1000 and r['screen_opened'] and r['perf_tabs']
          and r.get('no_lists_tabs') is False, janky=janky, **r)
     return state
 
@@ -1111,7 +1115,7 @@ def scenario_manual(state, lc):
         time.sleep(1)
         screenshot('50-create-list')
         tap_label('Create', attempts=2, exact=True)
-        r['created_bulletin'] = seen_soon(lambda x: 'Favorites created' in x) is not None
+        r['created_bulletin_seen'] = seen_soon(lambda x: 'Favorites created' in x) is not None  # information only
         time.sleep(1)
         screenshot('51-list-created')
         t = texts_now()
@@ -1136,7 +1140,7 @@ def scenario_manual(state, lc):
             screenshot('52-choose-list')
             r['chooser_has_new'] = any(x == 'New List…' for x in texts_now())
             if tap_label('Favorites', attempts=2, exact=True) is not None:
-                r['added_bulletin'] = seen_soon(lambda x: x == 'Added to Favorites') is not None
+                r['added_bulletin_seen'] = seen_soon(lambda x: x == 'Added to Favorites') is not None  # information only
                 screenshot('53-added')
     # Several at once, from My Proxies' selection mode (Telegram's own long press there).
     tap_tab('My Proxies')
@@ -1152,7 +1156,7 @@ def scenario_manual(state, lc):
             tap_timed(action)
             time.sleep(1.5)
             if tap_label('Favorites', attempts=2, exact=True) is not None:
-                r['selection_added'] = seen_soon(lambda x: 'Favorites' in x and ('Added' in x or 'added' in x)) is not None
+                r['selection_bulletin_seen'] = seen_soon(lambda x: 'Favorites' in x and ('Added' in x or 'added' in x)) is not None  # information only
                 screenshot('55-selection-added')
     # The tab of the list holds them now; take one out.
     time.sleep(1)
@@ -1161,6 +1165,7 @@ def scenario_manual(state, lc):
     nodes = ui_nodes()
     r['favorites_tab'] = (tab_node(nodes, 'Favorites') or {}).get('desc')
     before = tab_count(tab_node(nodes, 'Favorites'))
+    r['favorites_has_both'] = before == 2  # one from a list proxy's menu, one from My Proxies' selection
     screenshot('56-favorites-tab')
     target = first_page_proxy_row(nodes)
     r['remove_target'] = target['text'] if target else None
@@ -1172,7 +1177,7 @@ def scenario_manual(state, lc):
             after = tab_count(tab_node(ui_nodes(), 'Favorites'))
             r['count_before_after'] = [before, after]
             r['removed_one'] = before is not None and after == before - 1
-    flags = [v for v in r.values() if isinstance(v, bool)]
+    flags = [v for k, v in r.items() if isinstance(v, bool) and not k.endswith('_seen')]
     step('manual', ok=bool(flags) and all(flags), **r)
     return state
 
