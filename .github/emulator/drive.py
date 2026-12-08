@@ -266,9 +266,9 @@ def link_of(identity):
 # ---------------------------------------------------------------- logcat
 
 class Logcat:
-    def __init__(self):
+    def __init__(self, name='logcat.txt'):
         adb('logcat', '-c')
-        self.path = os.path.join(OUT, 'logcat.txt')
+        self.path = os.path.join(OUT, name)
         self.f = open(self.path, 'wb')
         self.proc = subprocess.Popen(['adb', 'logcat', '-v', 'threadtime', '-v', 'epoch'], stdout=self.f,
                                      stderr=subprocess.DEVNULL)
@@ -639,6 +639,98 @@ def scenario_sticky(state, lc):
     return state
 
 
+def uptime_s():
+    return float(shell('cat /proc/uptime').split()[0])
+
+
+def r24_links(n):
+    """MTProto links of the list (the build under test may not know list links): rebuilt from server, port, secret."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(LIST_LINK).query)
+    url = q['url'][0]
+    import urllib.request
+    body = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'emulator-test'}), timeout=30).read().decode()
+    out = []
+    for m in re.finditer(r'server=([A-Za-z0-9.\-]+)&port=(\d+)&secret=([0-9a-fA-F]+)', body):
+        out.append('tg://proxy?server=%s&port=%s&secret=%s' % m.groups())
+        if len(out) == n:
+            break
+    return out
+
+
+def checks_started(lc, since):
+    return len(lc.lines_since(since, r'engine proxy check -?\d+ on session'))
+
+
+def r24_flow(label, apk, lc_holder, links):
+    """SPEC §5.4 / REVIEW R24: are proxies checked when the proxy screen opens after a reboot?"""
+    res = {'apk': label}
+    adb('uninstall', PKG, timeout=120)
+    r = adb('install', '-g', apk, timeout=300)
+    res['install'] = (r.stdout + r.stderr).decode('utf-8', 'replace').strip()[-60:]
+    lc = Logcat(f'logcat-r24-{label}.txt')
+    lc_holder.append(lc)
+    t = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    wait_connected(lc, t, 60)
+    tap_label('Start Messaging', attempts=5, name=f'r24-{label}-intro')
+    time.sleep(4)
+    for i in range(3):
+        connect_link(links[i], f'r24-{label}-add{i}')
+        time.sleep(3)
+    while uptime_s() < 300:  # the check times written before the reboot must be later than the uptime after it
+        time.sleep(5)
+    res['uptime_at_check_s'] = round(uptime_s())
+    t_open = open_proxy_screen()
+    time.sleep(25)
+    res['checks_on_open_before_reboot'] = checks_started(lc, t_open) if t_open else None
+    screenshot(f'r24-{label}-1-checked')
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    connect_link(links[3], f'r24-{label}-add3')  # SharedConfig.saveProxyList writes the three check times
+    time.sleep(4)
+    dump_state(read_prefs()[1], f'r24-{label}-before-reboot')
+    lc.close()
+    adb('reboot', timeout=60)
+    time.sleep(10)
+    adb('wait-for-device', timeout=300)
+    for _ in range(120):
+        if shell('getprop sys.boot_completed').strip() == '1':
+            break
+        time.sleep(3)
+    time.sleep(8)
+    res['uptime_after_boot_s'] = round(uptime_s())
+    lc2 = Logcat(f'logcat-r24-{label}-after-reboot.txt')
+    lc_holder.append(lc2)
+    while uptime_s() < 135:  # past the 2 minutes in which ProxyListActivity checks nothing at all (time 0)
+        time.sleep(5)
+    t = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    wait_connected(lc2, t, 60)
+    tap_label('Start Messaging', attempts=5, name=f'r24-{label}-intro2')
+    time.sleep(5)
+    res['uptime_at_open_after_reboot_s'] = round(uptime_s())
+    t_open2 = open_proxy_screen()
+    time.sleep(25)
+    res['checks_on_open_after_reboot'] = checks_started(lc2, t_open2) if t_open2 else None
+    screenshot(f'r24-{label}-2-after-reboot')
+    return res
+
+
+def scenario_r24(lc_holder):
+    device_ms()
+    links = r24_links(4)
+    step('r24-links', count=len(links))
+    out = {}
+    for label, d in (('baseline', os.environ.get('BASELINE_APK_DIR', 'apk-baseline')), ('proxy-lists', APK_DIR)):
+        apks = sorted(glob.glob(os.path.join(d, '**', '*.apk'), recursive=True))
+        if not apks:
+            out[label] = {'error': 'no APK in ' + d}
+            continue
+        out[label] = r24_flow(label, apks[0], lc_holder, links)
+        log('r24', label, json.dumps(out[label]))
+    step('r24', **out)
+
+
 def summary():
     lines = ['# Proxy Lists emulator run', '', 'Started ' + RESULTS['started'], '']
     for s in RESULTS['steps']:
@@ -656,6 +748,9 @@ def main():
     lc_holder = []
     code = 0
     try:
+        if SCENARIOS == ['r24']:
+            scenario_r24(lc_holder)
+            return
         lc = setup(lc_holder)
         state = add_list()
         if state is None:
@@ -685,7 +780,7 @@ def main():
             lc.close()
             with open(lc.path, 'rb') as src, gzip.open(lc.path + '.gz', 'wb') as dst:
                 dst.write(src.read())
-            with open(lc.path, 'rb') as src, open(os.path.join(OUT, 'logcat-app.txt'), 'wb') as dst:
+            with open(lc.path, 'rb') as src, open(lc.path[:-4] + '-app.txt', 'wb') as dst:
                 for raw in src:
                     if re.search(rb'tmessages|tgnet|engine|proxy|AndroidRuntime|FATAL', raw):
                         dst.write(raw)

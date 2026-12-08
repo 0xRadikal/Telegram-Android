@@ -37,7 +37,7 @@ jobs:
 
       - name: Read the request
         run: |
-          grep -E '^(BUILD_RUN_ID|LIST_LINK|SCENARIOS)=' .github/emulator/request.env >> "$GITHUB_ENV"
+          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS)=' .github/emulator/request.env >> "$GITHUB_ENV"
           cat .github/emulator/request.env
 
       - name: Download the APK of the build run
@@ -47,6 +47,16 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           pattern: proxy-lists-debug-apk-*
           path: apk
+          merge-multiple: true
+
+      - name: Download the baseline APK (unmodified Telegram, for the R24 scenario)
+        if: env.BASELINE_RUN_ID != ''
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ env.BASELINE_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: proxy-lists-debug-apk-*
+          path: apk-baseline
           merge-multiple: true
 
       - name: Compile the state reader (the app's own core + DumpState)
@@ -67,6 +77,7 @@ jobs:
         env:
           OUT_DIR: out
           APK_DIR: apk
+          BASELINE_APK_DIR: apk-baseline
           DUMP_CP: build/dump
         with:
           api-level: 30
