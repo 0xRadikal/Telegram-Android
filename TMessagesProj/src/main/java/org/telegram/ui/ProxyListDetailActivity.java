@@ -5,8 +5,6 @@ import static org.telegram.messenger.LocaleController.getString;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.Uri;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -36,6 +34,7 @@ import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.ListsState;
@@ -147,6 +146,18 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
                 }
             }
         });
+        listView.setOnItemLongClickListener((view, position) -> {
+            if (position < 0 || position >= rows.size() || rows.get(position).kind != ROW_PROXY) {
+                return false;
+            }
+            final SharedConfig.ProxyInfo info = rows.get(position).proxy;
+            ProxyRowMenu.show(this, view, info, listId, () -> {
+                if (SharedConfig.proxyList.contains(info)) {
+                    connectTo(info);
+                }
+            });
+            return true;
+        });
         listView.setOnItemClickListener((view, position) -> {
             if (position < 0 || position >= rows.size()) {
                 return;
@@ -251,11 +262,7 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
             if (links.length() > 0) {
                 links.append("\n\n");
             }
-            links.append(info.settings.getLink());
-            final String name = ProxyListsController.nameIn(info, listId);
-            if (!TextUtils.isEmpty(name)) {
-                links.append("&name=").append(Uri.encode(name));
-            }
+            links.append(ProxyListsController.linkWithName(info, ProxyListsController.displayName(info, listId)));
         }
         if (links.length() == 0) {
             return;
@@ -430,7 +437,7 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
                 case ROW_PROXY: {
                     ProxyCheckScheduler.getInstance().request(row.proxy, CheckQueue.Priority.VISIBLE, false); // a row on screen
                     final boolean last = position + 1 >= rows.size() || rows.get(position + 1).kind != ROW_PROXY;
-                    ((ProxyRowCell) holder.itemView).setProxy(row.proxy, ProxyListsController.nameIn(row.proxy, listId), !last);
+                    ((ProxyRowCell) holder.itemView).setProxy(row.proxy, ProxyListsController.displayName(row.proxy, listId), ProxyListsController.isPinned(row.proxy), !last);
                     break;
                 }
                 case ROW_UPDATE_NOW:

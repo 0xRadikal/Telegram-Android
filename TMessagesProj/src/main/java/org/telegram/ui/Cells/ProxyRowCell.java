@@ -39,6 +39,7 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
     private Drawable checkDrawable;
     private boolean divider;
     private int colorKey = -1;
+    private String addressPrefix; // "server:port · " under a name (PLAN §3.2: same names stay told apart)
 
     public ProxyRowCell(Context context) {
         super(context);
@@ -49,7 +50,8 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         textView.setSingleLine(true);
         textView.setEllipsize(TextUtils.TruncateAt.END);
         textView.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
-        addView(textView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 21, 10, 21, 0));
+        // WRAP_CONTENT keeps the pin right after the name rather than at the far edge.
+        addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 21, 10, 21, 0));
 
         valueTextView = new TextView(context);
         valueTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -67,11 +69,26 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         super.onMeasure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(64) + (divider ? 1 : 0), MeasureSpec.EXACTLY));
     }
 
-    /** @param name the list's name for this proxy, or null for its address */
-    public void setProxy(SharedConfig.ProxyInfo proxyInfo, String name, boolean divider) {
+    /**
+     * @param name   the proxy's name (the user's, else the list's), or null for its address
+     * @param pinned shows a pin after the name (PLAN §3.6: kept when the list updates)
+     */
+    public void setProxy(SharedConfig.ProxyInfo proxyInfo, String name, boolean pinned, boolean divider) {
         info = proxyInfo;
         this.divider = divider;
-        textView.setText(!TextUtils.isEmpty(name) ? name : address(proxyInfo.settings));
+        final boolean named = !TextUtils.isEmpty(name);
+        textView.setText(named ? name : address(proxyInfo.settings));
+        addressPrefix = named ? address(proxyInfo.settings) + " · " : null;
+        Drawable pin = null;
+        if (pinned) {
+            final Drawable d = ContextCompat.getDrawable(getContext(), R.drawable.msg_pin_mini);
+            if (d != null) {
+                pin = d.mutate();
+                pin.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
+            }
+        }
+        textView.setCompoundDrawablePadding(AndroidUtilities.dp(4));
+        textView.setCompoundDrawablesWithIntrinsicBounds(LocaleController.isRTL ? pin : null, null, LocaleController.isRTL ? null : pin, null);
         updateStatus();
         requestLayout();
     }
@@ -115,6 +132,9 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         } else {
             key = Theme.key_text_RedRegular;
             valueTextView.setText(getString(R.string.Unavailable));
+        }
+        if (addressPrefix != null) {
+            valueTextView.setText(addressPrefix + valueTextView.getText());
         }
         colorKey = key;
         applyColor(current);

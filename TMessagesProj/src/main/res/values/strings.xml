@@ -12198,4 +12198,11 @@
     <string name="ProxyListAddCount">Add %1$d Proxies</string>
     <string name="ProxyListOpen">Open List</string>
     <string name="ProxyListCountFrom">%1$d proxies · from %2$s</string>
+    <string name="ProxyListPin">Pin</string>
+    <string name="ProxyListUnpin">Unpin</string>
+    <string name="ProxyListPinned">Pinned: kept when the list updates</string>
+    <string name="ProxyListRenameTitle">Proxy name</string>
+    <string name="ProxyListNameHint">Name</string>
+    <string name="ProxyListVia">via @%1$s</string>
+    <string name="ProxyListUpdatedDiff">%1$s updated · +%2$d new · −%3$d removed</string>
 </resources>

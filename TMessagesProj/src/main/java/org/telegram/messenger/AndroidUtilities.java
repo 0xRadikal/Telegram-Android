@@ -153,6 +153,7 @@ import com.google.android.gms.tasks.Task;
 import org.telegram.PhoneFormat.PhoneFormat;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.utils.proxy.ProxySettings;
+import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.messenger.utils.CustomHtml;
 import org.telegram.messenger.utils.DebugRecordingCanvas;
@@ -4718,7 +4719,9 @@ public class AndroidUtilities {
                 }
                 final ProxySettings proxySettings = ProxySettings.fromUri(data);
                 if (proxySettings != null && proxySettings.isValid()) {
-                    if (invoked) showProxyAlert(activity, proxySettings);
+                    // SPEC §2 (H1): the link's name and channel, sanitized and checked by the proxy-lists parser.
+                    final ProxyLink named = ProxyLink.parse(link);
+                    if (invoked) showProxyAlert(activity, proxySettings, named != null ? named.name : null, named != null ? named.channel : null);
                     return true;
                 }
             }
@@ -4756,6 +4759,14 @@ public class AndroidUtilities {
     }
 
     public static void showProxyAlert(Activity activity, final ProxySettings settings) {
+        showProxyAlert(activity, settings, null, null);
+    }
+
+    /**
+     * @param name    the link's `name` (Proxy Lists, SPEC §2), shown as the title and kept as the proxy's name; or null
+     * @param channel the link's `channel`, shown as "via @channel": a claim only, no avatar or Join (PLAN §3.5); or null
+     */
+    public static void showProxyAlert(Activity activity, final ProxySettings settings, final String name, final String channel) {
         if (settings == null || !settings.isValid()) {
             return;
         }
@@ -4776,8 +4787,13 @@ public class AndroidUtilities {
         builder.setCustomView(linearLayout);
 
         final TextView headerView = TextHelper.makeTextView(activity, 20, Theme.key_dialogTextBlack, true);
-        headerView.setText(getString(R.string.UseProxyTitle));
+        headerView.setText(!TextUtils.isEmpty(name) ? name : getString(R.string.UseProxyTitle));
         linearLayout.addView(headerView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 22, 18, 22, 0));
+        if (!TextUtils.isEmpty(channel)) {
+            final TextView viaView = TextHelper.makeTextView(activity, 14, Theme.key_dialogTextGray3, false);
+            viaView.setText(LocaleController.formatString(R.string.ProxyListVia, channel));
+            linearLayout.addView(viaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 22, 4, 22, 0));
+        }
 
         final TableView tableView = new TableView(activity, null);
         linearLayout.addView(tableView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 14, 18, 14, 0));
@@ -4863,6 +4879,7 @@ public class AndroidUtilities {
 
             final SharedConfig.ProxyInfo info = new SharedConfig.ProxyInfo(settings);
             SharedConfig.currentProxy = SharedConfig.addProxy(info);
+            ProxyListsController.nameFromLink(SharedConfig.currentProxy, name);
 
             ConnectionsManager.setProxySettings(true, settings);
             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);

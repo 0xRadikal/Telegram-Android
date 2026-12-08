@@ -79,6 +79,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SlideChooseView;
 
@@ -183,6 +184,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         private CheckBox2 checkBox;
         private boolean isSelected;
         private boolean isSelectionEnabled;
+        private String addressPrefix; // Proxy Lists (H1): "server:port · " under the proxy's name
 
         private int color;
 
@@ -233,9 +235,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
 
         public void setProxy(SharedConfig.ProxyInfo proxyInfo) {
-            textView.setText(proxyInfo.settings.getType() == ProxySettings.Type.WEB
+            final String address = proxyInfo.settings.getType() == ProxySettings.Type.WEB
                     ? proxyInfo.settings.getAddress() + " (WEB)"
-                    : proxyInfo.settings.getAddress() + ":" + proxyInfo.settings.getPort());
+                    : proxyInfo.settings.getAddress() + ":" + proxyInfo.settings.getPort();
+            // Proxy Lists (H1, PLAN §3.2): a proxy's name (from its link, or Rename) above its address.
+            final String name = ProxyListsController.displayName(proxyInfo, null);
+            textView.setText(name != null ? name : address);
+            addressPrefix = name != null ? address + " · " : null;
             currentInfo = proxyInfo;
         }
 
@@ -271,6 +277,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     valueTextView.setText(getString(R.string.Unavailable));
                     colorKey = Theme.key_text_RedRegular;
                 }
+            }
+            if (addressPrefix != null) {
+                valueTextView.setText(addressPrefix + valueTextView.getText());
             }
             color = Theme.getColor(colorKey);
             valueTextView.setTag(colorKey);
@@ -552,6 +561,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
         });
         listView.setOnItemLongClickListener((view, position) -> {
+            if (listRowsStart != -1 && position >= listRowsStart && position < listRowsStart + listRows.size()) {
+                final ListRow row = listRows.get(position - listRowsStart);
+                if (row.kind != LIST_ROW_PROXY) {
+                    return false;
+                }
+                ProxyRowMenu.show(this, view, row.proxy, row.list.id, () -> onListRowClick(row)); // H7, PLAN §3.6
+                return true;
+            }
             if (position >= proxyStartRow && position < proxyEndRow) {
                 listAdapter.toggleSelected(position);
                 return true;
@@ -1099,7 +1116,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 case LIST_ROW_PROXY: {
                     ProxyCheckScheduler.getInstance().request(row.proxy, CheckQueue.Priority.VISIBLE, false); // a row on screen
-                    ((ProxyRowCell) holder.itemView).setProxy(row.proxy, ProxyListsController.nameIn(row.proxy, row.list.id), true);
+                    ((ProxyRowCell) holder.itemView).setProxy(row.proxy, ProxyListsController.displayName(row.proxy, row.list.id), ProxyListsController.isPinned(row.proxy), true);
                     break;
                 }
                 case LIST_ROW_SHOW_ALL: {

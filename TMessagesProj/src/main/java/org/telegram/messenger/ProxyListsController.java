@@ -14,6 +14,7 @@ import org.telegram.utils.proxy.lists.ListDocumentParser;
 import org.telegram.utils.proxy.lists.ListFetcher;
 import org.telegram.utils.proxy.lists.ListMerger;
 import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.NameSanitizer;
 import org.telegram.utils.proxy.lists.ProxyHealth;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -835,6 +836,54 @@ public final class ProxyListsController {
         return m != null && !TextUtils.isEmpty(m.providerName) ? m.providerName : null;
     }
 
+    /** The name to show for a proxy: the user's own (Rename), else the list's, else null (its address is shown). */
+    public static String displayName(SharedConfig.ProxyInfo info, String listId) {
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+        if (meta != null && !TextUtils.isEmpty(meta.customName)) {
+            return meta.customName;
+        }
+        return listId != null ? nameIn(info, listId) : null;
+    }
+
+    public static boolean isPinned(SharedConfig.ProxyInfo info) {
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+        return meta != null && meta.pinned;
+    }
+
+    /** Pin (PLAN §3.6): a pinned proxy is kept when its list drops it (ListMerger) and never "removed as unavailable". */
+    public static void setPinned(SharedConfig.ProxyInfo info, boolean pinned) {
+        ProxyListsStore.meta(ProxyListsStore.identity(info.settings), true).pinned = pinned;
+        ProxyListsStore.save();
+        notifyUpdated(null);
+    }
+
+    /** Rename (PLAN §3.6): the user's own name, sanitized like the names lists give (§2); empty clears it. */
+    public static void rename(SharedConfig.ProxyInfo info, String name) {
+        final String clean = name == null ? null : NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS);
+        ProxyListsStore.meta(ProxyListsStore.identity(info.settings), true).customName = TextUtils.isEmpty(clean) ? null : clean;
+        ProxyListsStore.save();
+        notifyUpdated(null);
+    }
+
+    /** H1: a proxy added from a link with a `name` keeps it, unless the user already named the proxy. */
+    public static void nameFromLink(SharedConfig.ProxyInfo info, String name) {
+        if (info == null || TextUtils.isEmpty(name)) {
+            return;
+        }
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), true);
+        if (TextUtils.isEmpty(meta.customName)) {
+            meta.customName = name; // already sanitized by the link parser
+            ProxyListsStore.save();
+            notifyUpdated(null);
+        }
+    }
+
+    /** The proxy's link with its name (SPEC §2: the `name` query parameter), for Share and Copy. */
+    public static String linkWithName(SharedConfig.ProxyInfo info, String name) {
+        final String link = info.settings.getLink();
+        return TextUtils.isEmpty(name) ? link : link + (link.indexOf('?') >= 0 ? "&" : "?") + "name=" + Uri.encode(name);
+    }
+
     /** The proxies of a list, in the list's order. */
     public static List<SharedConfig.ProxyInfo> members(String listId) {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
@@ -850,13 +899,29 @@ public final class ProxyListsController {
 
     /** "Update now" with its bulletins (the list screen and the dialog of an added list's link). */
     public static void updateNow(String listId) {
+        final Set<String> before = new HashSet<>(ProxyListsStore.membersOf(listId));
         final boolean started = getInstance().updateList(listId, true, (l, problem, notModified) -> {
             if (problem != null) {
                 bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
             } else if (notModified) {
                 bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
             } else {
-                bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpdated, displayTitle(l), ProxyListsStore.membersOf(l.id).size()));
+                // PLAN §3.8: what changed, "+3 new · −2 removed"; the count alone when only names or order changed.
+                final Set<String> after = ProxyListsStore.membersOf(l.id);
+                int added = 0, removed = 0;
+                for (String id : after) {
+                    if (!before.contains(id)) {
+                        added++;
+                    }
+                }
+                for (String id : before) {
+                    if (!after.contains(id)) {
+                        removed++;
+                    }
+                }
+                bulletin(Bulletin.TYPE_SUCCESS, added == 0 && removed == 0
+                        ? LocaleController.formatString(R.string.ProxyListUpdated, displayTitle(l), after.size())
+                        : LocaleController.formatString(R.string.ProxyListUpdatedDiff, displayTitle(l), added, removed));
             }
         });
         if (!started) {
