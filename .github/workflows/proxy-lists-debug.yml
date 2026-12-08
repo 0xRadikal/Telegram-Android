@@ -106,6 +106,33 @@ jobs:
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
           retention-days: 7
 
+      - name: Export the javac classpath (only for commits whose message has [classpath])
+        if: contains(github.event.head_commit.message, '[classpath]')
+        continue-on-error: true
+        run: |
+          ./gradlew --no-configuration-cache -I .github/scripts/export-classpath.gradle :TMessagesProj:exportJavacClasspath --stacktrace
+          mkdir -p cp/jars
+          OUT=$(grep '^OUT=' build-classpath.txt | cut -d= -f2-)
+          (cd "$OUT" && zip -qr "$GITHUB_WORKSPACE/cp/telegram-classes.jar" .)
+          n=0
+          for f in $(grep -E '^(CP|BOOT)=' build-classpath.txt | cut -d= -f2-); do
+            n=$((n+1))
+            if [ -d "$f" ]; then (cd "$f" && zip -qr "$GITHUB_WORKSPACE/cp/jars/$n-dir.jar" .); elif [ -f "$f" ]; then cp "$f" "cp/jars/$n-$(basename "$f")"; fi
+          done
+          cp "$ANDROID_HOME/platforms/android-36/android.jar" cp/android.jar
+          cp build-classpath.txt cp/
+          du -sh cp; ls cp/jars | wc -l
+
+      - name: Upload the javac classpath
+        if: contains(github.event.head_commit.message, '[classpath]')
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: javac-classpath-${{ github.ref_name }}
+          path: cp/
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Upload unit-test reports
         if: always()
         uses: actions/upload-artifact@v7

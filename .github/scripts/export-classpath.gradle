@@ -1,0 +1,22 @@
+// Proxy Lists CI (init script): writes the exact javac classpath of :TMessagesProj (debug) to build-classpath.txt,
+// so the proxy-lists UI code can be type-checked on a machine without the Android SDK (see ci/README of the docs).
+// Run: ./gradlew --no-configuration-cache -I .github/scripts/export-classpath.gradle :TMessagesProj:exportJavacClasspath
+// A separate task because doLast actions of an UP-TO-DATE compile task do not run.
+gradle.projectsEvaluated {
+    def p = gradle.rootProject.findProject(':TMessagesProj')
+    if (p == null) return
+    def out = new File(gradle.rootProject.projectDir, 'build-classpath.txt')
+    p.tasks.register('exportJavacClasspath') {
+        def jc = p.tasks.named('compileDebugJavaWithJavac')
+        dependsOn jc
+        doLast {
+            def t = jc.get()
+            def lines = ['OUT=' + t.destinationDirectory.get().asFile.absolutePath]
+            t.classpath.files.each { lines << ('CP=' + it.absolutePath) }
+            def boot = t.options.bootstrapClasspath
+            if (boot != null) boot.files.each { lines << ('BOOT=' + it.absolutePath) }
+            out.text = lines.join('\n') + '\n'
+            println "exportJavacClasspath: ${lines.size()} entries -> ${out}"
+        }
+    }
+}
