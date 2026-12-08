@@ -179,10 +179,10 @@ def tap_timed(n):
     return ms
 
 
-def tap_label(*labels, attempts=4, wait=2.0, name=None):
+def tap_label(*labels, attempts=4, wait=2.0, name=None, exact=False):
     for a in range(attempts):
         nodes = ui_nodes()
-        n = find(nodes, *labels)
+        n = find(nodes, *labels, exact=exact)
         if n:
             ms = tap_timed(n)
             log('tapped', repr(n['text'] or n['desc']), 'at', center(n))
@@ -688,6 +688,93 @@ def scenario_ui(state, lc):
     return state
 
 
+def long_press(n):
+    x, y = center(n)
+    shell(f'input swipe {x} {y} {x} {y} 900')
+    time.sleep(1.5)
+
+
+ADDR_RX = re.compile(r'^[A-Za-z0-9.-]+:\d+$')
+
+
+def first_list_proxy_row(nodes):
+    """The first proxy row of the first list section: an address between "...fastest" and "Show all"."""
+    top = next((n['b'][3] for n in nodes if 'to the fastest' in (n['text'] or '')), None)
+    bottom = next((n['b'][1] for n in nodes if (n['text'] or '').startswith('Show all')), None)
+    if top is None or bottom is None:
+        return None
+    for n in nodes:
+        t = (n['text'] or '').strip()
+        if ADDR_RX.match(t) and top < n['b'][1] < bottom:
+            return n
+    return None
+
+
+def scenario_menu(state, lc):
+    """M4 part 3: H1 (a proxy link's name and channel), H7 (Rename, Pin, Copy Link on a list proxy)."""
+    r = {}
+    # H1: a named proxy link (an existing list proxy, so it connects): title, "via @channel", name kept.
+    good = best_working(state)
+    if good:
+        named = link_of(good[0][2]) + '&name=Test%20Amsterdam&channel=Raydikalx'
+        view(named)
+        time.sleep(2.5)
+        screenshot('30-named-link-sheet')
+        t = texts_now()
+        r['h1_title'] = any(x == 'Test Amsterdam' for x in t)
+        r['h1_via'] = any(x == 'via @Raydikalx' for x in t)
+        b = sheet_button(ui_nodes())
+        if b is not None:
+            tap_timed(b)
+            time.sleep(3)
+        screenshot('31-named-proxy-row')
+        t = texts_now()
+        r['h1_row_name'] = any(x == 'Test Amsterdam' for x in t)
+        r['h1_row_address'] = any(' · ' in x and ':' in x.split(' · ')[0] for x in t)
+    # H7: the menu of a list proxy.
+    nodes = ui_nodes()
+    row = first_list_proxy_row(nodes)
+    if row is None:
+        for _ in range(2):
+            swipe_up()
+            nodes = ui_nodes()
+            row = first_list_proxy_row(nodes)
+            if row is not None:
+                break
+    r['h7_row'] = row['text'] if row else None
+    if row is not None:
+        long_press(row)
+        screenshot('32-proxy-menu')
+        t = texts_now()
+        r['h7_menu'] = {k: any(k == x for x in t) for k in ('Rename', 'Pin', 'Share Link', 'Copy Link')}
+        if tap_label('Rename', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            shell('input text My%sFast%sOne')
+            time.sleep(1)
+            screenshot('33-rename-dialog')
+            tap_label('Save', attempts=2, exact=True)
+            time.sleep(2.5)
+            screenshot('34-renamed')
+            t = texts_now()
+            r['h7_renamed'] = any(x == 'My Fast One' for x in t)
+            r['h7_address_kept'] = any(x.startswith(row['text'] + ' · ') for x in t)
+            nodes = ui_nodes()
+            renamed = next((n for n in nodes if (n['text'] or '') == 'My Fast One'), None)
+            if renamed is not None:
+                long_press(renamed)
+                if tap_label('Pin', attempts=2, exact=True) is not None:
+                    time.sleep(1)
+                    r['h7_pin_bulletin'] = any('Pinned' in x for x in texts_now())
+                    screenshot('35-pinned')
+                long_press(renamed)
+                if tap_label('Copy Link', attempts=2, exact=True) is not None:
+                    time.sleep(1)
+                    r['h7_copy_bulletin'] = any('copied' in x.lower() for x in texts_now())
+    flags = [v for k, v in r.items() if isinstance(v, bool)] + [v for v in (r.get('h7_menu') or {}).values()]
+    step('menu', ok=bool(flags) and all(flags), **r)
+    return state
+
+
 def airplane(on):
     """Airplane mode on/off; returns how (or None if it did not take)."""
     want = '1' if on else '0'
@@ -887,6 +974,8 @@ def main():
             state = scenario_sweep(state, lc)
         if 'ui' in SCENARIOS:
             state = scenario_ui(state, lc)
+        if 'menu' in SCENARIOS:
+            state = scenario_menu(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
