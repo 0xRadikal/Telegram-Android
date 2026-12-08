@@ -538,6 +538,7 @@ def scenario_failover(state, lc):
     best_id = good[0][2]
     s, server, port, _, _, secret = best_id.split('|')
     variants = [('blackhole', 'tg://proxy?server=%s&port=443&secret=%s' % (BLACKHOLE, BLACKHOLE_SECRET)),
+                ('down-then-down', 'tg://proxy?server=%s&port=443&secret=%s' % (BLACKHOLE, BLACKHOLE_SECRET)),
                 ('wrong-secret', 'tg://proxy?server=%s&port=%s&secret=%s' % (
                     urllib.parse.quote(server, safe=''), port,
                     secret[:2] + ('1' if secret[2] == '0' else '0') + secret[3:]))]
@@ -549,6 +550,13 @@ def scenario_failover(state, lc):
         if t0 is None:
             results[name] = {'ok': False, 'error': 'broken proxy not connected'}
             continue
+        if name == 'down-then-down':
+            # R122: a second broken proxy chosen while the connection is already down must get its own timeout.
+            time.sleep(3)
+            t0 = connect_link('tg://proxy?server=%s&port=444&secret=%s' % (BLACKHOLE, BLACKHOLE_SECRET), f'10-{name}-second')
+            if t0 is None:
+                results[name] = {'ok': False, 'error': 'second broken proxy not connected'}
+                continue
         rec = start_recording(f'failover-{name}', 90)
         time.sleep(1.5)
         broken_key = current_key()
@@ -568,6 +576,88 @@ def scenario_failover(state, lc):
         log('failover', name, json.dumps(r)[:600])
     step('failover', **results)
     return dump_state(read_prefs()[1], 'failover-end')
+
+
+def swipe_up():
+    w, h = SCREEN
+    shell(f'input swipe {w // 2} {int(h * 0.8)} {w // 2} {int(h * 0.25)} 400')
+    time.sleep(1.5)
+
+
+def texts_now():
+    return ui_texts(ui_nodes())
+
+
+def expect_texts(found, names):
+    """Which of names appear (as a substring) on screen now."""
+    t = texts_now()
+    for n in names:
+        found[n] = any(n.lower() in x.lower() for x in t)
+    return t
+
+
+def scenario_ui(state, lc):
+    """M4 (PLAN §3.2-§3.4): the proxy screen's sections, the list screen, and the add-list dialog."""
+    found = {}
+    time.sleep(6)  # sections re-sort once the checks are done (R21)
+    screenshot('20-sections-top')
+    expect_texts(found, ['My Proxies', 'Raydikalx Top 100', 'fastest', 'Show all'])
+    swipe_up()
+    screenshot('21-sections-bottom')
+    expect_texts(found, ['Add Proxy List'])
+    rec = start_recording('ui', 170)
+    shell('input swipe 540 700 540 1900 300')  # back up a little
+    time.sleep(1)
+    r = {}
+    if tap_label('Show all', attempts=3, name='22-no-show-all') is not None:
+        time.sleep(2.5)
+        screenshot('22-list-screen')
+        expect_texts(found, ['Source', 'Updated', 'Online', 'Sort', 'List order'])
+        if tap_label('Sort', attempts=3) is not None:
+            time.sleep(1.5)
+            screenshot('23-list-by-speed')
+            expect_texts(found, ['By speed'])
+        before = current_key()
+        t = tap_label('Connect to the fastest', attempts=2)
+        if t is not None:
+            time.sleep(3)
+            r['fastest_tapped'] = True
+            r['before'] = before
+            r['after'] = current_key()
+            ranked = best_working(dump_state(read_prefs()[1], 'ui-fastest'))
+            r['after_rank'] = next((k for k, g in enumerate(ranked) if key_of_identity(g[2]) == r['after']), None)
+            screenshot('23b-connected-fastest')
+        else:
+            r['fastest_tapped'] = False
+        for _ in range(6):
+            swipe_up()
+        screenshot('24-list-actions')
+        expect_texts(found, ['Update Now', 'Share working', 'Remove List'])
+        if tap_label('Update Now', attempts=2) is not None:
+            time.sleep(4)
+            screenshot('25-update-now')
+            r['update_bulletin'] = [x for x in texts_now() if 'up to date' in x or 'updated' in x][:2]
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(2)
+    for _ in range(3):
+        swipe_up()
+    if tap_label('Add Proxy List', attempts=3, name='26-no-add-row') is not None:
+        time.sleep(1.5)
+        screenshot('26-add-list-dialog')
+        url = urllib.parse.parse_qs(urllib.parse.urlsplit(LIST_LINK).query)['url'][0]
+        shell("input text '" + url.replace("'", "") + "'")
+        time.sleep(1)
+        screenshot('26b-add-list-typed')
+        if tap_label('Next', attempts=2) is not None:
+            time.sleep(2)
+            screenshot('27-existing-list')
+            r['existing_dialog'] = [x for x in texts_now() if 'Proxies:' in x or 'Update Now' in x][:3]
+            tap_label('Close', attempts=2)
+    stop_recording(rec, 'ui')
+    r['found'] = found
+    r['missing'] = [k for k, v in found.items() if not v]
+    step('ui', ok=not r['missing'], **r)
+    return state
 
 
 def airplane(on):
@@ -767,6 +857,8 @@ def main():
             raise RuntimeError('the list could not be added')
         if 'sweep' in SCENARIOS:
             state = scenario_sweep(state, lc)
+        if 'ui' in SCENARIOS:
+            state = scenario_ui(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
