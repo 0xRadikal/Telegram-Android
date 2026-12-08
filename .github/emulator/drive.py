@@ -850,10 +850,22 @@ def scenario_perf(state, lc):
     wait_connected(lc, t, 60)
     tap_label('Start Messaging', attempts=5, name='40-perf-intro')
     time.sleep(4)
-    r = {'added': [add_via_sheet(perf_link(i), f'perf-add-{i}') for i in range(1, 6)]}
+    r = {}
+    # Baseline: Telegram's own long list (the country picker, about 230 rows), on this emulator, measured the same
+    # way. The emulator draws in software (SwiftShader) and translates ARM code: only a comparison says anything.
+    if tap_label('United States', 'Country', attempts=3) is not None:
+        time.sleep(2.5)
+        screenshot('39-baseline-countries')
+        shell(f'dumpsys gfxinfo {PKG} reset')
+        fling(15)
+        r['baseline_country_list'] = gfx()
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1.5)
+    r['added'] = [add_via_sheet(perf_link(i), f'perf-add-{i}') for i in range(1, 6)]
     state = dump_state(read_prefs()[1], 'perf-added')
-    r['lists'] = len([l for l in state.get('lists', []) if l.get('sourceType') == 'url'])
-    r['proxies'] = len(state.get('proxies', {}))
+    url_lists = [l for l in state.get('lists', []) if l.get('sourceType') == 'url']
+    r['lists'] = len(url_lists)
+    r['proxies'] = len({m['id'] for l in url_lists for m in l.get('members', [])})
     first = the_list(state)['members'][0]['id']
     connect_link(link_of(first), '40-perf-connect')  # the proxy button needs a proxy; these never answer
     time.sleep(3)
@@ -892,8 +904,98 @@ def scenario_perf(state, lc):
     shell('input keyevent KEYCODE_BACK')
     shell('cmd uimode night no')
     time.sleep(2)
-    janky = [r.get(k, {}).get('Janky frames') for k in ('main_screen', 'list_screen_200')]
+    janky = [r.get(k, {}).get('Janky frames') for k in ('baseline_country_list', 'main_screen', 'list_screen_200')]
     step('perf', ok=all(r['added']) and r['proxies'] >= 1000 and r['screen_opened'], janky=janky, **r)
+    return state
+
+
+def section_rows(nodes, title):
+    """Texts of the section whose header is `title`: from it to the next section header or the end."""
+    out, inside = [], False
+    for n in nodes:
+        t = (n['text'] or '').strip()
+        if t == title:
+            inside = True
+            continue
+        if inside and (t.startswith('Show all') or t in ('Add Proxy List', 'Create a List')):
+            break
+        if inside and t:
+            out.append(t)
+    return out
+
+
+def scenario_manual(state, lc):
+    """M4, H8: a list of one's own: create it, add from a list proxy's menu and from My Proxies, take one out."""
+    r = {}
+    for _ in range(4):
+        swipe_up()
+    if tap_label('Create a List', attempts=3, exact=True) is not None:
+        time.sleep(1.5)
+        shell('input text Favorites')
+        time.sleep(1)
+        screenshot('50-create-list')
+        tap_label('Create', attempts=2, exact=True)
+        time.sleep(2.5)
+        screenshot('51-list-created')
+        t = texts_now()
+        r['created_bulletin'] = any('Favorites created' in x for x in t)
+        r['empty_row'] = any(x.startswith('No proxies yet') for x in t)
+    # From a list proxy's menu.
+    shell('input swipe 540 600 540 1900 200')
+    time.sleep(1)
+    nodes = ui_nodes()
+    row = first_list_proxy_row(nodes)
+    for _ in range(3):
+        if row is not None:
+            break
+        swipe_up()
+        nodes = ui_nodes()
+        row = first_list_proxy_row(nodes)
+    r['menu_row'] = row['text'] if row else None
+    if row is not None:
+        long_press(row)
+        if tap_label('Add to List…', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            screenshot('52-choose-list')
+            r['chooser_has_new'] = any(x == 'New List…' for x in texts_now())
+            if tap_label('Favorites', attempts=2, exact=True) is not None:
+                time.sleep(1.5)
+                r['added_bulletin'] = any(x == 'Added to Favorites' for x in texts_now())
+                screenshot('53-added')
+    # Several at once, from My Proxies' selection mode (Telegram's own long press there).
+    shell('input swipe 540 600 540 1900 200')
+    time.sleep(1)
+    nodes = ui_nodes()
+    my_top = next((n['b'][3] for n in nodes if (n['text'] or '') == 'My Proxies'), None)
+    my_row = next((n for n in nodes if my_top is not None and n['b'][1] > my_top and ADDR_RX.match((n['text'] or '').strip())), None)
+    if my_row is not None:
+        long_press(my_row)
+        screenshot('54-selection')
+        action = find(ui_nodes(), 'Add to List…', exact=True)
+        r['selection_action'] = action is not None
+        if action is not None:
+            tap_timed(action)
+            time.sleep(1.5)
+            if tap_label('Favorites', attempts=2, exact=True) is not None:
+                time.sleep(1.5)
+                r['selection_added'] = any('Favorites' in x and ('Added' in x or 'added' in x) for x in texts_now())
+                screenshot('55-selection-added')
+    # The list now holds proxies: its section shows them; take one out.
+    time.sleep(2)
+    for _ in range(2):
+        swipe_up()
+    nodes = ui_nodes()
+    fav = section_rows(nodes, 'Favorites')
+    r['favorites_rows'] = fav[:6]
+    target = next((n for n in nodes if (n['text'] or '').strip() in fav and ADDR_RX.match((n['text'] or '').strip())), None)
+    if target is not None:
+        long_press(target)
+        if tap_label('Remove from List', attempts=2, exact=True) is not None:
+            time.sleep(2)
+            screenshot('56-removed-from-list')
+            r['after_remove'] = section_rows(ui_nodes(), 'Favorites')[:6]
+    flags = [v for v in r.values() if isinstance(v, bool)]
+    step('manual', ok=bool(flags) and all(flags), **r)
     return state
 
 
@@ -1098,6 +1200,8 @@ def main():
             state = scenario_ui(state, lc)
         if 'menu' in SCENARIOS:
             state = scenario_menu(state, lc)
+        if 'manual' in SCENARIOS:
+            state = scenario_manual(state, lc)
         if 'perf' in SCENARIOS:
             state = scenario_perf(state, lc)
         if 'failover' in SCENARIOS:
