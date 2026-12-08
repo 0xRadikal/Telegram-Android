@@ -571,9 +571,11 @@ public final class ProxyListsController {
     }
 
     /**
-     * SPEC §5.4, §5.5: the failover pool and its order, split into the first 8 and the rest (UI thread).
+     * SPEC §5.4, §5.5: the failover pool and its order, in batches: the first 8, then the rest (UI thread).
      * The pool is every list the current proxy belongs to (My Proxies included); if that leaves no other proxy,
-     * every proxy, as before this feature. WEB proxies are left out while the app is in the background.
+     * every proxy, as before this feature. If the pool is smaller than that, every other proxy follows as a last
+     * resort (REVIEW R123): a proxy of My Proxies that fails, with My Proxies failing too, must not lock the user out
+     * while the lists hold working proxies. WEB proxies are left out while the app is in the background.
      */
     public static List<List<SharedConfig.ProxyInfo>> failoverBatches() {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
@@ -592,8 +594,21 @@ public final class ProxyListsController {
             pool.addAll(byId.keySet());
             pool.remove(currentId);
         }
-        final List<FailoverPlanner.Candidate> candidates = new ArrayList<>(pool.size());
-        for (String id : pool) {
+        final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
+        addBatches(batches, pool, byId, currentId);
+        final Set<String> rest = new LinkedHashSet<>(byId.keySet());
+        rest.removeAll(pool);
+        rest.remove(currentId);
+        addBatches(batches, rest, byId, currentId);
+        return batches;
+    }
+
+    private static void addBatches(List<List<SharedConfig.ProxyInfo>> batches, Set<String> ids, Map<String, SharedConfig.ProxyInfo> byId, String currentId) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        final List<FailoverPlanner.Candidate> candidates = new ArrayList<>(ids.size());
+        for (String id : ids) {
             final SharedConfig.ProxyInfo info = byId.get(id);
             final boolean web = info.settings.getType() == ProxySettings.Type.WEB;
             final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
@@ -606,15 +621,13 @@ public final class ProxyListsController {
             }
         }
         final List<String> order = FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused);
-        final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
-        for (List<String> ids : ProxyHealth.failoverBatches(order)) {
-            final List<SharedConfig.ProxyInfo> batch = new ArrayList<>(ids.size());
-            for (String id : ids) {
+        for (List<String> group : ProxyHealth.failoverBatches(order)) {
+            final List<SharedConfig.ProxyInfo> batch = new ArrayList<>(group.size());
+            for (String id : group) {
                 batch.add(byId.get(id));
             }
             batches.add(batch);
         }
-        return batches;
     }
 
     private static String currentProxyId() {

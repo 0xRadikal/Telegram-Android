@@ -195,6 +195,17 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
         rows.add(new Row(ROW_UPDATED, null));
         rows.add(new Row(ROW_ONLINE, null));
         rows.add(new Row(ProxyListsController.lastErrorText(list) != null ? ROW_ERROR : ROW_SHADOW, null));
+        // Actions above the proxies, which can be hundreds; only Remove waits at the end, as in Telegram's own screens.
+        final boolean update = "url".equals(list.sourceType);
+        if (update) {
+            rows.add(new Row(ROW_UPDATE_NOW, null));
+        }
+        if (online > 0) {
+            rows.add(new Row(ROW_SHARE, null));
+        }
+        if (update || online > 0) {
+            rows.add(new Row(ROW_SHADOW, null));
+        }
         if (fastest != null) {
             rows.add(new Row(ROW_FASTEST, fastest));
         }
@@ -203,12 +214,6 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
             rows.add(new Row(ROW_PROXY, info));
         }
         rows.add(new Row(ROW_SHADOW, null));
-        if ("url".equals(list.sourceType)) {
-            rows.add(new Row(ROW_UPDATE_NOW, null));
-        }
-        if (online > 0) {
-            rows.add(new Row(ROW_SHARE, null));
-        }
         rows.add(new Row(ROW_REMOVE, null));
         rows.add(new Row(ROW_SHADOW, null));
         if (adapter != null) {
@@ -429,15 +434,20 @@ public class ProxyListDetailActivity extends BaseFragment implements Notificatio
                     break;
                 }
                 case ROW_UPDATE_NOW:
-                    text(holder, Theme.key_windowBackgroundWhiteBlueText4).setText(getString(R.string.ProxyListUpdateNow), true);
+                    text(holder, Theme.key_windowBackgroundWhiteBlueText4).setText(getString(R.string.ProxyListUpdateNow), nextInCard(position));
                     break;
                 case ROW_SHARE:
-                    text(holder, Theme.key_windowBackgroundWhiteBlueText4).setText(LocaleController.formatString(R.string.ProxyListShareWorking, online), true);
+                    text(holder, Theme.key_windowBackgroundWhiteBlueText4).setText(LocaleController.formatString(R.string.ProxyListShareWorking, online), nextInCard(position));
                     break;
                 case ROW_REMOVE:
                     text(holder, Theme.key_text_RedRegular).setText(getString(R.string.ProxyListRemoveButton), false);
                     break;
             }
+        }
+
+        /** Whether the next row is in the same card, so this one draws a divider. */
+        private boolean nextInCard(int position) {
+            return position + 1 < rows.size() && rows.get(position + 1).kind != ROW_SHADOW && rows.get(position + 1).kind != ROW_ERROR;
         }
 
         private TextSettingsCell text(RecyclerView.ViewHolder holder, int colorKey) {
