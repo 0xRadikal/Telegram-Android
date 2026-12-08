@@ -346,12 +346,32 @@ def setup(lc_holder):
     return lc
 
 
+def sheet_button(nodes):
+    """The sheet's main button (ButtonWithCounterView: class Button, no text for accessibility)."""
+    buttons = [x for x in nodes if x['cls'] == 'android.widget.Button' and x['clickable']]
+    return buttons[-1] if buttons else None
+
+
 def add_list():
     t0 = device_ms()
     view(LIST_LINK)
-    time.sleep(3)
-    screenshot('03-add-list-alert')
-    tapped = tap_label('Add List', name='03-add-list')
+    tapped = None
+    for _ in range(20):  # the sheet downloads the list first (M4, PLAN §3.4): wait for "N proxies · from host"
+        time.sleep(1.5)
+        nodes = ui_nodes()
+        texts = ui_texts(nodes)
+        if any('proxies' in x and 'from' in x for x in texts):
+            screenshot('03-add-list-sheet')
+            b = sheet_button(nodes)
+            if b is not None:
+                tapped = tap_timed(b)
+            break
+        if any(x == 'Add List' for x in texts):  # a build before the sheet: the dialog
+            screenshot('03-add-list-alert')
+            tapped = tap_label('Add List', name='03-add-list')
+            break
+    else:
+        screenshot('03-add-list-nothing')
     result = {'tapped': tapped is not None}
     deadline = time.time() + 120
     state = {}
@@ -649,10 +669,18 @@ def scenario_ui(state, lc):
         time.sleep(1)
         screenshot('26b-add-list-typed')
         if tap_label('Next', attempts=2) is not None:
-            time.sleep(2)
+            time.sleep(2.5)
             screenshot('27-existing-list')
-            r['existing_dialog'] = [x for x in texts_now() if 'Proxies:' in x or 'Update Now' in x][:3]
-            tap_label('Close', attempts=2)
+            nodes = ui_nodes()
+            r['existing_sheet'] = [x for x in ui_texts(nodes) if 'already' in x or 'Raydikalx' in x][:3]
+            b = sheet_button(nodes)
+            if b is not None:  # "Open List" opens the list screen
+                tap_timed(b)
+                time.sleep(2.5)
+                screenshot('28-opened-from-sheet')
+                r['opened_list_screen'] = any('Source' in x for x in texts_now())
+                shell('input keyevent KEYCODE_BACK')
+                time.sleep(1.5)
     stop_recording(rec, 'ui')
     r['found'] = found
     r['missing'] = [k for k, v in found.items() if not v]
