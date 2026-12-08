@@ -16,9 +16,9 @@ import java.util.Map;
 
 /**
  * Proxy Lists (SPEC §5.4): every proxy check of the proxy screen and of failover goes through here.
- * Failover first, then rows the user sees, then sweeps; at most 4 at once (the native client runs 4 proxy
- * connections, Defines.h PROXY_CONNECTIONS_COUNT); WEB proxies one at a time; a result younger than 2 minutes is
- * reused. Results set the same ProxyInfo fields as before and are also kept on wall-clock time (R24), so they
+ * Failover first, then rows the user sees, then sweeps; at most 4 at once (tgnet runs 4 proxy connections,
+ * Defines.h PROXY_CONNECTIONS_COUNT), or 8 with tgnet's MTProto engine, where each check is its own session (REVIEW
+ * R118); WEB proxies one at a time; a result younger than 2 minutes is reused. Results set the same ProxyInfo fields as before and are also kept on wall-clock time (R24), so they
  * survive restarts and feed the failover order. UI thread only.
  */
 public final class ProxyCheckScheduler {
@@ -48,7 +48,7 @@ public final class ProxyCheckScheduler {
         return local;
     }
 
-    private final CheckQueue queue = new CheckQueue();
+    private final CheckQueue queue = new CheckQueue(engineMode() ? CheckQueue.MAX_IN_FLIGHT_ENGINE : CheckQueue.MAX_IN_FLIGHT);
     /**
      * Proxies are checked once per identity. Editing can leave two ProxyInfo objects with the same settings; both
      * get the result, as both did before (otherwise one would show "checking" for ever).
@@ -72,6 +72,20 @@ public final class ProxyCheckScheduler {
     };
 
     private ProxyCheckScheduler() {
+        FileLog.d("proxy lists: up to " + queue.maxInFlight() + " checks at once");
+    }
+
+    /**
+     * Whether the account's network runs on the MTProto engine, read the way ConnectionsManager reads it before
+     * native_init. A server change applies after a restart there; if it changed since, the only effect is 4 vs 8.
+     */
+    private static boolean engineMode() {
+        try {
+            return AppGlobalConfig.mtprotoEngineAtStart(UserConfig.selectedAccount);
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return false;
+        }
     }
 
     /**

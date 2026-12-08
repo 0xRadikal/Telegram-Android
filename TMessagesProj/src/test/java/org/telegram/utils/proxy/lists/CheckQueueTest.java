@@ -35,6 +35,22 @@ public class CheckQueueTest {
         assertEquals(4, q.runningCount());
     }
 
+    @Test public void engineRunsAWholeFailoverBatchAtOnce() {
+        CheckQueue q = new CheckQueue(CheckQueue.MAX_IN_FLIGHT_ENGINE);
+        assertEquals(8, q.maxInFlight());
+        for (int i = 0; i < 10; i++) q.request("f" + i, false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        assertEquals(Arrays.asList("f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"), q.dispatch());
+        assertEquals(Collections.<String>emptyList(), q.dispatch());                            // full at 8
+        q.finished("f3");
+        assertEquals(Collections.singletonList("f8"), q.dispatch());
+        assertEquals(8, q.runningCount());
+        assertEquals(4, new CheckQueue().maxInFlight());                                        // without the engine
+    }
+
+    @Test(expected = IllegalArgumentException.class) public void aLimitBelowOneIsRefused() {
+        new CheckQueue(0);
+    }
+
     @Test public void webRunsAloneAndLast() {
         CheckQueue q = new CheckQueue();
         q.request("w1", true, CheckQueue.Priority.VISIBLE, NOW, 0, false);
