@@ -768,10 +768,126 @@ def scenario_menu(state, lc):
                     screenshot('35-pinned')
                 long_press(renamed)
                 if tap_label('Copy Link', attempts=2, exact=True) is not None:
-                    time.sleep(1)
-                    r['h7_copy_bulletin'] = any('copied' in x.lower() for x in texts_now())
+                    time.sleep(0.3)
+                    screenshot('36-copied')
+                    # The copied text itself: pasted into the "Add Proxy List" field (KEYCODE_PASTE) and read back.
+                    for _ in range(3):
+                        swipe_up()
+                    if tap_label('Add Proxy List', attempts=2) is not None:
+                        time.sleep(1.5)
+                        shell('input keyevent 279')
+                        time.sleep(1)
+                        pasted = [x for x in texts_now() if 'server=' in x]
+                        r['h7_copied_link'] = pasted[0] if pasted else None
+                        r['h7_copy_has_name'] = bool(pasted) and 'name=My%20Fast%20One' in pasted[0]
+                        screenshot('37-pasted')
+                        tap_label('Cancel', attempts=2, exact=True)
     flags = [v for k, v in r.items() if isinstance(v, bool)] + [v for v in (r.get('h7_menu') or {}).values()]
     step('menu', ok=bool(flags) and all(flags), **r)
+    return state
+
+
+PERF_BASE = 'https://raw.githubusercontent.com/0xRadikal/Telegram-Android/proxy-lists-emulator/.github/emulator/lists/'
+
+
+def perf_link(i):
+    return 'tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + 'perf-%d.txt' % i, safe='')
+
+
+def add_via_sheet(link, name):
+    """Opens a list link and taps the sheet's button once the preview is there; True if the list count grew."""
+    before = len([l for l in dump_state(read_prefs()[1], name + '-before').get('lists', []) if l.get('sourceType') == 'url'])
+    view(link)
+    for _ in range(20):
+        time.sleep(1.5)
+        nodes = ui_nodes()
+        if any('proxies' in x and 'from' in x for x in ui_texts(nodes)):
+            b = sheet_button(nodes)
+            if b is not None:
+                tap_timed(b)
+            break
+    for _ in range(20):
+        time.sleep(1.5)
+        after = len([l for l in dump_state(read_prefs()[1], name).get('lists', []) if l.get('sourceType') == 'url'])
+        if after > before:
+            return True
+    return False
+
+
+def gfx():
+    out = shell(f'dumpsys gfxinfo {PKG}')
+    stats = {}
+    for key in ('Total frames rendered', 'Janky frames', '50th percentile', '90th percentile', '95th percentile', '99th percentile'):
+        m = re.search(re.escape(key) + r': ([^\n]+)', out)
+        stats[key] = m.group(1).strip() if m else None
+    return stats
+
+
+def fling(times):
+    w, h = SCREEN
+    for direction in ('up', 'down'):
+        for _ in range(times):
+            if direction == 'up':
+                shell(f'input swipe {w // 2} {int(h * 0.8)} {w // 2} {int(h * 0.2)} 150')
+            else:
+                shell(f'input swipe {w // 2} {int(h * 0.2)} {w // 2} {int(h * 0.8)} 150')
+            time.sleep(0.4)
+
+
+def scenario_perf(state, lc):
+    """M4 quality: 1000 proxies (5 lists of 200, SPEC limits) without lag; the dark theme of the new screens."""
+    # A clean app (the cap is 1000 proxies, SPEC limits): data cleared, launched again, before login as before.
+    shell(f'pm clear {PKG}')
+    time.sleep(2)
+    t = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    wait_connected(lc, t, 60)
+    tap_label('Start Messaging', attempts=5, name='40-perf-intro')
+    time.sleep(4)
+    r = {'added': [add_via_sheet(perf_link(i), f'perf-add-{i}') for i in range(1, 6)]}
+    state = dump_state(read_prefs()[1], 'perf-added')
+    r['lists'] = len([l for l in state.get('lists', []) if l.get('sourceType') == 'url'])
+    r['proxies'] = len(state.get('proxies', {}))
+    first = the_list(state)['members'][0]['id']
+    connect_link(link_of(first), '40-perf-connect')  # the proxy button needs a proxy; these never answer
+    time.sleep(3)
+    t_open = open_proxy_screen()
+    r['screen_opened'] = t_open is not None
+    time.sleep(8)
+    screenshot('40-perf-sections')
+    shell(f'dumpsys gfxinfo {PKG} reset')
+    fling(8)
+    r['main_screen'] = gfx()
+    shell('input swipe 540 600 540 1900 200')
+    time.sleep(1)
+    if tap_label('Show all', attempts=3) is not None:
+        time.sleep(3)
+        shell(f'dumpsys gfxinfo {PKG} reset')
+        fling(15)
+        r['list_screen_200'] = gfx()
+        screenshot('41-perf-list-scrolled')
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(2)
+    mem = shell(f'dumpsys meminfo {PKG}')
+    m = re.search(r'TOTAL PSS:\s+(\d+)', mem) or re.search(r'TOTAL\s+(\d+)', mem)
+    r['total_pss_kb'] = int(m.group(1)) if m else None
+    # Dark theme: Telegram follows the system on Android 10+ (Theme: AUTO_NIGHT_TYPE_SYSTEM by default).
+    shell('cmd uimode night yes')
+    time.sleep(4)
+    screenshot('42-dark-sections')
+    if tap_label('Show all', attempts=3) is not None:
+        time.sleep(3)
+        screenshot('43-dark-list')
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(2)
+    view(perf_link(1))
+    time.sleep(3)
+    screenshot('44-dark-sheet')
+    shell('input keyevent KEYCODE_BACK')
+    shell('cmd uimode night no')
+    time.sleep(2)
+    janky = [r.get(k, {}).get('Janky frames') for k in ('main_screen', 'list_screen_200')]
+    step('perf', ok=all(r['added']) and r['proxies'] >= 1000 and r['screen_opened'], janky=janky, **r)
     return state
 
 
@@ -976,6 +1092,8 @@ def main():
             state = scenario_ui(state, lc)
         if 'menu' in SCENARIOS:
             state = scenario_menu(state, lc)
+        if 'perf' in SCENARIOS:
+            state = scenario_perf(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
