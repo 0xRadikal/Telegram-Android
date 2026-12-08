@@ -611,6 +611,16 @@ def texts_now():
     return ui_texts(ui_nodes())
 
 
+def seen_soon(pred, seconds=6.0):
+    """Polls the screen right after an action: a bulletin stays about 1.5 s (seen in run 48124481675's video)."""
+    end = time.time() + seconds
+    while time.time() < end:
+        hit = next((x for x in ui_texts(ui_nodes()) if pred(x)), None)
+        if hit is not None:
+            return hit
+    return None
+
+
 def expect_texts(found, names):
     """Which of names appear (as a substring) on screen now."""
     t = texts_now()
@@ -731,9 +741,8 @@ def scenario_ui(state, lc):
             shell('input keyevent KEYCODE_BACK')
             time.sleep(1.5)
     if tap_label('Update', attempts=2, exact=True) is not None:
-        time.sleep(4)
+        r['update_bulletin'] = seen_soon(lambda x: 'up to date' in x or 'updated ·' in x or 'Proxies:' in x, 10)
         screenshot('25-update')
-        r['update_bulletin'] = [x for x in texts_now() if 'up to date' in x or 'updated ·' in x or 'Proxies:' in x][:2]
     for _ in range(3):
         swipe_up()
     nodes = ui_nodes()
@@ -873,6 +882,8 @@ def scenario_menu(state, lc):
         if b is not None:
             tap_timed(b)
             time.sleep(3)
+        tap_tab('My Proxies')
+        page_to_top()
         screenshot('31-named-proxy-row')
         t = texts_now()
         r['h1_row_name'] = any(x == 'Test Amsterdam' for x in t)
@@ -980,12 +991,8 @@ def fling(times):
             time.sleep(0.4)
 
 
-def scenario_perf(state, lc):
-    """M4 quality: 1000 proxies (5 lists of 200, SPEC limits) without lag; the screen without lists (no tabs, R125);
-    the dark theme of the new screens."""
-    lst = the_list(state) if state else None
-    plain_link = link_of(lst['members'][0]['id']) if lst and lst.get('members') else None
-    # A clean app (the cap is 1000 proxies, SPEC limits): data cleared, launched again, before login as before.
+def fresh_app(lc, name):
+    """A clean app: data cleared, launched again, before login as before."""
     shell(f'pm clear {PKG}')
     # pm clear also revokes the runtime permissions that install -g granted: without them the login screen asks
     # for phone permissions, and that system dialog covers the sheet (run 48067679093). Granted again the same way.
@@ -995,8 +1002,16 @@ def scenario_perf(state, lc):
     t = device_ms()
     shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
     wait_connected(lc, t, 60)
-    tap_label('Start Messaging', attempts=5, name='40-perf-intro')
+    tap_label('Start Messaging', attempts=5, name=name)
     time.sleep(4)
+
+
+def scenario_perf(state, lc):
+    """M4 quality: 1000 proxies (5 lists of 200, SPEC limits) without lag; the screen without lists (no tabs, R125);
+    the dark theme of the new screens."""
+    lst = the_list(state) if state else None
+    plain_link = link_of(lst['members'][0]['id']) if lst and lst.get('members') else None
+    fresh_app(lc, '40-perf-intro')
     r = {}
     # Baseline: Telegram's own long list (the country picker, about 230 rows), on this emulator, measured the same
     # way. The emulator draws in software (SwiftShader) and translates ARM code: only a comparison says anything.
@@ -1024,15 +1039,16 @@ def scenario_perf(state, lc):
             r['no_lists_rows'] = [x for x in t if x in ('Add Proxy', 'Add Proxy List', 'Create a List')]
             shell('input keyevent KEYCODE_BACK')
             time.sleep(2)
+        # Clean again: that proxy would leave room for only 999, and a list is added whole or not at all (cap 1000).
+        fresh_app(lc, '40c-perf-intro')
     r['added'] = [add_via_sheet(perf_link(i), f'perf-add-{i}') for i in range(1, 6)]
     state = dump_state(read_prefs()[1], 'perf-added')
     url_lists = [l for l in state.get('lists', []) if l.get('sourceType') == 'url']
     r['lists'] = len(url_lists)
     r['proxies'] = len({m['id'] for l in url_lists for m in l.get('members', [])})
-    if not plain_link:
-        first = the_list(state)['members'][0]['id']
-        connect_link(link_of(first), '40-perf-connect')  # the proxy button needs a proxy; these never answer
-        time.sleep(3)
+    first = the_list(state)['members'][0]['id']
+    connect_link(link_of(first), '40-perf-connect')  # the proxy button needs a proxy; these never answer
+    time.sleep(3)
     t_open = open_proxy_screen()
     r['screen_opened'] = t_open is not None
     time.sleep(8)
@@ -1095,10 +1111,10 @@ def scenario_manual(state, lc):
         time.sleep(1)
         screenshot('50-create-list')
         tap_label('Create', attempts=2, exact=True)
-        time.sleep(2.5)
+        r['created_bulletin'] = seen_soon(lambda x: 'Favorites created' in x) is not None
+        time.sleep(1)
         screenshot('51-list-created')
         t = texts_now()
-        r['created_bulletin'] = any('Favorites created' in x for x in t)
         r['empty_hint'] = any(x.startswith('No proxies yet') for x in t)
         r['favorites_selected'] = (selected_tab(ui_nodes()) or '').startswith('Favorites')
     # From a list proxy's menu.
@@ -1120,8 +1136,7 @@ def scenario_manual(state, lc):
             screenshot('52-choose-list')
             r['chooser_has_new'] = any(x == 'New List…' for x in texts_now())
             if tap_label('Favorites', attempts=2, exact=True) is not None:
-                time.sleep(1.5)
-                r['added_bulletin'] = any(x == 'Added to Favorites' for x in texts_now())
+                r['added_bulletin'] = seen_soon(lambda x: x == 'Added to Favorites') is not None
                 screenshot('53-added')
     # Several at once, from My Proxies' selection mode (Telegram's own long press there).
     tap_tab('My Proxies')
@@ -1137,8 +1152,7 @@ def scenario_manual(state, lc):
             tap_timed(action)
             time.sleep(1.5)
             if tap_label('Favorites', attempts=2, exact=True) is not None:
-                time.sleep(1.5)
-                r['selection_added'] = any('Favorites' in x and ('Added' in x or 'added' in x) for x in texts_now())
+                r['selection_added'] = seen_soon(lambda x: 'Favorites' in x and ('Added' in x or 'added' in x)) is not None
                 screenshot('55-selection-added')
     # The tab of the list holds them now; take one out.
     time.sleep(1)
