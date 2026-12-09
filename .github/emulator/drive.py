@@ -818,21 +818,26 @@ def scenario_ui(state, lc):
     if long_press_tab('Temp List') is not None:
         screenshot('31-tab-menu')
         t = texts_now()
-        r['tab_menu'] = [x for x in t if x in ('Update Now', 'Share', 'Rename List', 'Remove List')]
-        if tap_label('Rename List', attempts=2, exact=True) is not None:
-            time.sleep(1.5)
-            shell('input keyevent KEYCODE_MOVE_END')
-            for _ in range(12):
-                shell('input keyevent KEYCODE_DEL')
-            tap_label('Save', attempts=2, exact=True)  # R139: empty for a list of one's own: refused, the dialog stays
-            time.sleep(1.2)
-            t = texts_now()
-            r['empty_name_refused'] = 'Rename List' in t and 'Save' in t
-            screenshot('32a-empty-name-refused')
-            shell('input text Temp%sTwo')
-            time.sleep(1)
-            tap_label('Save', attempts=2, exact=True)
+        r['tab_menu'] = [x for x in t if x in ('Update Now', 'Share', 'Edit List', 'Remove List')]
+        if tap_label('Edit List', attempts=2, exact=True) is not None:  # R140: the list's settings screen
             time.sleep(2)
+            screenshot('32-edit-list')
+            fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]
+            r['edit_fields'] = len(fields)
+            if fields:
+                tap_timed(fields[0])  # the name
+                time.sleep(0.8)
+                shell('input keyevent KEYCODE_MOVE_END')
+                for _ in range(12):
+                    shell('input keyevent KEYCODE_DEL')
+                tap_label('Save', attempts=2, exact=True)  # empty for a list of one's own: refused, the screen stays
+                time.sleep(1.5)
+                r['empty_name_refused'] = 'Edit List' in texts_now()
+                screenshot('32a-empty-name-refused')
+                shell('input text Temp%sTwo')
+                time.sleep(1)
+                tap_label('Save', attempts=2, exact=True)
+                time.sleep(2.5)
             r['renamed_tab'] = (tab_node(ui_nodes(), 'Temp Two') or {}).get('desc')
             screenshot('32-renamed-tab')
         if long_press_tab('Temp Two') is not None and tap_label('Remove List', attempts=2, exact=True) is not None:
@@ -1451,6 +1456,101 @@ def scenario_tapanim(state, lc):
     return state
 
 
+def mine_state():
+    """The list called Mine, and My Proxies, from the app's own saved state."""
+    st = dump_state(read_prefs()[1], 'listedit')
+    mine = next((l for l in st.get('lists', []) if l.get('title') == 'Mine'), None)
+    my = next((l for l in st.get('lists', []) if l.get('id') == 'my'), None)
+    return mine, my
+
+
+def scenario_listedit(state, lc):
+    """R140-R142: a list of one's own filled by pasted links (words around them), then given a link: it becomes a
+    subscription and the proxies added by hand move to My Proxies; its updates set to every 15 minutes and auto-switch
+    off; "Connect to the fastest" there at once; "Switch to the fastest" under Auto-switch."""
+    r = {}
+    if tap_tab('New List') is not None and tap_label('Create a List', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        shell('input text Mine')
+        time.sleep(0.8)
+        tap_label('Create', attempts=2, exact=True)
+        time.sleep(2.5)
+    page_to_top()
+    r['mine_tab'] = (tab_node(ui_nodes(), 'Mine') or {}).get('desc')
+    if tap_label('Add Proxy', attempts=2, exact=True) is not None:  # R141
+        time.sleep(1.2)
+        screenshot('90-add-proxy-menu')
+        r['add_menu'] = [x for x in texts_now() if x in ('Paste Links', 'Enter Manually')]
+        if tap_label('Paste Links', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            zeros = '0' * 32
+            shell("input text 'two%stg://proxy?server=mine1.invalid&port=443&secret=dd" + zeros
+                  + "%sand%stg://proxy?server=mine2.invalid&port=444&secret=dd" + zeros + "'")
+            time.sleep(1)
+            screenshot('91-paste-links')
+            tap_label('Add', attempts=2, exact=True)
+            r['links_added_seen'] = seen_soon(lambda x: 'added to Mine' in x, 5)  # information only
+            time.sleep(2)
+    screenshot('92-mine-filled')
+    mine, my = mine_state()
+    r['mine_members'] = [m.get('id', '').split('|')[1] for m in (mine or {}).get('members', [])]
+    r['pasted_two'] = sorted(r['mine_members']) == ['mine1.invalid', 'mine2.invalid']
+    # R140: a link turns it into a subscription; the two added by hand move to My Proxies.
+    if tap_label('Edit', attempts=2, exact=True) is not None:
+        time.sleep(2)
+        fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]
+        if len(fields) >= 2:
+            tap_timed(fields[1])
+            time.sleep(0.8)
+            shell("input text '" + PERF_BASE + "one.txt'")
+            time.sleep(1)
+            screenshot('93-edit-link')
+            tap_label('Save', attempts=2, exact=True)
+            time.sleep(1)
+            r['fastest_at_once'] = next((x for x in texts_now() if x in ('Checking...', 'No answer') or x.endswith(' ms')), None)
+            time.sleep(6)
+    screenshot('94-mine-subscription')
+    mine, my = mine_state()
+    r['mine_source'] = (mine or {}).get('sourceType')
+    r['mine_members_after'] = [m.get('id', '').split('|')[1] for m in (mine or {}).get('members', [])]
+    my_hosts = [m.get('id', '').split('|')[1] for m in (my or {}).get('members', [])]
+    r['hand_added_kept'] = 'mine1.invalid' in my_hosts and 'mine2.invalid' in my_hosts
+    r['became_subscription'] = r['mine_source'] == 'url' and r['mine_members_after'] == ['one.invalid']
+    # Updates every 15 minutes, and not for auto-switch.
+    if tap_label('Edit', attempts=2, exact=True) is not None:
+        time.sleep(2)
+        screenshot('95-edit-updates')
+        r['settings_rows'] = [x for x in texts_now() if x in ('Update automatically', 'Update every', 'Use for auto-switch', 'Update Now', 'Remove List')]
+        if tap_label('Update every', attempts=2, exact=True) is not None:
+            time.sleep(1.2)
+            screenshot('96-intervals')
+            tap_label('15 minutes', attempts=2, exact=True)
+            time.sleep(1)
+        swipe_up()
+        tap_label('Use for auto-switch', attempts=2, exact=True)
+        time.sleep(0.8)
+        tap_label('Save', attempts=2, exact=True)
+        time.sleep(2)
+    mine, my = mine_state()
+    r['mine_settings'] = {k: (mine or {}).get(k) for k in ('autoUpdate', 'updateIntervalMinutes', 'autoSwitch')}
+    r['settings_saved'] = r['mine_settings'] == {'autoUpdate': True, 'updateIntervalMinutes': 15, 'autoSwitch': False}
+    # R142: "Switch to the fastest" appears under Auto-switch.
+    page_to_top()
+    if tap_label('Auto-switch proxies', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        screenshot('97-switch-fastest-row')
+        r['switch_fastest_row'] = 'Switch to the fastest' in texts_now()
+        tap_label('Switch to the fastest', attempts=2, exact=True)
+        time.sleep(1)
+        r['switch_fastest_pref'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
+        tap_label('Switch to the fastest', attempts=2, exact=True)  # back off
+        tap_label('Auto-switch proxies', attempts=2, exact=True)
+        time.sleep(1)
+    flags = [r.get(k) for k in ('pasted_two', 'became_subscription', 'hand_added_kept', 'settings_saved', 'switch_fastest_row')]
+    step('listedit', ok=all(f is True for f in flags) and r.get('switch_fastest_pref') == 'true', **r)
+    return state
+
+
 def scenario_rtl(state, lc):
     """M4 quality: the new screens right to left. Arabic is a built-in language of Telegram (LocaleController:
     builtIn, isRtl) chosen at start from mainconfig's "language"; the new strings stay English, the layout flips."""
@@ -1702,6 +1802,8 @@ def main():
             state = scenario_menu(state, lc)
         if 'manual' in SCENARIOS:
             state = scenario_manual(state, lc)
+        if 'listedit' in SCENARIOS:
+            state = scenario_listedit(state, lc)
         if 'perf' in SCENARIOS:
             state = scenario_perf(state, lc)
         if 'rtl' in SCENARIOS:

@@ -38,7 +38,9 @@ public final class DumpState {
                     .append(",\"sourceValue\":").append(q(l.sourceValue)).append(",\"title\":").append(q(l.title))
                     .append(",\"providerTitle\":").append(q(l.providerTitle))
                     .append(",\"lastUpdatedAt\":").append(l.lastUpdatedAt).append(",\"lastAttemptAt\":").append(l.lastAttemptAt)
-                    .append(",\"lastError\":").append(q(l.lastError)).append(",\"failStreak\":").append(l.failStreak);
+                    .append(",\"lastError\":").append(q(l.lastError)).append(",\"failStreak\":").append(l.failStreak)
+                    .append(",\"autoUpdate\":").append(l.autoUpdate).append(",\"updateIntervalMinutes\":").append(l.updateIntervalMinutes)
+                    .append(",\"autoSwitch\":").append(l.autoSwitch);
             List<ListsState.Membership> ms = new ArrayList<>();
             for (ListsState.Membership x : s.memberships) {
                 if (x.listId.equals(l.id)) ms.add(x);
