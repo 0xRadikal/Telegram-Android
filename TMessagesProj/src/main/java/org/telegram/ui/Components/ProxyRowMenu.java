@@ -47,7 +47,7 @@ public final class ProxyRowMenu {
         final boolean current = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
         ItemOptions.makeOptions(fragment, row)
                 .addIf(!current, R.drawable.msg_link, getString(R.string.ConnectingConnectProxy), connect)
-                .add(R.drawable.msg_edit, getString(R.string.Rename), () -> rename(fragment, info, name))
+                .add(R.drawable.msg_edit, getString(R.string.Rename), () -> rename(fragment, info, name, listId))
                 .add(pinned ? R.drawable.msg_unpin : R.drawable.msg_pin, getString(pinned ? R.string.ProxyListUnpin : R.string.ProxyListPin), () -> {
                     ProxyListsController.setPinned(info, !pinned);
                     if (!pinned) {
@@ -217,14 +217,17 @@ public final class ProxyRowMenu {
     }
 
     /** The proxy's own name; empty goes back to the list's name, or the address. */
-    private static void rename(BaseFragment fragment, SharedConfig.ProxyInfo info, String name) {
+    private static void rename(BaseFragment fragment, SharedConfig.ProxyInfo info, String name, String listId) {
         final Context context = fragment.getParentActivity();
         if (context == null) {
             return;
         }
         final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHint), name);
+        final String listName = listId != null ? ProxyListsController.nameIn(info, listId) : null;
         nameDialog(context, getString(R.string.ProxyListRenameTitle), editText, getString(R.string.Save), text -> {
-            ProxyListsController.rename(info, text); // empty clears it: the list's name or the address comes back
+            // Empty clears it: the list's name or the address comes back. Saved as the list's own name, the proxy
+            // keeps following the list rather than holding a copy (R139).
+            ProxyListsController.rename(info, listName != null && listName.equals(text.trim()) ? "" : text);
             return true;
         });
     }

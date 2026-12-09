@@ -414,9 +414,24 @@ public class ProxyListPage extends FrameLayout {
         return LocaleController.formatString(R.string.ProxyListCardUpdated, ago);
     }
 
-    /** A tab's title: the list's name and how many proxies it holds, the count in a small pill (R125). */
+    /** The paint of the bubble tabs' titles (ViewPagerFixed.TabsView: 14dp, bold), to measure a list's name with. */
+    private static TextPaint tabPaint;
+    /** A tab is as wide as its title, and a list's name can be 64 characters: longer names give way at the end. */
+    private static final int TAB_TITLE_MAX_DP = 160;
+
+    /**
+     * A tab's title: the list's name and how many proxies it holds, the count in a small pill (R125). A long name is
+     * shortened (R139): ViewPagerFixed sizes a tab by its whole title but draws at most 400dp of it, so a long name
+     * made a tab wider than the screen, with the highlight wider than its text.
+     */
     public static CharSequence tabTitle(String title, int count) {
-        final SpannableStringBuilder sb = new SpannableStringBuilder(title == null ? "" : title);
+        if (tabPaint == null) {
+            tabPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            tabPaint.setTypeface(AndroidUtilities.bold());
+        }
+        tabPaint.setTextSize(dp(14));
+        final CharSequence name = TextUtils.ellipsize(title == null ? "" : title, tabPaint, dp(TAB_TITLE_MAX_DP), TextUtils.TruncateAt.END);
+        final SpannableStringBuilder sb = new SpannableStringBuilder(name);
         final int start = sb.length();
         sb.append(" ").append(String.valueOf(count));
         sb.setSpan(new CountSpan(count), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
