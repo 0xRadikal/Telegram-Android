@@ -717,7 +717,11 @@ public class ProxyListPage extends FrameLayout {
                 CharSequence text = host + suffix;
                 if (available > 0 && paint.measureText(host + suffix) > available) {
                     final float hostRoom = Math.max(0, available - paint.measureText(suffix));
-                    text = TextUtils.ellipsize(host, paint, hostRoom, TextUtils.TruncateAt.START) + suffix;
+                    String cut = TextUtils.ellipsize(host, paint, hostRoom, TextUtils.TruncateAt.START).toString();
+                    if (cut.length() > 1 && cut.charAt(0) == '…' && cut.charAt(1) == '.') {
+                        cut = '…' + cut.substring(2); // cut at a dot: "…githubusercontent.com", not "….github…" (R136)
+                    }
+                    text = cut + suffix;
                 }
                 if (!TextUtils.equals(text, getText())) {
                     setText(text);

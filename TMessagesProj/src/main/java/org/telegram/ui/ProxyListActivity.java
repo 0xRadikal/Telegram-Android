@@ -551,12 +551,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         listView.setAdapter(commonAdapter);
         listView.setOnItemClickListener((view, position) -> {
             if (position == useProxyRow) {
+                SharedConfig.ProxyInfo pickedFromLists = null;
                 if (SharedConfig.currentProxy == null) {
                     // Proxy Lists (REVIEW R131): with lists, My Proxies can be empty while the lists hold proxies. The
                     // best one known is used then, not the screen for typing in a proxy by hand.
                     final SharedConfig.ProxyInfo first = !proxyList.isEmpty() ? proxyList.get(0) : bestOfAllProxies();
                     if (first != null) {
                         SharedConfig.currentProxy = first;
+                        if (proxyList.isEmpty()) {
+                            pickedFromLists = first;
+                        }
 
                         if (!useProxySettings) {
                             SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
@@ -586,6 +590,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 NotificationCenter.getGlobalInstance().addWeakObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
 
                 updateProxyCells();
+                if (pickedFromLists != null) {
+                    // R131: the proxy picked is in a list, not in (empty) My Proxies: its list's tab shows which one,
+                    // as the screen opens on the tab of the proxy in use.
+                    final String listId = listOfProxy(pickedFromLists);
+                    if (listId != null) {
+                        selectList(listId);
+                    }
+                }
             } else if (position == rotationRow) {
                 SharedConfig.proxyRotationEnabled = !SharedConfig.proxyRotationEnabled;
                 TextCheckCell textCheckCell = (TextCheckCell) view;
@@ -955,13 +967,19 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         if (!useProxySettings || current == null || proxyList.contains(current)) {
             return 0;
         }
-        final String id = ProxyListsStore.identity(current.settings);
-        for (int i = 0; i < pageLists.size(); i++) {
-            if (ProxyListsStore.membership(id, pageLists.get(i)) != null) {
-                return i + 1;
+        final String listId = listOfProxy(current);
+        return listId != null ? pageLists.indexOf(listId) + 1 : 0;
+    }
+
+    /** The first list, in tab order, that holds the proxy; null if none does. */
+    private String listOfProxy(SharedConfig.ProxyInfo info) {
+        final String id = ProxyListsStore.identity(info.settings);
+        for (String listId : pageLists) {
+            if (ProxyListsStore.membership(id, listId) != null) {
+                return listId;
             }
         }
-        return 0;
+        return null;
     }
 
     /** Tabs only with lists, as chat folders: without lists the screen is the one people know. */
