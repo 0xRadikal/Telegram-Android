@@ -648,6 +648,25 @@ def selected_tab(nodes):
     return next(((n['desc'] or '').replace('\u00a0', ' ') for n in nodes if n.get('selected') and n['desc'] and not n['text']), None)
 
 
+STATUS_TEXTS = ('Connected', 'Connecting...', 'Available', 'Unavailable', 'Checking...')
+
+
+def switch_checked(nodes, label):
+    """The checked state of a Telegram switch row (TextCheckCell: a Switch whose description starts with its text)."""
+    n = next((n for n in nodes if n['cls'].endswith('Switch') and (n['desc'] or n['text'] or '').split('\n')[0] == label), None)
+    return None if n is None else n['checked']
+
+
+def first_status_below(nodes, anchor_text):
+    """The status line ("Connected", "Available"...) of the first proxy row under the row that shows anchor_text."""
+    a = next((n for n in nodes if anchor_text in (n['text'] or n['desc'] or '')), None)
+    if a is None:
+        return None
+    rows = sorted((n for n in nodes if n['b'][1] >= a['b'][3] and (n['text'] or '').split(' \u00b7 ')[-1] in STATUS_TEXTS),
+                  key=lambda n: n['b'][1])
+    return rows[0]['text'] if rows else None
+
+
 def tap_tab(label, name=None, attempts=4):
     for _ in range(attempts):
         n = tab_node(ui_nodes(), label)
@@ -707,9 +726,11 @@ def scenario_ui(state, lc):
     tap_tab('Raydikalx Top 100', name='21-no-list-tab')
     page_to_top()
     screenshot('21-list-tab')
-    t = expect_texts(found, ['proxies', 'online', 'raw.githubusercontent.com', 'updated', 'Update', 'Share', 'Sort', 'to the fastest'])
+    t = expect_texts(found, ['proxies', 'online', 'githubusercontent.com', 'updated', 'Update', 'Share', 'Sort', 'to the fastest'])
     r['card_stats'] = next((x for x in t if 'proxies' in x and 'online' in x), None)
-    r['card_source'] = next((x for x in t if 'raw.githubusercontent.com' in x), None)
+    r['card_source'] = next((x for x in t if 'githubusercontent.com' in x), None)
+    # R136: the host, then when it was updated, whole (a long host gives way at its start, never the time)
+    found['card source host · updated'] = re.search(r'githubusercontent\.com · updated (just now|\d+ (min|h|d) ago)$', r['card_source'] or '') is not None
     r['ping_chips'] = len([x for x in t if PING_RX.match(x)])
     found['ping at the row end'] = r['ping_chips'] > 0
     r['selected_after_tap'] = selected_tab(ui_nodes())
@@ -721,6 +742,15 @@ def scenario_ui(state, lc):
         ranked = best_working(dump_state(read_prefs()[1], 'ui-fastest'))
         r['after_rank'] = next((k for k, g in enumerate(ranked) if key_of_identity(g[2]) == r['after']), None)
         screenshot('22-connected-fastest')
+        first = None
+        for _ in range(8):  # R137: once the connection is up and no check runs, the proxy in use comes first
+            first = first_status_below(ui_nodes(), 'to the fastest')
+            if first and first.endswith('Connected'):
+                break
+            time.sleep(1.5)
+        r['first_row_after_connect'] = first
+        found['proxy in use first'] = bool(first) and first.endswith('Connected')
+        screenshot('22b-in-use-first')
     if tap_label('Sort', attempts=2, exact=True) is not None:
         time.sleep(1.2)
         screenshot('23-sort-menu')
@@ -741,8 +771,14 @@ def scenario_ui(state, lc):
             shell('input keyevent KEYCODE_BACK')
             time.sleep(1.5)
     if tap_label('Update', attempts=2, exact=True) is not None:
-        r['update_bulletin'] = seen_soon(lambda x: 'up to date' in x or 'updated ·' in x or 'Proxies:' in x, 10)
+        r['updating_seen'] = 'Updating...' in texts_now()  # information only: a 304 may answer before the dump
+        r['update_bulletin'] = seen_soon(lambda x: 'up to date' in x or 'updated ·' in x or 'Proxies:' in x, 6)
         screenshot('25-update')
+        r['card_source_after_update'] = next((x for x in texts_now() if 'githubusercontent.com' in x), None)
+        found['updated just now'] = (r['card_source_after_update'] or '').endswith('updated just now')  # R135
+        if tap_label('Update', attempts=1, exact=True) is not None:  # R135: no "already running" when none runs
+            r['second_update_busy_seen'] = seen_soon(lambda x: 'already running' in x, 4)
+            screenshot('25b-update-again')
     for _ in range(3):
         swipe_up()
     nodes = ui_nodes()
@@ -761,6 +797,8 @@ def scenario_ui(state, lc):
     screenshot('28-my-proxies-tab')
     expect_texts(found, ['Add Proxy'])
     r['selected_after_swipe'] = selected_tab(ui_nodes())
+    r['my_ping_chips'] = len([x for x in texts_now() if PING_RX.match(x)])
+    found['ping on My Proxies rows'] = r['my_ping_chips'] > 0  # R138
     found['swipe to My Proxies'] = (r['selected_after_swipe'] or '').startswith('My Proxies')
     # "+ New List": a list of one's own, then its tab menu: Rename, Remove.
     if tap_tab('New List', name='29-no-new-tab') is not None:
@@ -786,6 +824,11 @@ def scenario_ui(state, lc):
             shell('input keyevent KEYCODE_MOVE_END')
             for _ in range(12):
                 shell('input keyevent KEYCODE_DEL')
+            tap_label('Save', attempts=2, exact=True)  # R139: empty for a list of one's own: refused, the dialog stays
+            time.sleep(1.2)
+            t = texts_now()
+            r['empty_name_refused'] = 'Rename List' in t and 'Save' in t
+            screenshot('32a-empty-name-refused')
             shell('input text Temp%sTwo')
             time.sleep(1)
             tap_label('Save', attempts=2, exact=True)
@@ -839,7 +882,7 @@ def scenario_ui(state, lc):
     tap_tab('Raydikalx Top 100')
     r['found'] = found
     r['missing'] = [k for k, v in found.items() if not v]
-    flags = [r.get(k) for k in ('new_tab_selected', 'removed_tab_gone', 'open_list_selected')]
+    flags = [r.get(k) for k in ('new_tab_selected', 'removed_tab_gone', 'open_list_selected', 'empty_name_refused')]
     step('ui', ok=not r['missing'] and all(f is True for f in flags), **r)
     return state
 
@@ -1143,7 +1186,9 @@ def scenario_manual(state, lc):
         if tap_label('Add to List…', attempts=2, exact=True) is not None:
             time.sleep(1.5)
             screenshot('52-choose-list')
-            r['chooser_has_new'] = any(x == 'New List…' for x in texts_now())
+            t = texts_now()
+            r['chooser_has_new'] = any(x == 'New List…' for x in t)
+            r['chooser_title_plain'] = 'Add to List' in t  # R135: the dialog's title, without the menu item's "…"
             if tap_label('Favorites', attempts=2, exact=True) is not None:
                 r['added_bulletin_seen'] = seen_soon(lambda x: x == 'Added to Favorites') is not None  # information only
                 screenshot('53-added')
@@ -1163,6 +1208,25 @@ def scenario_manual(state, lc):
             if tap_label('Favorites', attempts=2, exact=True) is not None:
                 r['selection_bulletin_seen'] = seen_soon(lambda x: 'Favorites' in x and ('Added' in x or 'added' in x)) is not None  # information only
                 screenshot('55-selection-added')
+    # R139: Share from the selection keeps the proxies' names in their links, as the proxy menu's Share does.
+    page_to_top()
+    rows = [n for n in ui_nodes() if n["b"][1] > SCREEN[1] * 0.2 and any(
+        (n['text'] or '').endswith(' \u00b7 ' + st) or (n['text'] or '') == st for st in STATUS_TEXTS)]
+    if rows:
+        long_press(rows[0])
+        for extra in rows[1:3]:
+            tap_timed(extra)
+            time.sleep(0.8)
+        share = find(ui_nodes(), 'Share', exact=True)
+        if share is not None:
+            tap_timed(share)
+            time.sleep(2.5)
+            screenshot('55b-selection-share')
+            shared = [x for x in texts_now() if 'proxy?' in x]
+            r['selection_shared'] = shared[:1]
+            r['selection_share_named'] = any('name=' in x for x in shared)
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(1.5)
     # The tab of the list holds them now; take one out.
     time.sleep(1)
     tap_tab('Favorites')
@@ -1184,6 +1248,102 @@ def scenario_manual(state, lc):
             r['removed_one'] = before is not None and after == before - 1
     flags = [v for k, v in r.items() if isinstance(v, bool) and not k.endswith('_seen')]
     step('manual', ok=bool(flags) and all(flags), **r)
+    return state
+
+
+def own_link(i):
+    """A proxy of one's own that never answers (.invalid): enough to fill My Proxies."""
+    return 'tg://proxy?server=own%d.invalid&port=443&secret=dd%s' % (i, '0' * 32)
+
+
+def scenario_usetoggle(state, lc):
+    """R131: with lists and no proxy chosen yet, Use Proxy connects through a list's proxy (it opened the screen for
+    typing in a proxy). R132: Delete All in My Proxies leaves the switch on while a list's proxy stays in use.
+    R135: a list of one proxy says "1 proxy"."""
+    r = {}
+    fresh_app(lc, '70-fresh')
+    view('tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + 'one.txt', safe=''))
+    sub = None
+    for _ in range(12):
+        time.sleep(1.5)
+        sub = next((x for x in texts_now() if 'from' in x and 'prox' in x), None)
+        if sub:
+            break
+    screenshot('70-one-proxy-sheet')
+    r['one_proxy_subtitle'] = sub
+    r['one_proxy_plural'] = bool(sub) and sub.startswith('1 proxy ·')
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(1.5)
+    r['list_added'] = add_via_sheet(LIST_LINK, 'use-add')
+    time.sleep(2)
+    r['enabled_before'] = pref(read_prefs()[1], 'boolean', 'proxy_enabled')
+    open_proxy_screen()
+    time.sleep(3)
+    nodes = ui_nodes()
+    screenshot('71-use-proxy-off')
+    r['switch_before'] = switch_checked(nodes, 'Use Proxy')
+    tap_label('Use Proxy', attempts=2, exact=True)
+    time.sleep(3)
+    nodes = ui_nodes()
+    screenshot('72-use-proxy-on')
+    r['opened_proxy_details'] = 'Proxy Details' in ui_texts(nodes)
+    r['switch_after'] = switch_checked(nodes, 'Use Proxy')
+    r['enabled_after'] = pref(read_prefs()[1], 'boolean', 'proxy_enabled')
+    r['current_after'] = current_key()
+    r['use_proxy_ok'] = (not r['opened_proxy_details'] and r['switch_after'] is True and r['enabled_after'] == 'true'
+                         and bool(r['current_after']))
+    if r['opened_proxy_details']:
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1.5)
+    # R132: ten proxies of one's own, a list's proxy in use, then Delete All Proxies in My Proxies.
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(1.5)
+    own = 0
+    for i in range(10):
+        if connect_link(own_link(i), '73-own-%d' % i) is not None:
+            own += 1
+        time.sleep(1.5)
+    r['own_added'] = own
+    open_proxy_screen()
+    time.sleep(3)
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    tap_label('Connect to the fastest', 'Connected to the fastest', attempts=2)
+    time.sleep(4)
+    r['current_list_proxy'] = current_key()
+    tap_tab('My Proxies')
+    deleted = False
+    for _ in range(5):
+        if tap_label('Delete All Proxies', attempts=1, exact=True) is not None:
+            time.sleep(1.5)
+            screenshot('74-delete-all-confirm')
+            deleted = tap_label('Delete', attempts=2, exact=True) is not None
+            break
+        swipe_up()
+    r['delete_all_tapped'] = deleted
+    time.sleep(2.5)
+    page_to_top()
+    nodes = ui_nodes()
+    screenshot('75-after-delete-all')
+    r['switch_after_delete_all'] = switch_checked(nodes, 'Use Proxy')
+    r['enabled_after_delete_all'] = pref(read_prefs()[1], 'boolean', 'proxy_enabled')
+    r['current_after_delete_all'] = current_key()
+    r['delete_all_ok'] = (deleted and r['switch_after_delete_all'] is True and r['enabled_after_delete_all'] == 'true'
+                          and r['current_after_delete_all'] == r['current_list_proxy'])
+    # R139: a long list name is shortened on its tab; R130 again: the added list's tab is the highlighted one.
+    long_name = 'A list with a very long name that goes on and on for quite a while'
+    r['long_list_added'] = add_via_sheet('tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + 'one.txt', safe='')
+                                         + '&name=' + urllib.parse.quote(long_name, safe=''), 'use-long')
+    time.sleep(2)
+    nodes = ui_nodes()
+    screenshot('76-long-name-tab')
+    tab = tab_node(nodes, 'A list with')
+    r['long_tab_desc'] = tab['desc'] if tab else None
+    r['long_tab_width'] = (tab['b'][2] - tab['b'][0]) if tab else None
+    r['long_tab_short'] = bool(tab) and '\u2026' in tab['desc'] and r['long_tab_width'] < SCREEN[0] * 0.75
+    r['long_tab_selected'] = (selected_tab(nodes) or '').startswith('A list with')
+    step('usetoggle', ok=r['one_proxy_plural'] and r['use_proxy_ok'] and r['delete_all_ok'] and r['long_tab_short']
+         and r['long_tab_selected'], **r)
     return state
 
 
@@ -1442,6 +1602,8 @@ def main():
             state = scenario_perf(state, lc)
         if 'rtl' in SCENARIOS:
             state = scenario_rtl(state, lc)
+        if 'usetoggle' in SCENARIOS:
+            state = scenario_usetoggle(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
