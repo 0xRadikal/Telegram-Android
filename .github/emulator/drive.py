@@ -186,9 +186,28 @@ def tap_timed(n):
     return ms
 
 
+def dismiss_foreign_anr(nodes):
+    """Another app's "... isn't responding" dialog (Pixel Launcher on a loaded API 33 emulator, run 48362844907) is not
+    this test's subject: Wait, and it is recorded (RESULTS['foreign_anr']). One about Telegram is left alone, so an
+    app freeze fails the run where it happens instead of being waved away."""
+    for n in nodes:
+        t = (n['text'] or '').strip()
+        if t.endswith("isn't responding") and 'Telegram' not in t:
+            w = find(nodes, 'Wait', exact=True)
+            if w:
+                log('system dialog of another app:', repr(t), '-> Wait')
+                RESULTS.setdefault('foreign_anr', []).append(t)
+                tap_timed(w)
+                return True
+    return False
+
+
 def tap_label(*labels, attempts=4, wait=2.0, name=None, exact=False):
     for a in range(attempts):
         nodes = ui_nodes()
+        if dismiss_foreign_anr(nodes):
+            time.sleep(1.5)
+            nodes = ui_nodes()
         n = find(nodes, *labels, exact=exact)
         if n:
             ms = tap_timed(n)

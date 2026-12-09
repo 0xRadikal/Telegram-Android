@@ -84,7 +84,9 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_5
-          cores: 4
+          # API 33 renders in software (swiftshader) on the runner's ~4 CPUs: 4 guest cores left it at load 11 and the
+          # emulator died in three runs; 2 leave room for the renderer. API 30 keeps its 4.
+          cores: ${{ env.API_LEVEL == '33' && 2 || 4 }}
           ram-size: 4096M
           disk-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
