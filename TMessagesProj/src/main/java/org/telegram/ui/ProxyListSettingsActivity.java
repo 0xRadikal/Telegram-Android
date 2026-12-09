@@ -62,8 +62,11 @@ import org.telegram.utils.proxy.lists.ListsState;
 public class ProxyListSettingsActivity extends BaseFragment {
 
     private static final int done_button = 1;
-    /** "Update every", in minutes; 0 is "as the list says". */
-    private static final int[] INTERVALS = {0, 15, 30, 60, 180, 360, 720, 1440};
+    /**
+     * "Update every", in minutes; 0 is "as the list says". With "Custom…" these are 8 entries, as many as fit above the
+     * row on a phone (a ninth pushed the menu over the row, run 48345431821); any other value is "Custom".
+     */
+    private static final int[] INTERVALS = {0, 15, 30, 60, 360, 720, 1440};
 
     private final String listId;
     private SectionsScrollView scrollView;
@@ -341,25 +344,14 @@ public class ProxyListSettingsActivity extends BaseFragment {
             return;
         }
         final ItemOptions options = ProxyRowMenu.rowOptions(this, anchor);
-        final boolean custom = intervalMinutes > 0 && !isPreset(intervalMinutes);
-        boolean customShown = false;
         for (int minutes : INTERVALS) {
-            if (custom && !customShown && minutes > intervalMinutes) {
-                addInterval(options, intervalMinutes); // a custom value, in its place among the others
-                customShown = true;
-            }
-            addInterval(options, minutes);
+            options.addChecked(minutes == intervalMinutes, 0, intervalText(minutes), () -> setInterval(minutes));
         }
-        if (custom && !customShown) {
-            addInterval(options, intervalMinutes);
-        }
-        options.addGap();
-        options.add(0, getString(R.string.ProxyListIntervalCustom), this::askCustomInterval);
+        // A custom value is this entry, checked and named ("Custom: 45 minutes"), so the menu keeps its 8 entries.
+        final boolean custom = intervalMinutes > 0 && !isPreset(intervalMinutes);
+        options.addChecked(custom, 0, custom ? LocaleController.formatString(R.string.ProxyListIntervalCustomValue, duration(intervalMinutes))
+                : getString(R.string.ProxyListIntervalCustom), this::askCustomInterval);
         options.show();
-    }
-
-    private void addInterval(ItemOptions options, int minutes) {
-        options.addChecked(minutes == intervalMinutes, 0, intervalText(minutes), () -> setInterval(minutes));
     }
 
     private void setInterval(int minutes) {
