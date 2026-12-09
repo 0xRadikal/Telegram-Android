@@ -104,9 +104,9 @@ def screenshot(name):
         log('screenshot failed:', name)
 
 
-def start_recording(name, seconds=180):
-    return subprocess.Popen(['adb', 'shell', 'screenrecord', '--time-limit', str(seconds), '--bit-rate', '1500000',
-                             '--size', '540x1170', f'/sdcard/{name}.mp4'],
+def start_recording(name, seconds=180, size='540x1170', bitrate=1500000):
+    return subprocess.Popen(['adb', 'shell', 'screenrecord', '--time-limit', str(seconds), '--bit-rate', str(bitrate),
+                             '--size', size, f'/sdcard/{name}.mp4'],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -1418,6 +1418,39 @@ def scenario_presshold(state, lc):
     return state
 
 
+def scenario_tapanim(state, lc):
+    """Diagnostic for the owner's phone (animations on there, off in these runs until now): the frames right after a
+    real tap on "Connect to the fastest" and on a proxy row, in the light and the dark theme, on video."""
+    r = {}
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    r['fastest_seen'] = seen_soon(lambda x: 'to the fastest' in x, 60) is not None
+    page_to_top()
+    rec = start_recording('tapanim', 60, size='1080x2340', bitrate=8000000)
+    time.sleep(1.5)
+    for theme in ('light', 'dark'):
+        if theme == 'dark':
+            shell('cmd uimode night yes')
+            time.sleep(4)
+        n = find(ui_nodes(), 'to the fastest')
+        r['fastest_tap_' + theme] = n is not None
+        if n is not None:
+            tap_timed(n)
+            time.sleep(3)
+        nodes = ui_nodes()
+        row = next((x for x in nodes if ADDR_RX.match((x['text'] or '').strip()) and x['b'][1] > SCREEN[1] * 0.45), None)
+        r['row_tap_' + theme] = row is not None
+        if row is not None:
+            tap_timed(row)
+            time.sleep(3)
+        screenshot('88-after-taps-' + theme)
+    stop_recording(rec, 'tapanim')
+    shell('cmd uimode night no')
+    time.sleep(2)
+    step('tapanim', ok=True, **r)
+    return state
+
+
 def scenario_rtl(state, lc):
     """M4 quality: the new screens right to left. Arabic is a built-in language of Telegram (LocaleController:
     builtIn, isRtl) chosen at start from mainconfig's "language"; the new strings stay English, the layout flips."""
@@ -1677,6 +1710,8 @@ def main():
             state = scenario_usetoggle(state, lc)
         if 'presshold' in SCENARIOS:
             state = scenario_presshold(state, lc)
+        if 'tapanim' in SCENARIOS:
+            state = scenario_tapanim(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
