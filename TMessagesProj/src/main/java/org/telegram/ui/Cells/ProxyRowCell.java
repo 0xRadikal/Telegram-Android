@@ -44,6 +44,7 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
     private String addressPrefix; // "server:port · " under a name (PLAN §3.2: same names stay told apart)
     private static final int PING_SPACE = 92; // dp kept free for the ping at the row's end
     private int pingBackgroundColor; // the color of the ping's background drawable: a new one only when it changes
+    private Drawable pinDrawable; // tinted again on a theme switch (R139)
 
     public ProxyRowCell(Context context) {
         super(context);
@@ -94,11 +95,12 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         addressPrefix = named ? address(proxyInfo.settings) + " · " : null;
         Drawable pin = null;
         if (pinned) {
-            final Drawable d = ContextCompat.getDrawable(getContext(), R.drawable.msg_pin_mini);
-            if (d != null) {
-                pin = d.mutate();
-                pin.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
+            if (pinDrawable == null) {
+                final Drawable d = ContextCompat.getDrawable(getContext(), R.drawable.msg_pin_mini);
+                pinDrawable = d != null ? d.mutate() : null;
             }
+            pin = pinDrawable;
+            tintPin();
         }
         textView.setCompoundDrawablePadding(AndroidUtilities.dp(4));
         textView.setCompoundDrawablesWithIntrinsicBounds(LocaleController.isRTL ? pin : null, null, LocaleController.isRTL ? null : pin, null);
@@ -184,8 +186,16 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
         }
     }
 
+    private void tintPin() {
+        if (pinDrawable != null) {
+            pinDrawable.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
+        }
+    }
+
     @Override
     public void updateColors() {
+        tintPin();
+        textView.invalidate();
         if (colorKey != -1) {
             applyColor(info != null && SharedConfig.currentProxy == info && SharedConfig.isProxyEnabled());
         }

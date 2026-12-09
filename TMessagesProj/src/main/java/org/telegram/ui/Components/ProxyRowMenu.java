@@ -4,10 +4,11 @@ import static org.telegram.messenger.LocaleController.getString;
 
 import android.content.Context;
 import android.content.Intent;
-import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -90,7 +91,7 @@ public final class ProxyRowMenu {
         }
         items[lists.size()] = getString(R.string.ProxyListNewList);
         new AlertDialog.Builder(context)
-                .setTitle(getString(R.string.ProxyListAddToList))
+                .setTitle(getString(R.string.ProxyListAddToListTitle)) // a title without the menu item's "…" (R135)
                 .setItems(items, (dialog, which) -> {
                     if (which < lists.size()) {
                         picked.run(lists.get(which));
@@ -109,30 +110,21 @@ public final class ProxyRowMenu {
             return;
         }
         final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHintList), null);
-        final FrameLayout container = new FrameLayout(context);
-        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
-        new AlertDialog.Builder(context)
-                .setTitle(getString(R.string.ProxyListCreateTitle))
-                .setView(container)
-                .setPositiveButton(getString(R.string.Create), (dialog, which) -> {
-                    final ListsState.ListInfo l = ProxyListsController.createManualList(editText.getText().toString());
-                    if (l == null) {
-                        BulletinFactory.of(fragment).createErrorBulletin(TextUtils.isEmpty(editText.getText())
-                                ? getString(R.string.ProxyListNameEmpty)
-                                : LocaleController.formatString(R.string.ProxyListErrorListLimit, Limits.MAX_LISTS)).show();
-                        return;
-                    }
-                    BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, LocaleController.formatString(R.string.ProxyListCreated, ProxyListsController.displayTitle(l))).show();
-                    if (created != null) {
-                        created.run(l);
-                    }
-                })
-                .setNegativeButton(getString(R.string.Cancel), null)
-                .show();
-        AndroidUtilities.runOnUIThread(() -> {
-            editText.requestFocus();
-            AndroidUtilities.showKeyboard(editText);
-        }, 200);
+        nameDialog(context, getString(R.string.ProxyListCreateTitle), editText, getString(R.string.Create), text -> {
+            if (!ProxyListsController.isValidListName(text)) {
+                return false; // the field shakes, the dialog stays (R139)
+            }
+            final ListsState.ListInfo l = ProxyListsController.createManualList(text);
+            if (l == null) {
+                BulletinFactory.of(fragment).createErrorBulletin(LocaleController.formatString(R.string.ProxyListErrorListLimit, Limits.MAX_LISTS)).show();
+                return true;
+            }
+            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, LocaleController.formatString(R.string.ProxyListCreated, ProxyListsController.displayTitle(l))).show();
+            if (created != null) {
+                created.run(l);
+            }
+            return true;
+        });
     }
 
     /** R125: a list's own name, from its tab's menu; empty goes back to the name the list gives itself. */
@@ -142,18 +134,52 @@ public final class ProxyRowMenu {
             return;
         }
         final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHintList), ProxyListsController.displayTitle(list));
+        // A list of one's own has no other name to go back to: an empty name is refused, and the field says so.
+        nameDialog(context, getString(R.string.ProxyListRenameList), editText, getString(R.string.Save),
+                text -> ProxyListsController.renameList(list.id, text));
+    }
+
+    /**
+     * A name dialog in the manner of Telegram's own (gift collections): Done on the keyboard saves too, and a name
+     * {@code accept} refuses shakes the field and keeps the dialog open, rather than closing it with nothing done.
+     */
+    private static void nameDialog(Context context, String title, EditTextBoldCursor editText, String positive,
+                                   Utilities.CallbackReturn<String, Boolean> accept) {
         final FrameLayout container = new FrameLayout(context);
         container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
-        new AlertDialog.Builder(context)
-                .setTitle(getString(R.string.ProxyListRenameList))
+        final AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle(title)
                 .setView(container)
-                .setPositiveButton(getString(R.string.Save), (dialog, which) -> ProxyListsController.renameList(list.id, editText.getText().toString()))
-                .setNegativeButton(getString(R.string.Cancel), null)
-                .show();
+                .setPositiveButton(positive, (d, which) -> submitName(d, editText, accept))
+                .setNegativeButton(getString(R.string.Cancel), (d, which) -> d.dismiss())
+                .create();
+        dialog.setDismissDialogByButtons(false);
+        editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        editText.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitName(dialog, editText, accept);
+                return true;
+            }
+            return false;
+        });
+        dialog.show();
         AndroidUtilities.runOnUIThread(() -> {
             editText.requestFocus();
             AndroidUtilities.showKeyboard(editText);
         }, 200);
+    }
+
+    private static void submitName(AlertDialog dialog, EditTextBoldCursor editText, Utilities.CallbackReturn<String, Boolean> accept) {
+        final Boolean done = accept.run(editText.getText().toString());
+        if (done != null && done) {
+            dialog.dismiss();
+        } else {
+            AndroidUtilities.shakeView(editText);
+            try {
+                editText.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            } catch (Exception ignore) {
+            }
+        }
     }
 
     /** Adds proxies to a list and says so. */
@@ -197,17 +223,9 @@ public final class ProxyRowMenu {
             return;
         }
         final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHint), name);
-        final FrameLayout container = new FrameLayout(context);
-        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
-        new AlertDialog.Builder(context)
-                .setTitle(getString(R.string.ProxyListRenameTitle))
-                .setView(container)
-                .setPositiveButton(getString(R.string.Save), (dialog, which) -> ProxyListsController.rename(info, editText.getText().toString()))
-                .setNegativeButton(getString(R.string.Cancel), null)
-                .show();
-        AndroidUtilities.runOnUIThread(() -> {
-            editText.requestFocus();
-            AndroidUtilities.showKeyboard(editText);
-        }, 200);
+        nameDialog(context, getString(R.string.ProxyListRenameTitle), editText, getString(R.string.Save), text -> {
+            ProxyListsController.rename(info, text); // empty clears it: the list's name or the address comes back
+            return true;
+        });
     }
 }

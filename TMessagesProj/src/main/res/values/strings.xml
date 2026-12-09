@@ -12179,7 +12179,6 @@
     <string name="ProxyListAddListInfo">A list added by its link stays up to date, and its proxies are checked automatically. A list of your own holds the proxies you add to it from their menu.</string>
     <string name="ProxyListLinkHint">Link or address of a proxy list</string>
     <string name="ProxyListSwitchedTo">Switched to %1$s · %2$d ms</string>
-    <string name="ProxyListUpdatedJustNow">Just now</string>
     <string name="ProxyListUpdatedMinutes">%1$d min ago</string>
     <string name="ProxyListUpdatedHours">%1$d h ago</string>
     <string name="ProxyListUpdatedDays">%1$d d ago</string>
@@ -12189,9 +12188,11 @@
     <string name="ProxyListShareWorking">Share working proxies (%1$d)</string>
     <string name="ProxyListMore">… and %1$d more</string>
     <string name="ProxyListConsent">Telegram will update this list from %1$s and check its proxies. Checking a proxy shows your IP address to its owner.</string>
-    <string name="ProxyListAddCount">Add %1$d Proxies</string>
+    <string name="ProxyListAddCount_one">Add %1$d Proxy</string>
+    <string name="ProxyListAddCount_other">Add %1$d Proxies</string>
     <string name="ProxyListOpen">Open List</string>
-    <string name="ProxyListCountFrom">%1$d proxies · from %2$s</string>
+    <string name="ProxyListCountFrom_one">%1$d proxy · from %2$s</string>
+    <string name="ProxyListCountFrom_other">%1$d proxies · from %2$s</string>
     <string name="ProxyListPin">Pin</string>
     <string name="ProxyListUnpin">Unpin</string>
     <string name="ProxyListPinned">Pinned: kept when the list updates</string>
@@ -12202,9 +12203,9 @@
     <string name="ProxyListCreateRow">Create a List</string>
     <string name="ProxyListCreateTitle">New list</string>
     <string name="ProxyListNameHintList">List name</string>
-    <string name="ProxyListNameEmpty">Enter a name for the list</string>
     <string name="ProxyListCreated">%1$s created</string>
     <string name="ProxyListAddToList">Add to List…</string>
+    <string name="ProxyListAddToListTitle">Add to List</string>
     <string name="ProxyListNewList">New List…</string>
     <string name="ProxyListAddedTo">Added to %1$s</string>
     <string name="ProxyListAddedToCount">%1$d added to %2$s</string>
@@ -12217,6 +12218,7 @@
     <string name="ProxyListUpdateShort">Update</string>
     <string name="ProxyListNoneWorking">No proxy in this list is working yet</string>
     <string name="ProxyListCardUpdated">updated %1$s</string>
+    <string name="ProxyListCardUpdatedJustNow">updated just now</string>
     <string name="ProxyListCheckingOf">Checking… %1$d/%2$d</string>
     <string name="ProxyListProxyCount_one">%1$d proxy</string>
     <string name="ProxyListProxyCount_other">%1$d proxies</string>

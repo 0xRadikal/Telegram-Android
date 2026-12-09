@@ -244,6 +244,25 @@ public class ProxyListPage extends FrameLayout {
         });
     }
 
+    /** The card follows the list's state now, e.g. "Updating..." right after Update (R136). */
+    public void refreshCard() {
+        listView.forAllChild(view -> {
+            if (view instanceof CardView) {
+                ((CardView) view).update();
+            }
+        });
+    }
+
+    /**
+     * The connection is up again, maybe through another proxy: the order follows (the proxy in use first, as My
+     * Proxies does), once no check runs and the list is still (R21, R137).
+     */
+    public void onConnected() {
+        if (list != null && !isListOrder()) {
+            scheduleResort();
+        }
+    }
+
     /** The current proxy or the connection changed. */
     public void updateProxyCells() {
         listView.forAllChild(view -> {
@@ -379,12 +398,12 @@ public class ProxyListPage extends FrameLayout {
 
     // ------------------------------------------------------------------ texts
 
-    /** "raw.githubusercontent.com · updated 5 min ago", or the list's last error. */
+    /** "updated 5 min ago", after the list's host on its card. */
     static String updatedText(ListsState.ListInfo l) {
         final long minutes = Math.max(0, (System.currentTimeMillis() - l.lastUpdatedAt) / 60_000);
         final String ago;
         if (minutes < 1) {
-            ago = getString(R.string.ProxyListUpdatedJustNow);
+            return getString(R.string.ProxyListCardUpdatedJustNow); // in the middle of the line: "updated just now" (R135)
         } else if (minutes < 60) {
             ago = LocaleController.formatString(R.string.ProxyListUpdatedMinutes, (int) minutes);
         } else if (minutes < 48 * 60) {
@@ -464,7 +483,7 @@ public class ProxyListPage extends FrameLayout {
         private final View avatarView;
         private final TextView titleView;
         private final TextView statsView;
-        private final TextView sourceView;
+        private final SourceLine sourceView;
         private final ProgressLine progressView;
         private final LinearLayout buttons;
         private final TextView updateButton;
@@ -507,9 +526,8 @@ public class ProxyListPage extends FrameLayout {
             statsView.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(statsView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
-            sourceView = new TextView(context);
+            sourceView = new SourceLine(context);
             sourceView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            sourceView.setMaxLines(2);
             sourceView.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(sourceView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
 
@@ -534,6 +552,7 @@ public class ProxyListPage extends FrameLayout {
             updateButton = button(context, v -> {
                 if (listId != null) {
                     ProxyListsController.updateNow(listId);
+                    update(); // "Updating..." until the result comes (R136)
                 }
             });
             shareButton = button(context, v -> share(fragment, v, list));
@@ -580,20 +599,26 @@ public class ProxyListPage extends FrameLayout {
 
             final String error = ProxyListsController.lastErrorText(list);
             final boolean url = "url".equals(list.sourceType);
-            if (error != null) {
-                sourceView.setText(error);
+            final boolean updating = url && ProxyListsController.getInstance().isUpdating(list.id);
+            if (updating) {
+                sourceView.setPlain(getString(R.string.Updating));
+                ThemeBind.textColor(sourceView, Theme.key_windowBackgroundWhiteBlueText4);
+            } else if (error != null) {
+                sourceView.setPlain(error);
                 ThemeBind.textColor(sourceView, Theme.key_text_RedRegular);
+            } else if (url) {
+                sourceView.setSource(ProxyListsController.hostOf(list.sourceValue), list.lastUpdatedAt > 0 ? " · " + updatedText(list) : "");
+                ThemeBind.textColor(sourceView, Theme.key_windowBackgroundWhiteGrayText2);
             } else {
-                final String host = url ? ProxyListsController.hostOf(list.sourceValue) : null;
-                sourceView.setText(url
-                        ? (list.lastUpdatedAt > 0 ? host + " · " + updatedText(list) : host)
-                        : getString(R.string.ProxyListOwnList));
+                sourceView.setPlain(getString(R.string.ProxyListOwnList));
                 ThemeBind.textColor(sourceView, Theme.key_windowBackgroundWhiteGrayText2);
             }
 
             final ArrayList<TextView> order = new ArrayList<>();
             if (url) {
                 setButton(updateButton, R.drawable.msg_retry, getString(R.string.ProxyListUpdateShort));
+                updateButton.setEnabled(!updating);
+                updateButton.setAlpha(updating ? .5f : 1f);
                 order.add(updateButton);
             }
             if (!members.isEmpty()) { // nothing to share or sort yet: the hint under the card says how to fill it
@@ -636,6 +661,54 @@ public class ProxyListPage extends FrameLayout {
                 ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteGrayText2);
             }
             progressView.set(count == 0 ? 0f : (count - pending) / (float) count, pending > 0);
+        }
+    }
+
+    /**
+     * The card's source line. A host and when the list was updated stay on one line: a long host gives way at its
+     * start ("…githubusercontent.com · updated 1 min ago"), so the time is never cut and no word is left alone on a
+     * second line, as "ago" was (R136). Other texts (an error, "Your own list") take up to two lines.
+     */
+    private static final class SourceLine extends TextView {
+        private String host;
+        private String suffix;
+
+        SourceLine(Context context) {
+            super(context);
+        }
+
+        void setSource(String host, String suffix) {
+            this.host = host == null ? "" : host;
+            this.suffix = suffix == null ? "" : suffix;
+            setSingleLine(true);
+            setText(this.host + this.suffix); // fitted to the width in onMeasure
+            requestLayout();
+        }
+
+        void setPlain(CharSequence text) {
+            host = null;
+            suffix = null;
+            setSingleLine(false);
+            setMaxLines(2);
+            setText(text);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (host != null && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                // 1dp to spare, so the text view's own ellipsis never takes the end of the time instead
+                final int available = MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight() - AndroidUtilities.dp(1);
+                final TextPaint paint = getPaint();
+                CharSequence text = host + suffix;
+                if (available > 0 && paint.measureText(host + suffix) > available) {
+                    final float hostRoom = Math.max(0, available - paint.measureText(suffix));
+                    text = TextUtils.ellipsize(host, paint, hostRoom, TextUtils.TruncateAt.START) + suffix;
+                }
+                if (!TextUtils.equals(text, getText())) {
+                    setText(text);
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         }
     }
 

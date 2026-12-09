@@ -324,8 +324,9 @@ public final class ProxyListsController {
         }
         ProxyListsStore.get().lists.add(l);
         l.lastAttemptAt = System.currentTimeMillis();
-        apply(l, result, result.ids);
+        apply(l, result, result.ids, false);
         callback.onResult(l, false, null, ProxyListsStore.membersOf(l.id).size());
+        checkDue(); // its next refresh is planned like the others'
     }
 
     /** A downloaded list before it is added (PLAN §3.4): nothing is added, and no proxy is checked, until Add. */
@@ -456,6 +457,7 @@ public final class ProxyListsController {
                 if (callback != null) {
                     callback.onResult(l, null, true);
                 }
+                checkDue();
                 return;
             }
             if (result.failure == null && result.ids.isEmpty()) {
@@ -472,33 +474,33 @@ public final class ProxyListsController {
                 if (callback != null) {
                     callback.onResult(l, problem, false);
                 }
+                checkDue(); // the retry after the backoff, also while the app stays open
                 return;
             }
-            // §5.2: an update that would pass the total cap adds no new proxies but keeps the existing ones.
-            final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
-            final List<String> fresh = new ArrayList<>(result.ids);
-            int newProxies = 0;
-            for (String id : fresh) {
-                if (!byId.containsKey(id)) {
-                    newProxies++;
-                }
-            }
-            if (newProxies > 0 && SharedConfig.proxyList.size() + newProxies > Limits.MAX_TOTAL_PROXIES) {
-                for (int i = fresh.size() - 1; i >= 0; i--) {
-                    if (!byId.containsKey(fresh.get(i))) {
-                        fresh.remove(i);
-                    }
-                }
+            // §5.2: new proxies only while the total stays within the cap. The proxies this update deletes make room
+            // first (REVIEW R133: before, a list at the cap kept its old proxies for good and still said "updated").
+            final ListMerger.Plan whole = ListMerger.planIds(l.id, ProxyListsStore.membersOf(l.id), result.ids,
+                    ProxyListsStore.listsOfProxy(), ProxyListsStore.pinned(), currentProxyId());
+            final ListMerger.Capped capped = ListMerger.capNew(result.ids, ProxyListsStore.proxiesById().keySet(),
+                    SharedConfig.proxyList.size(), whole.delete.size(), Limits.MAX_TOTAL_PROXIES);
+            if (capped.skipped > 0) {
                 // Not stored as "seen": otherwise a 304 would keep the skipped entries out after space is freed.
                 result.etag = null;
                 result.lastModified = null;
+                FileLog.d("proxy lists: the proxy limit was reached, " + capped.skipped + " new proxies not added");
             }
-            apply(l, result, fresh);
+            apply(l, result, capped.fresh, capped.skipped > 0);
             if (callback != null) {
                 callback.onResult(l, null, false);
             }
+            checkDue();
         });
         return true;
+    }
+
+    /** True while the list is being downloaded (its card says so). */
+    public boolean isUpdating(String listId) {
+        return listId != null && updating.contains(listId);
     }
 
     /** Removes a list (UI thread). Proxies in other lists stay; pinned and current ones move to My Proxies. */
@@ -728,8 +730,11 @@ public final class ProxyListsController {
         return SharedConfig.currentProxy != null ? ProxyListsStore.identity(SharedConfig.currentProxy.settings) : null;
     }
 
-    /** Applies a usable document to the proxy collection and saves both keys together (UI thread). */
-    private void apply(ListsState.ListInfo l, FetchResult r, List<String> fresh) {
+    /**
+     * Applies a usable document to the proxy collection and saves both keys together (UI thread).
+     * @param capReached new entries were left out for the total cap: the list shows it until an update fits
+     */
+    private void apply(ListsState.ListInfo l, FetchResult r, List<String> fresh, boolean capReached) {
         final ListMerger.Plan plan = ListMerger.planIds(l.id, ProxyListsStore.membersOf(l.id), fresh,
                 ProxyListsStore.listsOfProxy(), ProxyListsStore.pinned(), currentProxyId());
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
@@ -769,7 +774,7 @@ public final class ProxyListsController {
         l.metaUpdateIntervalHours = meta.updateIntervalHours != null ? meta.updateIntervalHours : 0;
         l.lastUpdatedAt = System.currentTimeMillis();
         l.failStreak = 0;
-        l.lastError = null;
+        l.lastError = capReached ? Problem.of(FetchPolicy.Failure.PROXY_CAP).code() : null;
         l.retryNotBefore = 0;
         SharedConfig.saveProxyList(); // "proxy_list" and "proxy_lists_v1" in one editor
         notifyUpdated(l.id);
@@ -905,19 +910,26 @@ public final class ProxyListsController {
     /**
      * R125: the user's own name for a list (its tab), sanitized like other names (§2). Empty clears it, and the list's
      * name comes back: the one it gives itself, or its host. A list of one's own keeps its name.
+     * @return false if the name was refused: empty, for a list of one's own
      */
-    public static void renameList(String listId, String name) {
+    public static boolean renameList(String listId, String name) {
         final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
         if (l == null) {
-            return;
+            return true; // removed meanwhile: nothing left to name
         }
         final String clean = name == null ? null : NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS);
         if (TextUtils.isEmpty(clean) && isManual(l)) {
-            return; // it has no other name to fall back to
+            return false; // it has no other name to fall back to: refused, and the dialog says so
         }
         l.title = TextUtils.isEmpty(clean) ? null : clean;
         ProxyListsStore.save();
         notifyUpdated(listId);
+        return true;
+    }
+
+    /** A name for a list of one's own: not empty once cleaned like other names (§2). */
+    public static boolean isValidListName(String name) {
+        return name != null && !TextUtils.isEmpty(NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS));
     }
 
     public static boolean isManual(ListsState.ListInfo l) {
@@ -981,6 +993,9 @@ public final class ProxyListsController {
                 bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
             } else if (notModified) {
                 bulletin(Bulletin.TYPE_SUCCESS, LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
+            } else if (Problem.fromCode(l.lastError) != null) {
+                // Updated, but new proxies were left out for the total cap (R133): that is what the user must know.
+                bulletin(Bulletin.TYPE_ERROR, failureText(false, Problem.fromCode(l.lastError)));
             } else {
                 // PLAN §3.8: what changed, "+3 new · −2 removed"; the count alone when only names or order changed.
                 final Set<String> after = ProxyListsStore.membersOf(l.id);
@@ -1001,18 +1016,34 @@ public final class ProxyListsController {
             }
         });
         if (!started) {
-            bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyListUpdateBusy));
+            final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+            if (l == null || !"url".equals(l.sourceType)) {
+                return;
+            }
+            if (getInstance().isUpdating(listId)) {
+                bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyListUpdateBusy));
+            } else {
+                // Updated less than 10 s ago (the debounce, §5.1): that result stands. Saying "an update is already
+                // running" here was not true (REVIEW R135).
+                final String error = lastErrorText(l);
+                bulletin(error != null ? Bulletin.TYPE_ERROR : Bulletin.TYPE_SUCCESS,
+                        error != null ? error : LocaleController.formatString(R.string.ProxyListUpToDate, displayTitle(l)));
+            }
         }
     }
 
     /** PLAN §3.8: shown only when auto-switch changed the proxy (stickiness keeps it rare). */
     public static void switchedBulletin(SharedConfig.ProxyInfo info, long pingMs) {
-        String name = null;
         final String id = ProxyListsStore.identity(info.settings);
-        for (ListsState.Membership m : ProxyListsStore.get().memberships) {
-            if (m.proxyId.equals(id) && !TextUtils.isEmpty(m.providerName)) {
-                name = m.providerName;
-                break;
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
+        // The name the rows show: the user's own first (Rename), then the one a list gives (REVIEW R139).
+        String name = meta != null && !TextUtils.isEmpty(meta.customName) ? meta.customName : null;
+        if (name == null) {
+            for (ListsState.Membership m : ProxyListsStore.get().memberships) {
+                if (m.proxyId.equals(id) && !TextUtils.isEmpty(m.providerName)) {
+                    name = m.providerName;
+                    break;
+                }
             }
         }
         if (name == null) {

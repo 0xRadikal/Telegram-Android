@@ -185,6 +185,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                     color = newColor;
                     valueTextView.setTextColor(color);
+                    applyPingColor();
                     if (checkDrawable != null) {
                         checkDrawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.MULTIPLY));
                     }
@@ -193,6 +194,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 FileLog.e(e);
             }
         }
+
+        // Proxy Lists (REVIEW R138): the ping stands apart at the row's end, before the info button, as on a list's tab
+        // (ProxyRowCell); the texts keep room for it, so a row does not reflow when a ping comes or goes.
+        private static final int TEXT_END = 130; // dp: the info button (56) and the ping
+        private TextView pingView;
+        private int pingBackgroundColor;
 
         private TextView textView;
         private TextView valueTextView;
@@ -218,7 +225,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             textView.setSingleLine(true);
             textView.setEllipsize(TextUtils.TruncateAt.END);
             textView.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
-            addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, (LocaleController.isRTL ? 56 : 21), 10, (LocaleController.isRTL ? 21 : 56), 0));
+            addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, (LocaleController.isRTL ? TEXT_END : 21), 10, (LocaleController.isRTL ? 21 : TEXT_END), 0));
 
             valueTextView = new TextView(context);
             valueTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -229,7 +236,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             valueTextView.setCompoundDrawablePadding(AndroidUtilities.dp(6));
             valueTextView.setEllipsize(TextUtils.TruncateAt.END);
             valueTextView.setPadding(0, 0, 0, 0);
-            addView(valueTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, (LocaleController.isRTL ? 56 : 21), 35, (LocaleController.isRTL ? 21 : 56), 0));
+            addView(valueTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, (LocaleController.isRTL ? TEXT_END : 21), 35, (LocaleController.isRTL ? 21 : TEXT_END), 0));
+
+            pingView = new TextView(context);
+            pingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            pingView.setTypeface(AndroidUtilities.bold());
+            pingView.setSingleLine(true);
+            pingView.setGravity(Gravity.CENTER);
+            pingView.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3), AndroidUtilities.dp(8), AndroidUtilities.dp(3));
+            pingView.setVisibility(GONE);
+            addView(pingView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 56, 0, 56, 0));
 
             checkImageView = new ImageView(context);
             checkImageView.setImageResource(R.drawable.msg_info);
@@ -266,14 +282,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         public void updateStatus() {
             int colorKey;
+            boolean showPing = false;
             if (SharedConfig.currentProxy == currentInfo && useProxySettings) {
                 if (currentConnectionState == ConnectionsManager.ConnectionStateConnected || currentConnectionState == ConnectionsManager.ConnectionStateUpdating) {
                     colorKey = Theme.key_windowBackgroundWhiteBlueText6;
-                    if (currentInfo.ping != 0) {
-                        valueTextView.setText(getString(R.string.Connected) + ", " + LocaleController.formatString("Ping", R.string.Ping, currentInfo.ping));
-                    } else {
-                        valueTextView.setText(getString(R.string.Connected));
-                    }
+                    valueTextView.setText(getString(R.string.Connected));
+                    showPing = currentInfo.ping != 0;
                     if (!currentInfo.checking && !currentInfo.available) {
                         currentInfo.availableCheckTime = 0;
                     }
@@ -286,11 +300,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     valueTextView.setText(getString(R.string.Checking));
                     colorKey = Theme.key_windowBackgroundWhiteGrayText2;
                 } else if (currentInfo.available) {
-                    if (currentInfo.ping != 0) {
-                        valueTextView.setText(getString(R.string.Available) + ", " + LocaleController.formatString("Ping", R.string.Ping, currentInfo.ping));
-                    } else {
-                        valueTextView.setText(getString(R.string.Available));
-                    }
+                    valueTextView.setText(getString(R.string.Available));
+                    showPing = currentInfo.ping != 0;
                     colorKey = Theme.key_windowBackgroundWhiteGreenText;
                 } else {
                     valueTextView.setText(getString(R.string.Unavailable));
@@ -300,11 +311,25 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (addressPrefix != null) {
                 valueTextView.setText(addressPrefix + valueTextView.getText());
             }
+            if (showPing) {
+                pingView.setText(LocaleController.formatString(R.string.ProxyListPingMs, currentInfo.ping));
+                pingView.setContentDescription(LocaleController.formatString("Ping", R.string.Ping, currentInfo.ping));
+            }
+            pingView.setVisibility(showPing ? VISIBLE : GONE);
             color = Theme.getColor(colorKey);
             valueTextView.setTag(colorKey);
             valueTextView.setTextColor(color);
+            applyPingColor();
             if (checkDrawable != null) {
                 checkDrawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.MULTIPLY));
+            }
+        }
+
+        private void applyPingColor() {
+            pingView.setTextColor(color);
+            if (pingView.getBackground() == null || pingBackgroundColor != color) {
+                pingBackgroundColor = color;
+                pingView.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(9), Theme.multAlpha(color, .12f)));
             }
         }
 
@@ -320,6 +345,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 textView.setTranslationX(x);
                 valueTextView.setTranslationX(x);
                 checkImageView.setTranslationX(x);
+                pingView.setTranslationX(x);
                 checkBox.setTranslationX((LocaleController.isRTL ? AndroidUtilities.dp(32) : -AndroidUtilities.dp(32)) + x);
                 checkImageView.setVisibility(enabled ? GONE : VISIBLE);
                 checkImageView.setAlpha(1f);
@@ -338,6 +364,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     textView.setTranslationX(x);
                     valueTextView.setTranslationX(x);
                     checkImageView.setTranslationX(x);
+                    pingView.setTranslationX(x);
                     checkBox.setTranslationX((LocaleController.isRTL ? AndroidUtilities.dp(32) : -AndroidUtilities.dp(32)) + x);
 
                     float scale = 0.5f + val * 0.5f;
@@ -525,8 +552,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         listView.setOnItemClickListener((view, position) -> {
             if (position == useProxyRow) {
                 if (SharedConfig.currentProxy == null) {
-                    if (!proxyList.isEmpty()) {
-                        SharedConfig.currentProxy = proxyList.get(0);
+                    // Proxy Lists (REVIEW R131): with lists, My Proxies can be empty while the lists hold proxies. The
+                    // best one known is used then, not the screen for typing in a proxy by hand.
+                    final SharedConfig.ProxyInfo first = !proxyList.isEmpty() ? proxyList.get(0) : bestOfAllProxies();
+                    if (first != null) {
+                        SharedConfig.currentProxy = first;
 
                         if (!useProxySettings) {
                             SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
@@ -687,7 +717,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                             if (links.length() > 0) {
                                 links.append("\n\n");
                             }
-                            links.append(info.settings.getLink());
+                            // Proxy Lists (R139): with its name, as the proxy menu's Share does (SPEC §2)
+                            links.append(ProxyListsController.linkWithName(info, ProxyListsController.displayName(info, null)));
                         }
 
                         Intent shareIntent = new Intent(Intent.ACTION_SEND);
@@ -775,7 +806,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 for (SharedConfig.ProxyInfo info : proxyList) {
                     SharedConfig.deleteProxy(info);
                 }
-                useProxySettings = false;
+                // Proxy Lists (REVIEW R132): with lists this deletes My Proxies only; a list's proxy in use stays in
+                // use, and so does the switch (deleteProxy turns the proxy off only when it deletes the one in use).
+                if (SharedConfig.currentProxy == null) {
+                    useProxySettings = false;
+                }
                 NotificationCenter.getGlobalInstance().removeObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
                 NotificationCenter.getGlobalInstance().addWeakObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
@@ -998,8 +1033,20 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (index < 0 || id == null || viewPager == null || tabsView == null || viewPager.getCurrentPosition() == index + 1) {
                 return;
             }
+            // REVIEW R130: a finger swipe between pages can leave the tabs "half-way" to the page it passed
+            // (ViewPagerFixed keeps TabsView's manual-scrolling target unless the last progress is exactly 0 or 1),
+            // and scrollToTab does not clear it: the highlight then stayed on that tab after the switch. The tabs
+            // start from the page on screen.
+            final int shown = viewPager.getCurrentPosition();
+            tabsView.selectTab(shown, shown, 0f);
             tabsView.scrollToTab(id, index + 1);
         });
+    }
+
+    /** The proxy that answered fastest, else the first one (in its list's order), else null (R131). */
+    private static SharedConfig.ProxyInfo bestOfAllProxies() {
+        final SharedConfig.ProxyInfo fastest = fastestOf(SharedConfig.proxyList);
+        return fastest != null ? fastest : SharedConfig.proxyList.isEmpty() ? null : SharedConfig.proxyList.get(0);
     }
 
     private CharSequence newListTabText() {
@@ -1042,7 +1089,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
         final String id = l.id;
         ItemOptions.makeOptions(this, view)
-                .addIf("url".equals(l.sourceType), R.drawable.msg_retry, getString(R.string.ProxyListUpdateNow), () -> ProxyListsController.updateNow(id))
+                .addIf("url".equals(l.sourceType), R.drawable.msg_retry, getString(R.string.ProxyListUpdateNow), () -> {
+                    ProxyListsController.updateNow(id);
+                    forEachListPage(ProxyListPage::refreshCard); // "Updating..." on its card (R136)
+                })
                 .add(R.drawable.msg_share, getString(R.string.ProxyListShareShort), () -> ProxyListPage.share(this, view, l))
                 .add(R.drawable.msg_edit, getString(R.string.ProxyListRenameList), () -> ProxyRowMenu.askRenameList(this, l))
                 .add(R.drawable.msg_delete, getString(R.string.ProxyListRemoveButton), true, () -> ProxyListsController.confirmRemove(getParentActivity(), l, null))
@@ -1414,6 +1464,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
                     if (currentConnectionState == ConnectionsManager.ConnectionStateConnected) {
                         updateRows(true);
+                        forEachListPage(ProxyListPage::onConnected); // the proxy in use first there too (R137)
                     }
                 }
             }

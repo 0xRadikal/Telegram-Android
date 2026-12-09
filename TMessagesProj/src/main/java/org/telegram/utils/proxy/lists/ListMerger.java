@@ -3,6 +3,7 @@ package org.telegram.utils.proxy.lists;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +76,50 @@ public final class ListMerger {
             drop(plan, id, listId, listsOfProxy, pinned, currentProxy);
         }
         return plan;
+    }
+
+    /** The entries an update may apply under the total cap, and how many new ones did not fit (SPEC §5.2). */
+    public static final class Capped {
+        /** Identities to apply, in document order: every known one, and the new ones that fit. */
+        public final List<String> fresh;
+        /** New entries left out because the total cap was reached. */
+        public final int skipped;
+
+        Capped(List<String> fresh, int skipped) {
+            this.fresh = fresh;
+            this.skipped = skipped;
+        }
+    }
+
+    /**
+     * SPEC §5.2: an update adds new proxies only while the total stays within the cap. The proxies the same update
+     * deletes (entries it drops that are in no other list, not pinned and not in use) make room first, since they
+     * leave anyway; new entries then fit in document order. Known entries always stay, and nothing else is evicted
+     * to make room. Duplicates keep their first position, as in {@link #planIds}.
+     *
+     * @param freshInOrder the document's identities, in order
+     * @param known        identities stored now, in any list
+     * @param total        how many proxies are stored now
+     * @param deleted      how many of them this update deletes ({@link Plan#delete} for the same document)
+     * @param cap          the total cap
+     */
+    public static Capped capNew(List<String> freshInOrder, Set<String> known, int total, int deleted, int cap) {
+        int room = cap - (total - deleted);
+        List<String> out = new ArrayList<>(freshInOrder.size());
+        Set<String> seen = new HashSet<>();
+        int skipped = 0;
+        for (String id : freshInOrder) {
+            if (!seen.add(id)) continue;
+            if (known.contains(id)) {
+                out.add(id);
+            } else if (room > 0) {
+                out.add(id);
+                room--;
+            } else {
+                skipped++;
+            }
+        }
+        return new Capped(out, skipped);
     }
 
     /**

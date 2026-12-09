@@ -28,6 +28,7 @@ import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.ProxyListActivity;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
+import org.telegram.utils.proxy.lists.FetchPolicy;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 
@@ -128,9 +129,16 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
             } else if (fragment != null) {
                 fragment.presentFragment(new ProxyListActivity(existing.id));
             }
+        } else if (isLimit(problem)) {
+            dismiss(); // trying again cannot help: a list or proxies must be removed first
         } else {
             load(); // after a problem: Try Again
         }
+    }
+
+    /** The list or proxy limit: not a passing failure (R139). */
+    private static boolean isLimit(ProxyListsController.Problem p) {
+        return p != null && (p.failure == FetchPolicy.Failure.LIST_CAP || p.failure == FetchPolicy.Failure.PROXY_CAP);
     }
 
     private void updateRows() {
@@ -178,11 +186,11 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
     private void updateButton() {
         button.setLoading(busy);
         if (preview != null) {
-            button.setText(LocaleController.formatString(R.string.ProxyListAddCount, preview.count()), true);
+            button.setText(LocaleController.formatPluralString("ProxyListAddCount", preview.count()), true); // "Add 1 Proxy" (R135)
         } else if (existing != null) {
             button.setText(getString(R.string.ProxyListOpen), true);
         } else if (problem != null) {
-            button.setText(getString(R.string.TryAgain), true);
+            button.setText(getString(isLimit(problem) ? R.string.Close : R.string.TryAgain), true);
         } else {
             button.setText(getString(R.string.ProxyListAddListRow), false);
         }
@@ -200,7 +208,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
 
     private String headerSubtitle() {
         if (preview != null) {
-            return LocaleController.formatString(R.string.ProxyListCountFrom, preview.count(), preview.host());
+            return LocaleController.formatPluralString("ProxyListCountFrom", preview.count(), preview.host());
         }
         if (busy) {
             return getString(R.string.Loading);

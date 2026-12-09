@@ -67,6 +67,46 @@ public class ListMergerTest {
         assertTrue(p.add.isEmpty() && p.keep.isEmpty() && !p.noop);
     }
 
+    private static List<String> ids(String... hosts) {
+        List<String> out = new java.util.ArrayList<>();
+        for (String h : hosts) out.add(id(h));
+        return out;
+    }
+
+    @Test public void capLetsAnUpdateReplaceWhatItDrops() {
+        // At the cap (total 1000), a list that swaps two of its proxies for two new ones: the two it deletes make room.
+        Set<String> known = new HashSet<>(ids("a.x", "b.x", "c.x"));
+        ListMerger.Capped c = ListMerger.capNew(ids("a.x", "n1.x", "n2.x"), known, 1000, 2, 1000);
+        assertEquals(ids("a.x", "n1.x", "n2.x"), c.fresh);
+        assertEquals(0, c.skipped);
+    }
+
+    @Test public void capAddsNewOnesInOrderWhileTheyFitAndKeepsKnownOnes() {
+        Set<String> known = new HashSet<>(ids("a.x", "b.x"));
+        // 997 stored, nothing deleted: room for 3 of the 5 new entries, the first ones in the document.
+        ListMerger.Capped c = ListMerger.capNew(ids("n1.x", "a.x", "n2.x", "n3.x", "b.x", "n4.x", "n5.x"), known, 997, 0, 1000);
+        assertEquals(ids("n1.x", "a.x", "n2.x", "n3.x", "b.x"), c.fresh);
+        assertEquals(2, c.skipped);
+        // Under the cap: everything; duplicates keep their first position.
+        c = ListMerger.capNew(ids("n1.x", "a.x", "n1.x"), known, 10, 0, 1000);
+        assertEquals(ids("n1.x", "a.x"), c.fresh);
+        assertEquals(0, c.skipped);
+    }
+
+    @Test public void capNeverEvictsWhenNothingLeaves() {
+        Set<String> known = new HashSet<>(ids("a.x"));
+        // At the cap and the dropped entries stay (in another list, pinned or in use): no new entry fits.
+        ListMerger.Capped c = ListMerger.capNew(ids("n1.x", "a.x"), known, 1000, 0, 1000);
+        assertEquals(ids("a.x"), c.fresh);
+        assertEquals(1, c.skipped);
+        // Over the cap already (proxies added by hand are not capped): still none, and an all-new document is empty,
+        // which planIds treats as "nothing usable": the list keeps what it has.
+        c = ListMerger.capNew(ids("n1.x", "n2.x"), known, 1005, 0, 1000);
+        assertTrue(c.fresh.isEmpty());
+        assertEquals(2, c.skipped);
+        assertTrue(ListMerger.planIds("L", ids("a.x"), c.fresh, new HashMap<String, Set<String>>(), set(), null).noop);
+    }
+
     @Test public void unusableDocumentChangesNothing() throws Exception {
         ListDocument empty = ListDocumentParser.parse("<html>portal</html>".getBytes(StandardCharsets.UTF_8), null);
         ListMerger.Plan p = ListMerger.plan("L", Arrays.asList(id("a.x")), empty, new HashMap<String, Set<String>>(), set(), null);
