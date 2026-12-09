@@ -1303,6 +1303,7 @@ def scenario_usetoggle(state, lc):
     r['current_after'] = current_key()
     r['use_proxy_ok'] = (not r['opened_proxy_details'] and r['switch_after'] is True and r['enabled_after'] == 'true'
                          and bool(r['current_after']))
+    r['tab_after_use_proxy'] = selected_tab(nodes)  # R131: the list of the proxy picked is shown (information)
     if r['opened_proxy_details']:
         shell('input keyevent KEYCODE_BACK')
         time.sleep(1.5)
