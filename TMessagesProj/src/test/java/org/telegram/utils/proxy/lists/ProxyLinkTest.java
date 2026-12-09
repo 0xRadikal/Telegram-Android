@@ -119,6 +119,21 @@ public class ProxyLinkTest {
         assertNull(ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&list=https%3A%2F%2Fu%3Ap%40example.com%2Fl").list);
     }
 
+    @Test public void findAllInPastedText() {
+        String s = "Fast ones: tg://proxy?server=a.example&port=443&secret=dd00000000000000000000000000000000, and\n"
+                + "[two](https://t.me/proxy?server=b.example&port=8443&secret=ee000000000000000000000000000000000062.example).\n"
+                + "t.me/socks?server=c.example&port=1080&user=u&pass=p! again tg://proxy?server=a.example&port=443&secret=dd00000000000000000000000000000000\n"
+                + "not a host: xt.me/proxy?server=d.example&port=1&secret=00 broken: tg://proxy?server=e.example&secret=00";
+        java.util.List<ProxyLink> links = ProxyLink.findAll(s, 10);
+        assertEquals(3, links.size());                                    // the repeat counts once; xt.me and the broken one do not
+        assertEquals("a.example", links.get(0).server);                   // the comma after the link is not part of it
+        assertEquals("b.example", links.get(1).server);                   // the closing bracket ends it
+        assertEquals(ProxyLink.Type.SOCKS5, links.get(2).type);           // without "https://", the "!" dropped
+        assertEquals("p", links.get(2).pass);
+        assertEquals(1, ProxyLink.findAll(s, 1).size());                  // at most max
+        assertEquals(0, ProxyLink.findAll(null, 10).size());
+    }
+
     @Test public void badChannelIsDropped() {
         assertNull(ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&channel=bad%20name").channel);
         assertEquals("good_1", ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&channel=%40good_1").channel);

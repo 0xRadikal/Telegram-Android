@@ -38,6 +38,8 @@ import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.ProxyListsStore;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
@@ -73,7 +75,9 @@ public class ProxyListPage extends FrameLayout {
         void connectTo(SharedConfig.ProxyInfo info);
     }
 
-    private static final int ROW_CARD = 0, ROW_SHADOW = 1, ROW_FASTEST = 2, ROW_PROXY = 3, ROW_EMPTY = 4, ROW_REMOVE = 5;
+    private static final int ROW_CARD = 0, ROW_SHADOW = 1, ROW_FASTEST = 2, ROW_PROXY = 3, ROW_EMPTY = 4, ROW_REMOVE = 5, ROW_ADD = 6;
+    /** The tag of the "Connect to the fastest" row's cell, which follows the checks in place (R142). */
+    private static final String TAG_FASTEST = "fastest";
 
     /** Sort order per list for as long as the app runs: by speed unless the user chose the list's own order. */
     private static final HashMap<String, Boolean> LIST_ORDER = new HashMap<>();
@@ -88,7 +92,6 @@ public class ProxyListPage extends FrameLayout {
     private String listId;
     private ListsState.ListInfo list;
     private List<SharedConfig.ProxyInfo> members = new ArrayList<>();
-    private SharedConfig.ProxyInfo fastest;
     private boolean resortPending;
     private boolean countsUpdatePending;
     // The card's counts follow the checks at most four times a second: a sweep of a big list reports many results.
@@ -127,7 +130,14 @@ public class ProxyListPage extends FrameLayout {
                 return;
             }
             switch (rowKinds.get(position)) {
-                case ROW_FASTEST:
+                case ROW_FASTEST: {
+                    // R142: the fastest that answered so far, at the moment of the tap (not when the list was built)
+                    final SharedConfig.ProxyInfo best = ProxyListActivity.fastestOf(members);
+                    if (best != null && SharedConfig.proxyList.contains(best)) {
+                        delegate.connectTo(best);
+                    }
+                    break;
+                }
                 case ROW_PROXY: {
                     final SharedConfig.ProxyInfo info = rowProxies.get(position);
                     if (info != null && SharedConfig.proxyList.contains(info)) {
@@ -135,6 +145,9 @@ public class ProxyListPage extends FrameLayout {
                     }
                     break;
                 }
+                case ROW_ADD:
+                    ProxyRowMenu.showAddProxy(fragment, view, listId);
+                    break;
                 case ROW_REMOVE:
                     if (list != null && fragment.getParentActivity() != null) {
                         ProxyListsController.confirmRemove(fragment.getParentActivity(), list, null); // the tab goes with it
@@ -177,26 +190,29 @@ public class ProxyListPage extends FrameLayout {
     public void rebuild() {
         list = listId == null ? null : ProxyListsStore.get().list(listId);
         members = list == null ? new ArrayList<>() : ProxyListsController.members(listId);
-        fastest = ProxyListActivity.fastestOf(members);
         final List<SharedConfig.ProxyInfo> ordered = new ArrayList<>(members);
         if (!isListOrder()) {
             Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
         }
+        final boolean manual = ProxyListsController.isManual(list);
         rowKinds.clear();
         rowProxies.clear();
         addRow(ROW_CARD, null);
         if (list != null) {
-            if (ordered.isEmpty()) {
-                addRow(ROW_EMPTY, null); // a list of one's own, not filled yet
+            if (ordered.isEmpty() && !manual) {
+                addRow(ROW_EMPTY, null);
             } else {
                 addRow(ROW_SHADOW, null);
-                if (fastest != null) {
-                    addRow(ROW_FASTEST, fastest);
+                if (!ordered.isEmpty()) {
+                    addRow(ROW_FASTEST, null); // always there, R142: it follows the checks as they answer
                 }
                 for (SharedConfig.ProxyInfo info : ordered) {
                     addRow(ROW_PROXY, info);
                 }
-                addRow(ROW_SHADOW, null);
+                if (manual) {
+                    addRow(ROW_ADD, null); // R141: by link or by hand, as My Proxies' Add Proxy
+                }
+                addRow(ordered.isEmpty() ? ROW_EMPTY : ROW_SHADOW, null);
             }
             addRow(ROW_REMOVE, null);
             addRow(ROW_SHADOW, null);
@@ -221,6 +237,7 @@ public class ProxyListPage extends FrameLayout {
                 ((ProxyRowCell) view).updateStatus();
             }
         });
+        refreshFastest();
         scheduleCountsUpdate();
         if (ProxyCheckScheduler.getInstance().isIdle()) {
             scheduleResort();
@@ -270,11 +287,48 @@ public class ProxyListPage extends FrameLayout {
                 ((ProxyRowCell) view).updateStatus();
             }
         });
-        for (int i = 0; i < rowKinds.size(); i++) {
-            if (rowKinds.get(i) == ROW_FASTEST) {
-                adapter.notifyItemChanged(i);
+        refreshFastest();
+    }
+
+    /**
+     * R142: "Connect to the fastest" follows the checks as they answer, in place. Rebinding it with notifyItemChanged
+     * ran a change animation (two views cross-fading) at every check result and connection change.
+     */
+    private void refreshFastest() {
+        listView.forAllChild(view -> {
+            if (view instanceof TextSettingsCell && TAG_FASTEST.equals(view.getTag())) {
+                bindFastest((TextSettingsCell) view);
             }
+        });
+    }
+
+    /**
+     * The fastest proxy that answered so far (even while the rest are still checked): its ping, and whether it is the
+     * one in use, connected or still connecting. Before any answer, "Checking..." (or "No answer" once all failed).
+     */
+    private void bindFastest(TextSettingsCell cell) {
+        cell.setTag(TAG_FASTEST);
+        final SharedConfig.ProxyInfo best = ProxyListActivity.fastestOf(members);
+        final int textRes;
+        final String value;
+        final int colorKey;
+        if (best == null) {
+            textRes = R.string.ProxyListConnectFastest;
+            value = getString(countPending() > 0 ? R.string.Checking : R.string.ProxyListNoAnswer);
+            colorKey = Theme.key_windowBackgroundWhiteGrayText2;
+        } else if (best == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
+            final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+            final boolean connected = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
+            textRes = connected ? R.string.ProxyListConnectedFastest : R.string.ProxyListConnectingFastest;
+            value = LocaleController.formatString(R.string.ProxyListPingMs, best.ping);
+            colorKey = connected ? Theme.key_windowBackgroundWhiteBlueText6 : Theme.key_windowBackgroundWhiteGrayText2;
+        } else {
+            textRes = R.string.ProxyListConnectFastest;
+            value = LocaleController.formatString(R.string.ProxyListPingMs, best.ping);
+            colorKey = Theme.key_windowBackgroundWhiteBlueText4;
         }
+        ThemeBind.textColor(cell.getTextView(), colorKey);
+        cell.setTextAndValue(getString(textRes), value, true);
     }
 
     private void scheduleResort() {
@@ -398,6 +452,19 @@ public class ProxyListPage extends FrameLayout {
 
     // ------------------------------------------------------------------ texts
 
+    /** "5 min ago", "2 h ago"; "just now" within the first minute. */
+    static String agoText(ListsState.ListInfo l) {
+        final long minutes = Math.max(0, (System.currentTimeMillis() - l.lastUpdatedAt) / 60_000);
+        if (minutes < 1) {
+            return getString(R.string.ProxyListJustNow);
+        } else if (minutes < 60) {
+            return LocaleController.formatString(R.string.ProxyListUpdatedMinutes, (int) minutes);
+        } else if (minutes < 48 * 60) {
+            return LocaleController.formatString(R.string.ProxyListUpdatedHours, (int) (minutes / 60));
+        }
+        return LocaleController.formatString(R.string.ProxyListUpdatedDays, (int) (minutes / (24 * 60)));
+    }
+
     /** "updated 5 min ago", after the list's host on its card. */
     static String updatedText(ListsState.ListInfo l) {
         final long minutes = Math.max(0, (System.currentTimeMillis() - l.lastUpdatedAt) / 60_000);
@@ -504,6 +571,7 @@ public class ProxyListPage extends FrameLayout {
         private final TextView updateButton;
         private final TextView shareButton;
         private final TextView sortButton;
+        private final TextView editButton;
 
         CardView(Context context) {
             super(context);
@@ -572,6 +640,11 @@ public class ProxyListPage extends FrameLayout {
             });
             shareButton = button(context, v -> share(fragment, v, list));
             sortButton = button(context, ProxyListPage.this::showSortMenu);
+            editButton = button(context, v -> {
+                if (listId != null) {
+                    fragment.presentFragment(new ProxyListSettingsActivity(listId)); // R140
+                }
+            });
         }
 
         private TextView button(Context context, View.OnClickListener listener) {
@@ -644,6 +717,9 @@ public class ProxyListPage extends FrameLayout {
                         + getString(isListOrder() ? R.string.ProxyListSortListOrder : R.string.ProxyListSortSpeed));
                 order.add(sortButton);
             }
+            setButton(editButton, R.drawable.msg_edit, getString(R.string.Edit));
+            editButton.setContentDescription(getString(R.string.ProxyListEditList));
+            order.add(editButton);
             buttons.setVisibility(order.isEmpty() ? GONE : VISIBLE);
             if (LocaleController.isRTL) {
                 Collections.reverse(order); // this screen mirrors itself, as Telegram's own cells do
@@ -783,7 +859,10 @@ public class ProxyListPage extends FrameLayout {
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             final int kind = holder.getItemViewType();
-            return kind == ROW_FASTEST || kind == ROW_PROXY || kind == ROW_REMOVE;
+            if (kind == ROW_FASTEST) {
+                return ProxyListActivity.fastestOf(members) != null; // nothing to connect to before an answer
+            }
+            return kind == ROW_PROXY || kind == ROW_REMOVE || kind == ROW_ADD;
         }
 
         @Override
@@ -817,6 +896,7 @@ public class ProxyListPage extends FrameLayout {
                     break;
                 case ROW_FASTEST:
                 case ROW_REMOVE:
+                case ROW_ADD:
                 default:
                     view = new TextSettingsCell(context);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
@@ -832,13 +912,14 @@ public class ProxyListPage extends FrameLayout {
                 case ROW_CARD:
                     ((CardView) holder.itemView).update();
                     break;
-                case ROW_FASTEST: {
-                    final SharedConfig.ProxyInfo info = rowProxies.get(position);
+                case ROW_FASTEST:
+                    bindFastest((TextSettingsCell) holder.itemView);
+                    break;
+                case ROW_ADD: {
                     final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
-                    final boolean connected = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
-                    ThemeBind.textColor(cell.getTextView(), connected ? Theme.key_windowBackgroundWhiteBlueText6 : Theme.key_windowBackgroundWhiteBlueText4);
-                    cell.setTextAndValue(getString(connected ? R.string.ProxyListConnectedFastest : R.string.ProxyListConnectFastest),
-                            LocaleController.formatString(R.string.ProxyListPingMs, info.ping), true);
+                    cell.setTag(null);
+                    ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+                    cell.setText(getString(R.string.AddProxy), false);
                     break;
                 }
                 case ROW_PROXY: {
@@ -846,15 +927,16 @@ public class ProxyListPage extends FrameLayout {
                     if (ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, false)) { // a row on screen
                         scheduleCountsUpdate(); // the card counts it as being checked too (run 48178592020)
                     }
-                    final boolean divider = position + 1 < rowKinds.size() && rowKinds.get(position + 1) == ROW_PROXY;
+                    final boolean divider = position + 1 < rowKinds.size() && (rowKinds.get(position + 1) == ROW_PROXY || rowKinds.get(position + 1) == ROW_ADD);
                     ((ProxyRowCell) holder.itemView).setProxy(info, ProxyListsController.displayName(info, listId), ProxyListsController.isPinned(info), divider);
                     break;
                 }
                 case ROW_EMPTY:
-                    ((TextInfoPrivacyCell) holder.itemView).setText(getString(R.string.ProxyListEmptyManual));
+                    ((TextInfoPrivacyCell) holder.itemView).setText(getString(ProxyListsController.isManual(list) ? R.string.ProxyListEmptyManual : R.string.ProxyListEmptyUrl));
                     break;
                 case ROW_REMOVE: {
                     final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+                    cell.setTag(null);
                     ThemeBind.textColor(cell.getTextView(), Theme.key_text_RedRegular);
                     cell.setText(getString(R.string.ProxyListRemoveButton), false);
                     break;

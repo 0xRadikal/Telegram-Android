@@ -20,7 +20,8 @@ on:
         default: arm64-v8a
 
 concurrency:
-  group: proxy-lists-${{ github.ref }}
+  # One build per branch and ABI set: an x86_64 build (for an Android 12+ emulator) runs next to the arm64 one.
+  group: proxy-lists-${{ github.ref }}-${{ github.event.inputs.abis || 'arm64-v8a' }}
   cancel-in-progress: true
 
 jobs:

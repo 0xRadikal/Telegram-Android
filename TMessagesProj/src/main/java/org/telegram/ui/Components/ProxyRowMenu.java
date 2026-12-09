@@ -4,6 +4,7 @@ import static org.telegram.messenger.LocaleController.getString;
 
 import android.content.Context;
 import android.content.Intent;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -22,7 +23,9 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.ProxySettingsActivity;
 import org.telegram.utils.proxy.lists.Limits;
+import org.telegram.utils.proxy.lists.ListMerger;
 import org.telegram.utils.proxy.lists.ListsState;
 
 import java.util.ArrayList;
@@ -127,18 +130,6 @@ public final class ProxyRowMenu {
         });
     }
 
-    /** R125: a list's own name, from its tab's menu; empty goes back to the name the list gives itself. */
-    public static void askRenameList(BaseFragment fragment, ListsState.ListInfo list) {
-        final Context context = fragment.getParentActivity();
-        if (context == null || list == null) {
-            return;
-        }
-        final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHintList), ProxyListsController.displayTitle(list));
-        // A list of one's own has no other name to go back to: an empty name is refused, and the field says so.
-        nameDialog(context, getString(R.string.ProxyListRenameList), editText, getString(R.string.Save),
-                text -> ProxyListsController.renameList(list.id, text));
-    }
-
     /**
      * A name dialog in the manner of Telegram's own (gift collections): Done on the keyboard saves too, and a name
      * {@code accept} refuses shakes the field and keeps the dialog open, rather than closing it with nothing done.
@@ -180,6 +171,80 @@ public final class ProxyRowMenu {
             } catch (Exception ignore) {
             }
         }
+    }
+
+    /**
+     * R141: "Add Proxy" of a list of one's own, or of My Proxies: links pasted at once (a message with links in it is
+     * fine), or one proxy entered by hand on Telegram's own proxy screen.
+     */
+    public static void showAddProxy(BaseFragment fragment, View anchor, String listId) {
+        if (fragment == null || fragment.getParentActivity() == null || listId == null) {
+            return;
+        }
+        ItemOptions.makeOptions(fragment, anchor)
+                .add(R.drawable.msg_link, getString(R.string.ProxyListPasteLinks), () -> askLinks(fragment, listId))
+                .add(R.drawable.msg_edit, getString(R.string.ProxyListEnterManually), () -> enterManually(fragment, listId))
+                .show();
+    }
+
+    /** Telegram's own proxy screen; a list of one's own gets what is saved there (ProxyListsController.setAddTarget). */
+    private static void enterManually(BaseFragment fragment, String listId) {
+        if (!ListMerger.MY_PROXIES.equals(listId)) {
+            ProxyListsController.setAddTarget(listId);
+        }
+        fragment.presentFragment(new ProxySettingsActivity() {
+            @Override
+            public void onFragmentDestroy() {
+                super.onFragmentDestroy();
+                ProxyListsController.setAddTarget(null);
+            }
+        });
+    }
+
+    private static void askLinks(BaseFragment fragment, String listId) {
+        final Context context = fragment.getParentActivity();
+        final ListsState.ListInfo list = ProxyListsStore.get().list(listId);
+        if (context == null || list == null) {
+            return;
+        }
+        final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListPasteLinksHint), null);
+        editText.setSingleLine(false);
+        editText.setMinLines(2);
+        editText.setMaxLines(6);
+        editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        final FrameLayout container = new FrameLayout(context);
+        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
+        final String title = ListMerger.MY_PROXIES.equals(listId) ? getString(R.string.ProxyListMyProxies) : ProxyListsController.displayTitle(list);
+        final AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle(getString(R.string.ProxyListPasteLinksTitle))
+                .setView(container)
+                .setPositiveButton(getString(R.string.Add), (d, which) -> {
+                    final ProxyListsController.AddLinksResult r = ProxyListsController.addLinks(listId, editText.getText().toString());
+                    if (r.found == 0) {
+                        AndroidUtilities.shakeView(editText); // nothing to add: the dialog stays, with what was pasted
+                        BulletinFactory.of(fragment).createErrorBulletin(getString(R.string.ProxyListNoLinksFound)).show();
+                        return;
+                    }
+                    d.dismiss();
+                    if (r.added > 0) {
+                        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check,
+                                LocaleController.formatPluralString("ProxyListLinksAdded", r.added, title)).show();
+                    } else if (r.limit) {
+                        BulletinFactory.of(fragment).createErrorBulletin(LocaleController.formatString(R.string.ProxyListErrorProxyLimit, Limits.MAX_TOTAL_PROXIES)).show();
+                    } else if (r.already > 0) {
+                        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, LocaleController.formatString(R.string.ProxyListLinksAlready, title)).show();
+                    } else {
+                        BulletinFactory.of(fragment).createErrorBulletin(getString(R.string.ProxyListNoLinksFound)).show();
+                    }
+                })
+                .setNegativeButton(getString(R.string.Cancel), (d, which) -> d.dismiss())
+                .create();
+        dialog.setDismissDialogByButtons(false);
+        dialog.show();
+        AndroidUtilities.runOnUIThread(() -> {
+            editText.requestFocus();
+            AndroidUtilities.showKeyboard(editText);
+        }, 200);
     }
 
     /** Adds proxies to a list and says so. */

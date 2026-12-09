@@ -1513,6 +1513,7 @@ public class SharedConfig {
         }
         proxyList.add(0, proxyInfo);
         saveProxyList();
+        ProxyListsController.onUserAddedNewProxy(proxyInfo); // Proxy Lists (R141): from a list's Add Proxy, it joins that list
         return proxyInfo;
     }
 

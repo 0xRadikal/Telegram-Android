@@ -22,6 +22,8 @@ public final class ListsState {
         public String sourceValue;           // URL, username, channel id or invite hash
         public String gate = "OPEN";         // MembershipGate.Gate name
         public int updateIntervalHours;      // the user's choice; 0 = from the list (FetchPolicy.intervalHours)
+        public int updateIntervalMinutes;    // the user's choice in minutes (R140); 0 = not set: the hours above apply
+        public boolean autoUpdate = true;    // R140: the user can turn automatic updates off (Update Now still works)
         public int metaUpdateIntervalHours;  // profile-update-interval of the last usable document; 0 = none
         public boolean autoSwitch = true;
         public boolean preferSponsored = true;

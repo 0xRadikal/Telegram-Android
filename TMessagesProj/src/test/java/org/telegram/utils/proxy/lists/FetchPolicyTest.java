@@ -51,6 +51,26 @@ public class FetchPolicyTest {
         assertEquals(168, FetchPolicy.intervalHours(9999, 0));
     }
 
+    @Test public void intervalInMinutes() {
+        assertEquals(360, FetchPolicy.intervalMinutes(0, 0, 0));      // nothing set: 6 hours
+        assertEquals(720, FetchPolicy.intervalMinutes(0, 0, 12));     // the list's own interval
+        assertEquals(120, FetchPolicy.intervalMinutes(0, 2, 12));     // the older hour-based choice
+        assertEquals(30, FetchPolicy.intervalMinutes(30, 2, 12));     // the user's minutes win
+        assertEquals(15, FetchPolicy.intervalMinutes(5, 0, 0));       // at least 15 minutes
+        assertEquals(168 * 60, FetchPolicy.intervalMinutes(99_999, 0, 0));
+    }
+
+    @Test public void dueScheduleInMinutes() {
+        long now = 1_796_515_200_000L;
+        assertFalse(FetchPolicy.isDueMinutes(now, now - 14 * M, now - 14 * M, 0, 15, 0));
+        assertTrue(FetchPolicy.isDueMinutes(now, now - 15 * M, now - 15 * M, 0, 15, 0));
+        assertEquals(now - 14 * M + 15 * M, FetchPolicy.nextDueAtMinutes(now - 14 * M, now - 14 * M, 0, 15, 0));
+        // The hour-based form is the same rule.
+        assertEquals(FetchPolicy.nextDueAt(now - 5 * H, now - 5 * H, 0, 6, 0), FetchPolicy.nextDueAtMinutes(now - 5 * H, now - 5 * H, 0, 360, 0));
+        // Failures still back off from the last attempt, whatever the interval.
+        assertFalse(FetchPolicy.isDueMinutes(now, now - 20 * M, now - 10 * M, 1, 15, 0));
+    }
+
     @Test public void dueSchedule() {
         long now = 1_796_515_200_000L;
         assertTrue(FetchPolicy.isDue(now, 0, 0, 0, 6));                          // never updated

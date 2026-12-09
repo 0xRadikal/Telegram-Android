@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.text.TextUtils;
 
 import org.telegram.utils.proxy.ProxySettings;
+import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.FailoverPlanner;
 import org.telegram.utils.proxy.lists.FetchPolicy;
 import org.telegram.utils.proxy.lists.Limits;
@@ -16,6 +17,7 @@ import org.telegram.utils.proxy.lists.ListMerger;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.NameSanitizer;
 import org.telegram.utils.proxy.lists.ProxyHealth;
+import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.Bulletin;
@@ -169,13 +171,20 @@ public final class ProxyListsController {
         }
     }
 
-    /** SharedConfig.addProxy() found the proxy already present: the user added it on purpose, so it is theirs too. */
+    /**
+     * SharedConfig.addProxy() found the proxy already present: the user added it on purpose, so it is theirs too, in
+     * My Proxies, or in the list of one's own whose Add Proxy they used (R141).
+     */
     public static void onUserAddedExistingProxy(SharedConfig.ProxyInfo info) {
         try {
             final String id = ProxyListsStore.identity(info.settings);
-            if (ProxyListsStore.membership(id, ListMerger.MY_PROXIES) == null) {
-                ProxyListsStore.addMembership(id, ListMerger.MY_PROXIES);
+            final String target = addTargetListId != null && isManual(ProxyListsStore.get().list(addTargetListId)) ? addTargetListId : ListMerger.MY_PROXIES;
+            if (ProxyListsStore.membership(id, target) == null) {
+                ProxyListsStore.addMembership(id, target);
                 ProxyListsStore.save();
+                if (!ListMerger.MY_PROXIES.equals(target)) {
+                    notifyUpdated(target);
+                }
             }
         } catch (Throwable t) {
             FileLog.e(t);
@@ -207,20 +216,25 @@ public final class ProxyListsController {
         final long now = System.currentTimeMillis();
         long next = Long.MAX_VALUE;
         for (ListsState.ListInfo l : new ArrayList<>(ProxyListsStore.get().lists)) {
-            if (!"url".equals(l.sourceType)) {
-                continue;
+            if (!"url".equals(l.sourceType) || !l.autoUpdate) {
+                continue; // R140: the user turned automatic updates off for this list (Update Now still works)
             }
-            final int hours = FetchPolicy.intervalHours(l.updateIntervalHours, l.metaUpdateIntervalHours);
-            if (FetchPolicy.isDue(now, l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, hours, l.retryNotBefore)) {
+            final int minutes = intervalMinutes(l);
+            if (FetchPolicy.isDueMinutes(now, l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, minutes, l.retryNotBefore)) {
                 updateList(l.id, false);
             } else {
-                next = Math.min(next, FetchPolicy.nextDueAt(l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, hours, l.retryNotBefore));
+                next = Math.min(next, FetchPolicy.nextDueAtMinutes(l.lastUpdatedAt, l.lastAttemptAt, l.failStreak, minutes, l.retryNotBefore));
             }
         }
         if (next != Long.MAX_VALUE) {
             final long delay = Math.max(60_000L, Math.min(6 * 3_600_000L, next - now));
             AndroidUtilities.runOnUIThread(dueCheck, delay);
         }
+    }
+
+    /** How often a list updates itself, in minutes: the user's choice, else the list's own, else 6 hours (R140). */
+    public static int intervalMinutes(ListsState.ListInfo l) {
+        return FetchPolicy.intervalMinutes(l.updateIntervalMinutes, l.updateIntervalHours, l.metaUpdateIntervalHours);
     }
 
     // ------------------------------------------------------------------ add, update, remove
@@ -676,6 +690,7 @@ public final class ProxyListsController {
     public static List<List<SharedConfig.ProxyInfo>> failoverBatches() {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
         final String currentId = currentProxyId();
+        final Set<String> excluded = excludedFromAutoSwitch(); // R140: lists with "Use for auto-switch" off
         final Set<String> pool = new LinkedHashSet<>();
         if (currentId != null) {
             for (ListsState.Membership m : new ArrayList<>(ProxyListsStore.get().memberships)) {
@@ -686,17 +701,103 @@ public final class ProxyListsController {
         }
         pool.remove(currentId);
         pool.retainAll(byId.keySet());
+        pool.removeAll(excluded);
         if (pool.isEmpty()) {
             pool.addAll(byId.keySet());
             pool.remove(currentId);
+            pool.removeAll(excluded);
         }
         final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
         addBatches(batches, pool, byId, currentId);
         final Set<String> rest = new LinkedHashSet<>(byId.keySet());
         rest.removeAll(pool);
         rest.remove(currentId);
+        rest.removeAll(excluded);
         addBatches(batches, rest, byId, currentId);
         return batches;
+    }
+
+    /**
+     * R140: the proxies auto-switch leaves alone: those only in lists whose "Use for auto-switch" is off. A proxy also in
+     * My Proxies or in another list that allows it stays a candidate.
+     */
+    static Set<String> excludedFromAutoSwitch() {
+        final ListsState s = ProxyListsStore.get();
+        final Set<String> offLists = new HashSet<>();
+        for (ListsState.ListInfo l : s.lists) {
+            if (!l.autoSwitch && !ListMerger.MY_PROXIES.equals(l.id)) {
+                offLists.add(l.id);
+            }
+        }
+        if (offLists.isEmpty()) {
+            return new HashSet<>();
+        }
+        final Set<String> off = new HashSet<>();
+        final Set<String> on = new HashSet<>();
+        for (ListsState.Membership m : s.memberships) {
+            (offLists.contains(m.listId) ? off : on).add(m.proxyId);
+        }
+        off.removeAll(on);
+        return off;
+    }
+
+    // ------------------------------------------------------------------ the fastest (R142)
+
+    private static final String KEY_SWITCH_FASTEST = "proxy_lists_switch_fastest";
+    /** "Clearly faster": at most 70% of the current proxy's time, and at least 50 ms less. */
+    private static final double FASTER_RATIO = 0.7;
+    private static final long FASTER_ABS_MS = 50;
+
+    /** "Switch to the fastest", under Auto-switch: off unless the user turns it on. */
+    public static boolean isSwitchToFastest() {
+        return MessagesController.getGlobalMainSettings().getBoolean(KEY_SWITCH_FASTEST, false);
+    }
+
+    public static void setSwitchToFastest(boolean on) {
+        MessagesController.getGlobalMainSettings().edit().putBoolean(KEY_SWITCH_FASTEST, on).apply();
+    }
+
+    /** The latency of a proxy's last check if it answered and the answer is younger than 2 minutes, else -1. */
+    static long freshLatency(SharedConfig.ProxyInfo info, long now) {
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+        if (meta == null || !CheckQueue.isFresh(now, meta.lastCheckAt) || meta.lastOkAt != meta.lastCheckAt || meta.lastGoodLatencyMs <= 0) {
+            return -1;
+        }
+        return meta.lastGoodLatencyMs;
+    }
+
+    /**
+     * R142, "Switch to the fastest": a proxy clearly faster than the one in use (see FASTER_RATIO), from fresh answers
+     * of both, among the proxies auto-switch may use. Null if there is none, or the proxy in use has no fresh answer
+     * to compare with (then nothing is known to be better).
+     */
+    public static SharedConfig.ProxyInfo clearlyFaster(long now) {
+        final SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
+        if (current == null) {
+            return null;
+        }
+        final long currentMs = freshLatency(current, now);
+        if (currentMs <= 0) {
+            return null;
+        }
+        final Set<String> excluded = excludedFromAutoSwitch();
+        SharedConfig.ProxyInfo best = null;
+        long bestMs = Long.MAX_VALUE;
+        for (Map.Entry<String, SharedConfig.ProxyInfo> e : ProxyListsStore.proxiesById().entrySet()) {
+            final SharedConfig.ProxyInfo info = e.getValue();
+            if (info == current || excluded.contains(e.getKey())) {
+                continue;
+            }
+            final long ms = freshLatency(info, now);
+            if (ms > 0 && ms < bestMs) {
+                best = info;
+                bestMs = ms;
+            }
+        }
+        if (best == null || bestMs > currentMs * FASTER_RATIO || currentMs - bestMs < FASTER_ABS_MS) {
+            return null;
+        }
+        return best;
     }
 
     private static void addBatches(List<List<SharedConfig.ProxyInfo>> batches, Set<String> ids, Map<String, SharedConfig.ProxyInfo> byId, String currentId) {
@@ -930,6 +1031,198 @@ public final class ProxyListsController {
     /** A name for a list of one's own: not empty once cleaned like other names (§2). */
     public static boolean isValidListName(String name) {
         return name != null && !TextUtils.isEmpty(NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS));
+    }
+
+    // ------------------------------------------------------------------ a list's settings (R140)
+
+    public enum SaveResult { OK, NAME_EMPTY, LINK_INVALID, LINK_IN_USE }
+
+    /** A list link as it is, or an https address turned into one (SPEC §3); null if the text is neither. */
+    public static ProxyListLink parseListLinkText(String text) {
+        if (text == null) {
+            return null;
+        }
+        final String t = text.trim();
+        if (ProxyListLink.isListLink(t)) {
+            return ProxyListLink.parse(t);
+        }
+        if (t.regionMatches(true, 0, "https://", 0, 8)) {
+            return ProxyListLink.parse("tg://proxylist?url=" + Uri.encode(t));
+        }
+        return null;
+    }
+
+    /**
+     * Saves a list's settings from its settings screen (UI thread).
+     * @param linkText        the list's address. Empty makes the list one of one's own, and it keeps its proxies (and,
+     *                        with no name given, the name it shows). A new address is downloaded at once; a list of
+     *                        one's own that gets an address keeps the proxies added by hand in My Proxies, because the
+     *                        address decides the list's proxies from then on.
+     * @param intervalMinutes 0: as the list says (else 6 hours); otherwise at least 15 minutes
+     */
+    public static SaveResult saveListSettings(String listId, String name, String linkText, boolean autoUpdate,
+                                              int intervalMinutes, boolean autoSwitch) {
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        if (l == null || ListMerger.MY_PROXIES.equals(listId)) {
+            return SaveResult.OK;
+        }
+        String cleanName = name == null ? null : NameSanitizer.sanitize(name, Limits.MAX_NAME_CODE_POINTS);
+        final String text = linkText == null ? "" : linkText.trim();
+        ProxyListLink link = null;
+        if (!text.isEmpty()) {
+            link = parseListLinkText(text);
+            if (link == null || link.source != ProxyListLink.Source.URL) {
+                return SaveResult.LINK_INVALID;
+            }
+            final ListsState.ListInfo other = findList(link);
+            if (other != null && other != l) {
+                return SaveResult.LINK_IN_USE;
+            }
+        }
+        if (link == null && TextUtils.isEmpty(cleanName)) {
+            cleanName = "url".equals(l.sourceType) ? displayTitle(l) : null; // the name it shows stays
+            if (TextUtils.isEmpty(cleanName)) {
+                return SaveResult.NAME_EMPTY;
+            }
+        }
+        final boolean wasUrl = "url".equals(l.sourceType);
+        final boolean linkChanged = link == null ? wasUrl : !wasUrl || !TextUtils.equals(listIdentity(l), link.identity());
+        l.title = TextUtils.isEmpty(cleanName) ? null : cleanName;
+        l.autoUpdate = autoUpdate;
+        l.updateIntervalMinutes = intervalMinutes <= 0 ? 0 : Math.max(Limits.MIN_UPDATE_MINUTES, Math.min(Limits.MAX_UPDATE_MINUTES, intervalMinutes));
+        l.autoSwitch = autoSwitch;
+        if (linkChanged) {
+            final ProxyListsController c = getInstance();
+            c.nextGeneration(listId); // a download from the old address is dropped
+            c.updating.remove(listId);
+            c.lastManualUpdate.remove(listId);
+            if (link == null) {
+                l.sourceType = "none";
+                l.sourceValue = null;
+            } else {
+                if (!wasUrl) {
+                    for (String id : ProxyListsStore.membersOf(listId)) {
+                        ProxyListsStore.addMembership(id, ListMerger.MY_PROXIES); // added by hand: kept
+                    }
+                }
+                l.sourceType = "url";
+                l.sourceValue = link.value;
+                l.providerTitle = null;
+            }
+            // What was learned from the old address does not hold for a new one.
+            l.etag = null;
+            l.lastModified = null;
+            l.lastUpdatedAt = 0;
+            l.lastAttemptAt = 0;
+            l.failStreak = 0;
+            l.lastError = null;
+            l.retryNotBefore = 0;
+            l.mirrors.clear();
+            l.providerChannel = null;
+            l.personal = false;
+        }
+        SharedConfig.saveProxyList(); // memberships may have changed
+        notifyUpdated(listId);
+        if (linkChanged && link != null) {
+            getInstance().updateList(listId, true);
+        }
+        getInstance().checkDue();
+        return SaveResult.OK;
+    }
+
+    // ------------------------------------------------------------------ adding proxies to a list by hand (R141)
+
+    /** What adding pasted links did. */
+    public static final class AddLinksResult {
+        public int found;       // proxy links in the text
+        public int added;       // now in the list
+        public int already;     // were in the list already
+        public int skipped;     // a limit, or not a valid proxy
+        public boolean limit;   // some were left out for a limit
+    }
+
+    /**
+     * The proxy links in a pasted text (a list of links, or a message with links in it), added to a list of one's own
+     * or to My Proxies. A link's name becomes the proxy's name unless the user named it already. New proxies added to
+     * another list stay out of My Proxies.
+     */
+    public static AddLinksResult addLinks(String listId, String text) {
+        final AddLinksResult r = new AddLinksResult();
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        final boolean my = ListMerger.MY_PROXIES.equals(listId);
+        if (l == null || !(my || isManual(l))) {
+            return r;
+        }
+        final List<ProxyLink> links = ProxyLink.findAll(text, Limits.MAX_ENTRIES_PER_LIST);
+        r.found = links.size();
+        final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
+        int members = ProxyListsStore.membersOf(listId).size();
+        for (ProxyLink link : links) {
+            final ProxySettings settings = ProxySettings.fromUri(Uri.parse(link.settingsLink()));
+            if (settings == null || !settings.isValid()) {
+                r.skipped++;
+                continue;
+            }
+            final String id = ProxyListsStore.identity(settings);
+            if (ProxyListsStore.membership(id, listId) != null) {
+                r.already++;
+                continue;
+            }
+            if (!my && members >= Limits.MAX_ENTRIES_PER_LIST) {
+                r.skipped++;
+                r.limit = true;
+                continue;
+            }
+            SharedConfig.ProxyInfo info = byId.get(id);
+            if (info == null) {
+                if (SharedConfig.proxyList.size() >= Limits.MAX_TOTAL_PROXIES) {
+                    r.skipped++;
+                    r.limit = true;
+                    continue;
+                }
+                info = new SharedConfig.ProxyInfo(settings);
+                SharedConfig.proxyList.add(info);
+                byId.put(id, info);
+            }
+            ProxyListsStore.addMembership(id, listId);
+            members++;
+            r.added++;
+            if (!TextUtils.isEmpty(link.name)) {
+                final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, true);
+                if (TextUtils.isEmpty(meta.customName)) {
+                    meta.customName = link.name; // sanitized by the link parser
+                }
+            }
+        }
+        if (r.added > 0) {
+            SharedConfig.saveProxyList(); // the new proxies and their list, in one editor
+            notifyUpdated(listId);
+        }
+        return r;
+    }
+
+    /** "Enter Manually" from a list's Add Proxy: the list that gets the proxy saved there; null when not open. */
+    private static String addTargetListId;
+
+    public static void setAddTarget(String listId) {
+        addTargetListId = listId;
+    }
+
+    /** SharedConfig.addProxy() added a new proxy: from a list's Add Proxy, it belongs to that list. Never throws. */
+    public static void onUserAddedNewProxy(SharedConfig.ProxyInfo info) {
+        try {
+            final String target = addTargetListId;
+            if (target == null || !isManual(ProxyListsStore.get().list(target))) {
+                return;
+            }
+            final String id = ProxyListsStore.identity(info.settings);
+            ProxyListsStore.addMembership(id, target);
+            ProxyListsStore.removeMembership(id, ListMerger.MY_PROXIES); // saving put it there, having no list then
+            ProxyListsStore.save();
+            notifyUpdated(target);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
     }
 
     public static boolean isManual(ListsState.ListInfo l) {

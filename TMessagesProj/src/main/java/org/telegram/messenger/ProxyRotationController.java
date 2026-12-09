@@ -44,6 +44,15 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
     private int failoverBatch;
 
+    // R142, "Switch to the fastest" (under Auto-switch, off unless turned on): while connected, a check that shows a
+    // proxy clearly faster than the one in use (ProxyListsController.clearlyFaster) switches to it. Never within 10
+    // minutes of the user's own choice, and at most once in 2 minutes.
+    private static final long USER_CHOICE_HOLD_MS = 10 * 60_000L;
+    private static final long FASTER_SWITCH_GAP_MS = 2 * 60_000L;
+    private long lastUserChoiceAt;
+    private long lastFasterSwitchAt;
+    private boolean switching; // this controller is switching: its own proxySettingsChanged is not the user's choice
+
     private Runnable checkProxyAndSwitchRunnable = () -> {
         armed = false;
         if (!SharedConfig.isProxyEnabled() || !SharedConfig.proxyRotationEnabled || SharedConfig.currentProxy == null) {
@@ -187,16 +196,49 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         }
 
         endRound("switching to " + ProxyCheckScheduler.tag(ProxyListsStore.identity(best.settings)) + " (" + bestPing + " ms)");
+        switchTo(best, bestPing);
+    }
+
+    private void switchTo(SharedConfig.ProxyInfo best, long bestPing) {
         SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
         editor.putBoolean("proxy_enabled", true);
         best.settings.toSharedPreferences(editor);
         editor.apply();
 
         SharedConfig.currentProxy = best;
-        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
-        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
+        switching = true;
+        try {
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
+        } finally {
+            switching = false;
+        }
         ConnectionsManager.setProxySettings(true, SharedConfig.currentProxy.settings);
         ProxyListsController.switchedBulletin(best, bestPing); // PLAN §3.8: only on a switch the user did not make
+    }
+
+    /** R142: a check showed a proxy clearly faster than the one in use, which works: "Switch to the fastest". */
+    private void maybeSwitchToFaster() {
+        if (armed || isCurrentlyChecking || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()
+                || !ProxyListsController.isSwitchToFastest()) {
+            return;
+        }
+        final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+        if (state != ConnectionsManager.ConnectionStateConnected && state != ConnectionsManager.ConnectionStateUpdating) {
+            return; // a drop is auto-switch's own case, with its timeout
+        }
+        final long now = System.currentTimeMillis();
+        if (now - lastUserChoiceAt < USER_CHOICE_HOLD_MS || now - lastFasterSwitchAt < FASTER_SWITCH_GAP_MS) {
+            return;
+        }
+        final SharedConfig.ProxyInfo best = ProxyListsController.clearlyFaster(now);
+        if (best == null) {
+            return;
+        }
+        lastFasterSwitchAt = now;
+        final long ms = ProxyListsController.freshLatency(best, now);
+        FileLog.d("proxy lists: switching to a clearly faster proxy " + ProxyCheckScheduler.tag(ProxyListsStore.identity(best.settings)) + " (" + ms + " ms)");
+        switchTo(best, ms);
     }
 
     private void initInternal() {
@@ -211,11 +253,15 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.proxyCheckDone) {
             if (!isCurrentlyChecking) {
+                maybeSwitchToFaster();
                 return;
             }
             readVerdict();
             switchToAvailable(); // also ends the round if auto-switch or the proxy was turned off meanwhile
         } else if (id == NotificationCenter.proxySettingsChanged) {
+            if (!switching) {
+                lastUserChoiceAt = System.currentTimeMillis(); // the user's own choice is kept a while (R142)
+            }
             AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
             armed = false;
             endRound("the proxy was changed"); // the user (or a finished round) chose a proxy: no later switch away from it

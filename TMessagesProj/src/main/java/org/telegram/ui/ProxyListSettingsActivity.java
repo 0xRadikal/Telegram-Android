@@ -1,0 +1,409 @@
+package org.telegram.ui;
+
+import static org.telegram.messenger.LocaleController.getString;
+
+import android.content.Context;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+
+import androidx.annotation.Nullable;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.ProxyListsController;
+import org.telegram.messenger.ProxyListsStore;
+import org.telegram.messenger.R;
+import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarDoneButton;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Cells.EditTextCell;
+import org.telegram.ui.Cells.HeaderCell;
+import org.telegram.ui.Cells.ShadowSectionCell;
+import org.telegram.ui.Cells.TextCheckCell;
+import org.telegram.ui.Cells.TextInfoPrivacyCell;
+import org.telegram.ui.Cells.TextSettingsCell;
+import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.SectionsScrollView;
+import org.telegram.utils.proxy.lists.FetchPolicy;
+import org.telegram.utils.proxy.lists.Limits;
+import org.telegram.utils.proxy.lists.ListsState;
+
+/**
+ * Proxy Lists (REVIEW R140): a list's settings, the counterpart of v2rayNG's subscription screen in Telegram's own form
+ * (the stock proxy screen's sections, the folder editor's Save and "Apply changes?"):
+ * <ul>
+ * <li>its name;</li>
+ * <li>its link: a list of one's own can get one and then updates itself from it, and a list can lose its link and keep
+ * its proxies as a list of one's own;</li>
+ * <li>automatic updates on or off, and how often (from 15 minutes to a day, or as the list says);</li>
+ * <li>whether auto-switch may use its proxies;</li>
+ * <li>Update Now and Remove List.</li>
+ * </ul>
+ * Save applies everything at once; leaving with changes asks first.
+ */
+public class ProxyListSettingsActivity extends BaseFragment {
+
+    private static final int done_button = 1;
+    /** "Update every", in minutes; 0 is "as the list says". */
+    private static final int[] INTERVALS = {0, 15, 30, 60, 180, 360, 720, 1440};
+
+    private final String listId;
+    private SectionsScrollView scrollView;
+    private SimpleActionBarDoneButton doneItem;
+    private EditTextCell nameCell;
+    private EditTextCell linkCell;
+    private TextInfoPrivacyCell linkInfoCell;
+    private View updatesSection;
+    private TextCheckCell autoUpdateCell;
+    private TextSettingsCell intervalCell;
+    private TextInfoPrivacyCell updatesInfoCell;
+    private TextCheckCell autoSwitchCell;
+    private TextSettingsCell updateNowCell;
+
+    private boolean autoUpdate;
+    private boolean autoSwitch;
+    private int intervalMinutes;
+    private String savedName;
+    private String savedLink;
+    private boolean savedAutoUpdate;
+    private boolean savedAutoSwitch;
+    private int savedInterval;
+
+    public ProxyListSettingsActivity(String listId) {
+        super();
+        this.listId = listId;
+    }
+
+    private ListsState.ListInfo list() {
+        return ProxyListsStore.get().list(listId);
+    }
+
+    @Override
+    public boolean onFragmentCreate() {
+        final ListsState.ListInfo l = list();
+        if (l == null) {
+            return false;
+        }
+        savedName = l.title == null ? "" : l.title;
+        savedLink = "url".equals(l.sourceType) && l.sourceValue != null ? l.sourceValue : "";
+        savedAutoUpdate = autoUpdate = l.autoUpdate;
+        savedAutoSwitch = autoSwitch = l.autoSwitch;
+        savedInterval = intervalMinutes = l.updateIntervalMinutes;
+        return super.onFragmentCreate();
+    }
+
+    @Override
+    protected boolean useSimpleActionBar() {
+        return true;
+    }
+
+    @Override
+    public boolean isSupportEdgeToEdge() {
+        return true;
+    }
+
+    @Nullable
+    @Override
+    protected SectionsScrollView getScrollViewForSimpleGlass() {
+        return scrollView;
+    }
+
+    @Override
+    public View createView(Context context) {
+        setHasOwnBackground(true);
+        simpleActionBar.setTitle(getString(R.string.ProxyListEditList));
+        simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
+        if (parentLayout != null && parentLayout.isLayersLayout()) {
+            simpleActionBar.setOccupyStatusBar(false);
+        }
+        simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override
+            public void onItemClick(int id) {
+                if (id == -1) {
+                    if (checkDiscard(true)) {
+                        finishFragment();
+                    }
+                } else if (id == done_button) {
+                    save();
+                }
+            }
+        });
+        doneItem = simpleActionBar.createDoneButton(done_button, getString(R.string.Save));
+
+        fragmentView = new FrameLayout(context);
+        final FrameLayout frameLayout = (FrameLayout) fragmentView;
+        final LinearLayout layout = new SectionsScrollView.SectionsLinearLayout(context);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        scrollView = new SectionsScrollView(context, layout, getResourceProvider());
+        scrollView.setDrawBackground(true);
+        scrollView.setFillViewport(true);
+        scrollView.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+        frameLayout.addView(scrollView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        scrollView.addView(layout, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final ListsState.ListInfo l = list();
+        final boolean manual = l != null && !"url".equals(l.sourceType);
+
+        // Name
+        layout.addView(header(context, getString(R.string.ProxyListNameHeader)));
+        nameCell = new EditTextCell(context, nameHint(l), false, false, Limits.MAX_NAME_CODE_POINTS, getResourceProvider()) {
+            @Override
+            protected void onTextChanged(CharSequence newText) {
+                super.onTextChanged(newText);
+                updateDone(true);
+            }
+        };
+        nameCell.setText(savedName);
+        nameCell.editText.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+        layout.addView(nameCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        layout.addView(new ShadowSectionCell(context), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Link
+        layout.addView(header(context, getString(R.string.ProxyListLinkHeader)));
+        linkCell = new EditTextCell(context, getString(R.string.ProxyListLinkHint), false, false, -1, getResourceProvider()) {
+            @Override
+            protected void onTextChanged(CharSequence newText) {
+                super.onTextChanged(newText);
+                updateSections(true);
+                updateDone(true);
+            }
+        };
+        linkCell.editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        linkCell.editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        linkCell.setText(savedLink);
+        layout.addView(linkCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        linkInfoCell = new TextInfoPrivacyCell(context);
+        linkInfoCell.setText(getString(manual ? R.string.ProxyListLinkInfoManual : R.string.ProxyListLinkInfoUrl));
+        layout.addView(linkInfoCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Updates: only with a link
+        final LinearLayout updates = new LinearLayout(context);
+        updates.setOrientation(LinearLayout.VERTICAL);
+        updatesSection = updates;
+        autoUpdateCell = new TextCheckCell(context);
+        selectorBackground(autoUpdateCell);
+        autoUpdateCell.setTextAndCheck(getString(R.string.ProxyListAutoUpdate), autoUpdate, true);
+        autoUpdateCell.setOnClickListener(v -> {
+            autoUpdate = !autoUpdate;
+            autoUpdateCell.setChecked(autoUpdate);
+            updateSections(true);
+            updateDone(true);
+        });
+        updates.addView(autoUpdateCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        intervalCell = new TextSettingsCell(context);
+        selectorBackground(intervalCell);
+        intervalCell.setOnClickListener(this::showIntervals);
+        updates.addView(intervalCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        layout.addView(updates, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        updatesInfoCell = new TextInfoPrivacyCell(context);
+        layout.addView(updatesInfoCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Auto-switch
+        autoSwitchCell = new TextCheckCell(context);
+        selectorBackground(autoSwitchCell);
+        autoSwitchCell.setTextAndCheck(getString(R.string.ProxyListUseForAutoSwitch), autoSwitch, false);
+        autoSwitchCell.setOnClickListener(v -> {
+            autoSwitch = !autoSwitch;
+            autoSwitchCell.setChecked(autoSwitch);
+            updateDone(true);
+        });
+        layout.addView(autoSwitchCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        final TextInfoPrivacyCell autoSwitchInfo = new TextInfoPrivacyCell(context);
+        autoSwitchInfo.setText(getString(R.string.ProxyListUseForAutoSwitchInfo));
+        layout.addView(autoSwitchInfo, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Update Now (the saved link) and Remove List
+        updateNowCell = new TextSettingsCell(context);
+        selectorBackground(updateNowCell);
+        ThemeBind.textColor(updateNowCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+        updateNowCell.setText(getString(R.string.ProxyListUpdateNow), true);
+        updateNowCell.setOnClickListener(v -> ProxyListsController.updateNow(listId));
+        layout.addView(updateNowCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        final TextSettingsCell removeCell = new TextSettingsCell(context);
+        selectorBackground(removeCell);
+        ThemeBind.textColor(removeCell.getTextView(), Theme.key_text_RedRegular);
+        removeCell.setText(getString(R.string.ProxyListRemoveButton), false);
+        removeCell.setOnClickListener(v -> {
+            final ListsState.ListInfo current = list();
+            if (current != null && getParentActivity() != null) {
+                ProxyListsController.confirmRemove(getParentActivity(), current, this::finishFragment);
+            }
+        });
+        layout.addView(removeCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        layout.addView(new ShadowSectionCell(context), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        updateSections(false);
+        updateDone(false);
+        return fragmentView;
+    }
+
+    private static HeaderCell header(Context context, String text) {
+        final HeaderCell h = new HeaderCell(context);
+        h.setText(text);
+        return h;
+    }
+
+    private static void selectorBackground(View view) {
+        ThemeBind.selectorBackground(view, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
+    }
+
+    /** For a list with a link, an empty name gives the list's own name back: the hint says which. */
+    private static String nameHint(ListsState.ListInfo l) {
+        if (l != null && "url".equals(l.sourceType)) {
+            final String own = !TextUtils.isEmpty(l.providerTitle) ? l.providerTitle : ProxyListsController.hostOf(l.sourceValue);
+            if (!TextUtils.isEmpty(own)) {
+                return own;
+            }
+        }
+        return getString(R.string.ProxyListNameHintList);
+    }
+
+    private String nameText() {
+        return nameCell == null ? savedName : nameCell.getText().toString();
+    }
+
+    private String linkText() {
+        return linkCell == null ? savedLink : linkCell.getText().toString().trim();
+    }
+
+    private boolean hasChanges() {
+        return !TextUtils.equals(nameText().trim(), savedName) || !TextUtils.equals(linkText(), savedLink)
+                || autoUpdate != savedAutoUpdate || autoSwitch != savedAutoSwitch || intervalMinutes != savedInterval;
+    }
+
+    private void updateDone(boolean animated) {
+        if (doneItem != null) {
+            doneItem.setActive(hasChanges(), animated);
+        }
+    }
+
+    /** The updates section only means something with a link; Update Now works on the saved link. */
+    private void updateSections(boolean animated) {
+        if (updatesSection == null || updateNowCell == null) {
+            return; // not built yet
+        }
+        final boolean withLink = !TextUtils.isEmpty(linkText());
+        updatesSection.setVisibility(withLink ? View.VISIBLE : View.GONE);
+        updatesInfoCell.setVisibility(withLink ? View.VISIBLE : View.GONE);
+        intervalCell.setEnabled(autoUpdate);
+        intervalCell.setAlpha(autoUpdate ? 1f : .5f);
+        intervalCell.setTextAndValue(getString(R.string.ProxyListUpdateEvery), intervalText(intervalMinutes), animated, false);
+        final ListsState.ListInfo l = list();
+        String info = getString(R.string.ProxyListUpdatesInfo);
+        if (l != null && l.lastUpdatedAt > 0 && TextUtils.equals(linkText(), savedLink)) {
+            info = info + " " + LocaleController.formatString(R.string.ProxyListLastUpdate, ProxyListPage.agoText(l));
+        }
+        updatesInfoCell.setText(info);
+        updateNowCell.setVisibility(!TextUtils.isEmpty(savedLink) && TextUtils.equals(linkText(), savedLink) ? View.VISIBLE : View.GONE);
+    }
+
+    /** "6 hours"; 0 is "as the list says (…)". */
+    private String intervalText(int minutes) {
+        if (minutes <= 0) {
+            final ListsState.ListInfo l = list();
+            final int own = FetchPolicy.intervalMinutes(0, l != null ? l.updateIntervalHours : 0, l != null ? l.metaUpdateIntervalHours : 0);
+            return LocaleController.formatString(R.string.ProxyListIntervalAsList, duration(own));
+        }
+        return duration(minutes);
+    }
+
+    static String duration(int minutes) {
+        if (minutes % 1440 == 0) {
+            return LocaleController.formatPluralString("Days", minutes / 1440);
+        }
+        if (minutes % 60 == 0) {
+            return LocaleController.formatPluralString("Hours", minutes / 60);
+        }
+        return LocaleController.formatPluralString("Minutes", minutes);
+    }
+
+    private void showIntervals(View anchor) {
+        if (!autoUpdate) {
+            return;
+        }
+        final ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        for (int minutes : INTERVALS) {
+            options.addChecked(minutes == intervalMinutes, 0, intervalText(minutes), () -> {
+                intervalMinutes = minutes;
+                updateSections(true);
+                updateDone(true);
+            });
+        }
+        options.show();
+    }
+
+    private void save() {
+        if (!hasChanges()) {
+            finishFragment();
+            return;
+        }
+        final ProxyListsController.SaveResult result = ProxyListsController.saveListSettings(listId, nameText(), linkText(),
+                autoUpdate, intervalMinutes, autoSwitch);
+        switch (result) {
+            case NAME_EMPTY:
+                shake(nameCell);
+                BulletinFactory.of(this).createErrorBulletin(getString(R.string.ProxyListNameEmpty)).show();
+                return;
+            case LINK_INVALID:
+                shake(linkCell);
+                BulletinFactory.of(this).createErrorBulletin(getString(R.string.ProxyListLinkInvalid)).show();
+                return;
+            case LINK_IN_USE:
+                shake(linkCell);
+                BulletinFactory.of(this).createErrorBulletin(getString(R.string.ProxyListLinkInUse)).show();
+                return;
+            case OK:
+            default:
+                finishFragment();
+        }
+    }
+
+    private static void shake(View view) {
+        AndroidUtilities.shakeView(view);
+        try {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+        } catch (Exception ignore) {
+        }
+    }
+
+    /** As the folder editor: leaving with changes asks to apply or discard them. */
+    private boolean checkDiscard(boolean invoked) {
+        if (!hasChanges()) {
+            return true;
+        }
+        if (invoked && getParentActivity() != null) {
+            new AlertDialog.Builder(getParentActivity())
+                    .setTitle(getString(R.string.FilterDiscardTitle))
+                    .setMessage(getString(R.string.ProxyListDiscardAlert))
+                    .setPositiveButton(getString(R.string.ApplyTheme), (dialog, which) -> save())
+                    .setNegativeButton(getString(R.string.PassportDiscard), (dialog, which) -> finishFragment())
+                    .show();
+        }
+        return false;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        return checkDiscard(invoked);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (list() == null) {
+            finishFragment(); // removed meanwhile
+        }
+    }
+}

@@ -26,6 +26,8 @@ public class StateCodecTest {
         l.updateIntervalHours = 1;
         l.metaUpdateIntervalHours = 3;
         l.retryNotBefore = 1796515260000L;
+        l.updateIntervalMinutes = 30;
+        l.autoUpdate = false;
         l.preferSponsored = false;
         l.etag = "\"abc\"";
         l.lastUpdatedAt = 1796515200000L;
@@ -64,6 +66,9 @@ public class StateCodecTest {
         assertEquals(1, l.updateIntervalHours);
         assertEquals(3, l.metaUpdateIntervalHours);
         assertEquals(1796515260000L, l.retryNotBefore);
+        assertEquals(30, l.updateIntervalMinutes);
+        assertFalse(l.autoUpdate);
+        assertTrue(d.lists.get(0).autoUpdate);                    // the default: on
         assertTrue(l.autoSwitch);
         assertFalse(l.preferSponsored);
         assertEquals("\"abc\"", l.etag);

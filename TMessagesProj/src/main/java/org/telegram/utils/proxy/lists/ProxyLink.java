@@ -1,7 +1,12 @@
 package org.telegram.utils.proxy.lists;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -59,6 +64,37 @@ public final class ProxyLink {
             return null;
         }
         return fromParams(type, QueryParams.parse(s.substring(q + 1)));
+    }
+
+    /**
+     * A proxy link anywhere in a text: tg://proxy?…, tg:proxy?…, https://t.me/proxy?… (also without "https://"), and
+     * the socks and webproxy forms. Whitespace, quotes and brackets end a link; a host must start a word.
+     */
+    private static final Pattern IN_TEXT = Pattern.compile(
+            "(?i)(?<![A-Za-z0-9.\\-])(?:tg:(?://)?|(?:https?://)?(?:t\\.me|telegram\\.me|telegram\\.dog)/)(?:proxy|socks|webproxy)/?\\?[^\\s<>\"'(){}\\[\\]]+");
+
+    /**
+     * Every distinct proxy link in a text, in order, at most {@code max} (R141: a pasted message or a list of links,
+     * also with words around them). Sentence punctuation after a link is not part of it. A link to the same proxy
+     * (same identity) counts once, the first one wins. Links that do not parse are skipped.
+     */
+    public static List<ProxyLink> findAll(String text, int max) {
+        List<ProxyLink> out = new ArrayList<>();
+        if (text == null || max <= 0) return out;
+        Set<String> seen = new HashSet<>();
+        Matcher m = IN_TEXT.matcher(text);
+        while (m.find() && out.size() < max) {
+            String token = m.group();
+            int end = token.length();
+            while (end > 0 && ".,;:!".indexOf(token.charAt(end - 1)) >= 0) end--;
+            token = token.substring(0, end);
+            if (!token.regionMatches(true, 0, "tg:", 0, 3) && !token.regionMatches(true, 0, "http", 0, 4)) {
+                token = "https://" + token;
+            }
+            ProxyLink link = parse(token);
+            if (link != null && seen.add(link.identity())) out.add(link);
+        }
+        return out;
     }
 
     /** Builds a link from already-decoded fields (JSON entries use this). */

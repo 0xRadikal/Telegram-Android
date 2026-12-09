@@ -136,6 +136,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int rotationRow;
     private int rotationTimeoutRow;
     private int rotationTimeoutInfoRow;
+    private int switchFastestRow;      // Proxy Lists (R142): "Switch to the fastest", under Auto-switch
+    private int switchFastestInfoRow;
     private int deleteAllRow;
     private int addListShadowRow;
     private int addListRow;
@@ -605,6 +607,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 SharedConfig.saveConfig();
 
                 updateRows(true);
+            } else if (position == switchFastestRow) {
+                final boolean on = !ProxyListsController.isSwitchToFastest();
+                ProxyListsController.setSwitchToFastest(on);
+                ((TextCheckCell) view).setChecked(on);
             }
         });
 
@@ -628,6 +634,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             return false;
         });
         tabsView.setOnTabLongClick(this::onTabLongClick);
+        // R142: tabs that do not fit fade out at the edges, rather than being cut off by the glass (owner's phone)
+        tabsView.getTabsContainer().setHorizontalFadingEdgeEnabled(true);
+        tabsView.getTabsContainer().setFadingEdgeLength(dp(24));
         viewPager.fillTabs(false); // again: "+ New List" needs tabsView set
 
         scrollCoordinator.setPager(viewPager, ProxyListActivity::pageList);
@@ -789,7 +798,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
             });
-            list.setOnItemClickListener((view, position) -> onMyRowClick(position));
+            list.setOnItemClickListener((view, position) -> onMyRowClick(view, position));
             list.setOnItemLongClickListener((view, position) -> {
                 if (position >= proxyStartRow && position < proxyEndRow) {
                     listAdapter.toggleSelected(position);
@@ -800,7 +809,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
     }
 
-    private void onMyRowClick(int position) {
+    private void onMyRowClick(View view, int position) {
         if (position >= proxyStartRow && position < proxyEndRow) {
             if (!selectedItems.isEmpty()) {
                 listAdapter.toggleSelected(position);
@@ -808,7 +817,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
             connectTo(proxyList.get(position - proxyStartRow));
         } else if (position == proxyAddRow) {
-            presentFragment(new ProxySettingsActivity());
+            ProxyRowMenu.showAddProxy(this, view, ListMerger.MY_PROXIES); // R141: by hand, or links pasted at once
         } else if (position == deleteAllRow) {
             AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
             builder.setMessage(getString(R.string.DeleteAllProxiesConfirm));
@@ -1112,7 +1121,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     forEachListPage(ProxyListPage::refreshCard); // "Updating..." on its card (R136)
                 })
                 .add(R.drawable.msg_share, getString(R.string.ProxyListShareShort), () -> ProxyListPage.share(this, view, l))
-                .add(R.drawable.msg_edit, getString(R.string.ProxyListRenameList), () -> ProxyRowMenu.askRenameList(this, l))
+                .add(R.drawable.msg_edit, getString(R.string.ProxyListEditList), () -> presentFragment(new ProxyListSettingsActivity(id))) // R140
                 .add(R.drawable.msg_delete, getString(R.string.ProxyListRemoveButton), true, () -> ProxyListsController.confirmRemove(getParentActivity(), l, null))
                 .show();
         return true;
@@ -1178,14 +1187,20 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (SharedConfig.proxyRotationEnabled) {
                 rotationTimeoutRow = commonRowCount++;
                 rotationTimeoutInfoRow = commonRowCount++;
+                switchFastestRow = commonRowCount++;
+                switchFastestInfoRow = commonRowCount++;
             } else {
                 rotationTimeoutRow = -1;
                 rotationTimeoutInfoRow = -1;
+                switchFastestRow = -1;
+                switchFastestInfoRow = -1;
             }
         } else {
             rotationRow = -1;
             rotationTimeoutRow = -1;
             rotationTimeoutInfoRow = -1;
+            switchFastestRow = -1;
+            switchFastestInfoRow = -1;
         }
         if (rotationTimeoutInfoRow == -1) {
             useProxyShadowRow = commonRowCount++;
@@ -1542,18 +1557,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             final int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow;
+            return position == useProxyRow || position == rotationRow || position == switchFastestRow;
         }
 
         @Override
         public int getItemViewType(int position) {
             if (position == boundaryRow) {
                 return VIEW_TYPE_BOUNDARY;
-            } else if (position == useProxyRow || position == rotationRow) {
+            } else if (position == useProxyRow || position == rotationRow || position == switchFastestRow) {
                 return VIEW_TYPE_TEXT_CHECK;
             } else if (position == rotationTimeoutRow) {
                 return VIEW_TYPE_SLIDE_CHOOSER;
-            } else if (position == rotationTimeoutInfoRow) {
+            } else if (position == rotationTimeoutInfoRow || position == switchFastestInfoRow) {
                 return VIEW_TYPE_INFO;
             }
             return VIEW_TYPE_SHADOW;
@@ -1569,6 +1584,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -10;
             } else if (position == rotationTimeoutInfoRow) {
                 return -11;
+            } else if (position == switchFastestRow) {
+                return -17;
+            } else if (position == switchFastestInfoRow) {
+                return -18;
             } else if (position == useProxyShadowRow) {
                 return -1;
             }
@@ -1614,6 +1633,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                         checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
                     } else if (position == rotationRow) {
                         checkCell.setTextAndCheck(getString(R.string.UseProxyRotation), SharedConfig.proxyRotationEnabled, true);
+                    } else if (position == switchFastestRow) {
+                        checkCell.setTextAndCheck(getString(R.string.ProxyListSwitchFastest), ProxyListsController.isSwitchToFastest(), false);
                     }
                     break;
                 }
@@ -1621,6 +1642,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
                     if (position == rotationTimeoutInfoRow) {
                         cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
+                    } else if (position == switchFastestInfoRow) {
+                        cell.setText(getString(R.string.ProxyListSwitchFastestInfo));
                     }
                     break;
                 }
@@ -1652,6 +1675,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     checkCell.setChecked(useProxySettings);
                 } else if (position == rotationRow) {
                     checkCell.setChecked(SharedConfig.proxyRotationEnabled);
+                } else if (position == switchFastestRow) {
+                    checkCell.setChecked(ProxyListsController.isSwitchToFastest());
                 }
             } else {
                 super.onBindViewHolder(holder, position, payloads);
@@ -1667,6 +1692,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     checkCell.setChecked(useProxySettings);
                 } else if (position == rotationRow) {
                     checkCell.setChecked(SharedConfig.proxyRotationEnabled);
+                } else if (position == switchFastestRow) {
+                    checkCell.setChecked(ProxyListsController.isSwitchToFastest());
                 }
             }
         }
