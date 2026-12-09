@@ -81,7 +81,10 @@ def device_ms():
         NANO_DATE = out.isdigit() and len(out) >= 18
         log('device date +%s%N:', out, '-> nanosecond clock' if NANO_DATE else '-> second clock')
     if NANO_DATE:
-        return int(shell('date +%s%N').strip()) // 1_000_000
+        out = shell('date +%s%N').strip()
+        if not out.isdigit():  # run 48350942843: the emulator process died (its console port refused `emu kill`)
+            raise RuntimeError('adb lost the emulator: `date` returned %r' % out[:80])
+        return int(out) // 1_000_000
     return int(shell('date +%s').strip()) * 1000 + 500
 
 
