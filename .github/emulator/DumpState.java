@@ -18,6 +18,19 @@ import java.util.regex.Pattern;
  * Usage: java -cp build/dump DumpState mainconfig.xml
  */
 public final class DumpState {
+    /**
+     * A field that only newer cores have (autoUpdate and updateIntervalMinutes came in round 11), read by reflection:
+     * the workflow compiles this tool against the core of the build under test, which may predate the field. JSON null
+     * when that core does not have it.
+     */
+    private static String optional(Object o, String field) {
+        try {
+            return String.valueOf(o.getClass().getField(field).get(o));
+        } catch (ReflectiveOperationException e) {
+            return "null";
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String xml = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);
         Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
@@ -39,8 +52,9 @@ public final class DumpState {
                     .append(",\"providerTitle\":").append(q(l.providerTitle))
                     .append(",\"lastUpdatedAt\":").append(l.lastUpdatedAt).append(",\"lastAttemptAt\":").append(l.lastAttemptAt)
                     .append(",\"lastError\":").append(q(l.lastError)).append(",\"failStreak\":").append(l.failStreak)
-                    .append(",\"autoUpdate\":").append(l.autoUpdate).append(",\"updateIntervalMinutes\":").append(l.updateIntervalMinutes)
-                    .append(",\"autoSwitch\":").append(l.autoSwitch);
+                    .append(",\"autoUpdate\":").append(optional(l, "autoUpdate"))
+                    .append(",\"updateIntervalMinutes\":").append(optional(l, "updateIntervalMinutes"))
+                    .append(",\"autoSwitch\":").append(optional(l, "autoSwitch"));
             List<ListsState.Membership> ms = new ArrayList<>();
             for (ListsState.Membership x : s.memberships) {
                 if (x.listId.equals(l.id)) ms.add(x);
