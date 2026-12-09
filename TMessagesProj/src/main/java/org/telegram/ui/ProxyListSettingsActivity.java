@@ -3,8 +3,10 @@ package org.telegram.ui;
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.content.Context;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,6 +22,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.ProxyListsStore;
 import org.telegram.messenger.R;
+import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -33,8 +36,10 @@ import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.SectionsScrollView;
 import org.telegram.utils.proxy.lists.FetchPolicy;
 import org.telegram.utils.proxy.lists.Limits;
@@ -47,7 +52,8 @@ import org.telegram.utils.proxy.lists.ListsState;
  * <li>its name;</li>
  * <li>its link: a list of one's own can get one and then updates itself from it, and a list can lose its link and keep
  * its proxies as a list of one's own;</li>
- * <li>automatic updates on or off, and how often (from 15 minutes to a day, or as the list says);</li>
+ * <li>automatic updates on or off, and how often: from 15 minutes to a day, as the list says, or any number of minutes
+ * from 15 to 7 days ("Custom");</li>
  * <li>whether auto-switch may use its proxies;</li>
  * <li>Update Now and Remove List.</li>
  * </ul>
@@ -334,14 +340,75 @@ public class ProxyListSettingsActivity extends BaseFragment {
             return;
         }
         final ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        final boolean custom = intervalMinutes > 0 && !isPreset(intervalMinutes);
+        boolean customShown = false;
         for (int minutes : INTERVALS) {
-            options.addChecked(minutes == intervalMinutes, 0, intervalText(minutes), () -> {
-                intervalMinutes = minutes;
-                updateSections(true);
-                updateDone(true);
-            });
+            if (custom && !customShown && minutes > intervalMinutes) {
+                addInterval(options, intervalMinutes); // a custom value, in its place among the others
+                customShown = true;
+            }
+            addInterval(options, minutes);
         }
+        if (custom && !customShown) {
+            addInterval(options, intervalMinutes);
+        }
+        options.addGap();
+        options.add(0, getString(R.string.ProxyListIntervalCustom), this::askCustomInterval);
         options.show();
+    }
+
+    private void addInterval(ItemOptions options, int minutes) {
+        options.addChecked(minutes == intervalMinutes, 0, intervalText(minutes), () -> setInterval(minutes));
+    }
+
+    private void setInterval(int minutes) {
+        intervalMinutes = minutes;
+        updateSections(true);
+        updateDone(true);
+    }
+
+    private static boolean isPreset(int minutes) {
+        for (int m : INTERVALS) {
+            if (m == minutes) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Any whole number of minutes from 15 to 7 days, as v2rayNG's subscription screen takes it. */
+    private void askCustomInterval() {
+        final Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        final EditTextBoldCursor editText = ProxyRowMenu.dialogField(context, getString(R.string.ProxyListIntervalMinutesHint),
+                intervalMinutes > 0 ? String.valueOf(intervalMinutes) : null);
+        editText.setInputType(InputType.TYPE_CLASS_NUMBER);
+        editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
+        final FrameLayout container = new FrameLayout(context);
+        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
+        final AlertDialog dialog = new AlertDialog.Builder(context, getResourceProvider())
+                .setTitle(getString(R.string.ProxyListUpdateEvery))
+                .setMessage(LocaleController.formatString(R.string.ProxyListIntervalCustomInfo, Limits.MIN_UPDATE_MINUTES, Limits.MAX_UPDATE_MINUTES))
+                .setView(container)
+                .setPositiveButton(getString(R.string.Done), (d, which) -> {
+                    final int minutes = Utilities.parseInt(editText.getText());
+                    if (minutes < Limits.MIN_UPDATE_MINUTES || minutes > Limits.MAX_UPDATE_MINUTES) {
+                        AndroidUtilities.shakeView(editText); // out of range: the dialog stays, with what was typed
+                        return;
+                    }
+                    d.dismiss();
+                    setInterval(minutes);
+                })
+                .setNegativeButton(getString(R.string.Cancel), (d, which) -> d.dismiss())
+                .create();
+        dialog.setDismissDialogByButtons(false);
+        showDialog(dialog);
+        AndroidUtilities.runOnUIThread(() -> {
+            editText.requestFocus();
+            AndroidUtilities.showKeyboard(editText);
+        }, 200);
     }
 
     private void save() {

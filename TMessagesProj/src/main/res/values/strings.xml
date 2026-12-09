@@ -12234,6 +12234,9 @@
     <string name="ProxyListAutoUpdate">Update automatically</string>
     <string name="ProxyListUpdateEvery">Update every</string>
     <string name="ProxyListIntervalAsList">As the list says (%1$s)</string>
+    <string name="ProxyListIntervalCustom">Custom</string>
+    <string name="ProxyListIntervalCustomInfo">Minutes between updates, from %1$d to %2$d.</string>
+    <string name="ProxyListIntervalMinutesHint">Minutes</string>
     <string name="ProxyListUpdatesInfo">Lists update while Telegram is open.</string>
     <string name="ProxyListLastUpdate">Last updated %1$s.</string>
     <string name="ProxyListJustNow">just now</string>

@@ -112,7 +112,7 @@ public final class ProxyRowMenu {
         if (context == null) {
             return;
         }
-        final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHintList), null);
+        final EditTextBoldCursor editText = dialogField(context, getString(R.string.ProxyListNameHintList), null);
         nameDialog(context, getString(R.string.ProxyListCreateTitle), editText, getString(R.string.Create), text -> {
             if (!ProxyListsController.isValidListName(text)) {
                 return false; // the field shakes, the dialog stays (R139)
@@ -207,7 +207,7 @@ public final class ProxyRowMenu {
         if (context == null || list == null) {
             return;
         }
-        final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListPasteLinksHint), null);
+        final EditTextBoldCursor editText = dialogField(context, getString(R.string.ProxyListPasteLinksHint), null);
         editText.setSingleLine(false);
         editText.setMinLines(2);
         editText.setMaxLines(6);
@@ -255,7 +255,8 @@ public final class ProxyRowMenu {
                 : LocaleController.formatString(R.string.ProxyListAddedToCount, n, ProxyListsController.displayTitle(list))).show();
     }
 
-    private static EditTextBoldCursor nameField(Context context, String hint, String value) {
+    /** A text field for a dialog, in the style of Telegram's own (the folder name, the link name). */
+    public static EditTextBoldCursor dialogField(Context context, String hint, String value) {
         final EditTextBoldCursor editText = new EditTextBoldCursor(context);
         editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         ThemeBind.textColor(editText, Theme.key_dialogTextBlack);
@@ -287,7 +288,7 @@ public final class ProxyRowMenu {
         if (context == null) {
             return;
         }
-        final EditTextBoldCursor editText = nameField(context, getString(R.string.ProxyListNameHint), name);
+        final EditTextBoldCursor editText = dialogField(context, getString(R.string.ProxyListNameHint), name);
         final String listName = listId != null ? ProxyListsController.nameIn(info, listId) : null;
         nameDialog(context, getString(R.string.ProxyListRenameTitle), editText, getString(R.string.Save), text -> {
             // Empty clears it: the list's name or the address comes back. Saved as the list's own name, the proxy
