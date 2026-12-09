@@ -23,6 +23,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.utils.proxy.ProxySettings;
 
@@ -32,7 +33,7 @@ import org.telegram.utils.proxy.ProxySettings;
  * the row, in the status's color, so a long list reads at a glance (REVIEW R125). Status follows the live ProxyInfo
  * fields that the check scheduler sets.
  */
-public class ProxyRowCell extends FrameLayout implements Theme.Colorable {
+public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOptions.ScrimView {
 
     private final TextView textView;
     private final TextView valueTextView;

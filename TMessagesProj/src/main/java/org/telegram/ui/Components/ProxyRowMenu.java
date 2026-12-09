@@ -23,6 +23,7 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.ProxySettingsActivity;
 import org.telegram.utils.proxy.lists.Limits;
 import org.telegram.utils.proxy.lists.ListMerger;
@@ -37,6 +38,32 @@ import java.util.List;
  */
 public final class ProxyRowMenu {
 
+    /** The corners of Telegram's list sections (RecyclerListView.setSections, SectionsLinearLayout). */
+    private static final int SECTION_RADIUS_DP = 16;
+
+    /**
+     * A menu on a row of a rounded section. Above the dim the row is drawn alone, without its section's corners (the
+     * section draws or masks them), so it showed as a square white cut-out. A row that is an {@link ItemOptions.ScrimView}
+     * lifts as a rounded card instead, its corners rounding in with the dim, as Telegram's news cards do (NewsActivity).
+     */
+    public static ItemOptions rowOptions(BaseFragment fragment, View row) {
+        final ItemOptions options = ItemOptions.makeOptions(fragment, row);
+        if (row instanceof ItemOptions.ScrimView) {
+            options.setRoundRadius(AndroidUtilities.dp(SECTION_RADIUS_DP));
+        }
+        return options;
+    }
+
+    /**
+     * Telegram's settings row, liftable by {@link #rowOptions}. ScrimView's defaults are what ItemOptions does for any
+     * view (its own bounds, drawn as it is), so only the rounded clip changes.
+     */
+    public static class MenuRowCell extends TextSettingsCell implements ItemOptions.ScrimView {
+        public MenuRowCell(Context context) {
+            super(context);
+        }
+    }
+
     private ProxyRowMenu() {
     }
 
@@ -48,7 +75,7 @@ public final class ProxyRowMenu {
         final String name = ProxyListsController.displayName(info, listId);
         final boolean pinned = ProxyListsController.isPinned(info);
         final boolean current = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
-        ItemOptions.makeOptions(fragment, row)
+        rowOptions(fragment, row)
                 .addIf(!current, R.drawable.msg_link, getString(R.string.ConnectingConnectProxy), connect)
                 .add(R.drawable.msg_edit, getString(R.string.Rename), () -> rename(fragment, info, name, listId))
                 .add(pinned ? R.drawable.msg_unpin : R.drawable.msg_pin, getString(pinned ? R.string.ProxyListUnpin : R.string.ProxyListPin), () -> {
@@ -181,7 +208,7 @@ public final class ProxyRowMenu {
         if (fragment == null || fragment.getParentActivity() == null || listId == null) {
             return;
         }
-        ItemOptions.makeOptions(fragment, anchor)
+        rowOptions(fragment, anchor)
                 .add(R.drawable.msg_link, getString(R.string.ProxyListPasteLinks), () -> askLinks(fragment, listId))
                 .add(R.drawable.msg_edit, getString(R.string.ProxyListEnterManually), () -> enterManually(fragment, listId))
                 .show();

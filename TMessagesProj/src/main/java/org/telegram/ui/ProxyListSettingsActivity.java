@@ -189,6 +189,7 @@ public class ProxyListSettingsActivity extends BaseFragment {
         linkCell.editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         linkCell.editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
         linkCell.setText(savedLink);
+        linkCell.editText.setSelection(0); // its start, the host, says which list it is (setText puts the cursor at the end)
         layout.addView(linkCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         linkInfoCell = new TextInfoPrivacyCell(context);
         linkInfoCell.setText(getString(manual ? R.string.ProxyListLinkInfoManual : R.string.ProxyListLinkInfoUrl));
@@ -208,7 +209,7 @@ public class ProxyListSettingsActivity extends BaseFragment {
             updateDone(true);
         });
         updates.addView(autoUpdateCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        intervalCell = new TextSettingsCell(context);
+        intervalCell = new ProxyRowMenu.MenuRowCell(context); // its menu lifts it as a rounded card
         selectorBackground(intervalCell);
         intervalCell.setOnClickListener(this::showIntervals);
         updates.addView(intervalCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -339,7 +340,7 @@ public class ProxyListSettingsActivity extends BaseFragment {
         if (!autoUpdate) {
             return;
         }
-        final ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        final ItemOptions options = ProxyRowMenu.rowOptions(this, anchor);
         final boolean custom = intervalMinutes > 0 && !isPreset(intervalMinutes);
         boolean customShown = false;
         for (int minutes : INTERVALS) {

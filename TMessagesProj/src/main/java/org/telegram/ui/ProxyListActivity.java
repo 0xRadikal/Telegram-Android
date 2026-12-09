@@ -1840,7 +1840,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     view = new ShadowSectionCell(mContext);
                     break;
                 case VIEW_TYPE_TEXT_SETTING:
-                    view = new TextSettingsCell(mContext);
+                    view = new ProxyRowMenu.MenuRowCell(mContext); // Add Proxy's menu lifts it as a rounded card
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
                 case VIEW_TYPE_HEADER:

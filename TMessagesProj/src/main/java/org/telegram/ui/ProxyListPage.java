@@ -898,7 +898,7 @@ public class ProxyListPage extends FrameLayout {
                 case ROW_REMOVE:
                 case ROW_ADD:
                 default:
-                    view = new TextSettingsCell(context);
+                    view = new ProxyRowMenu.MenuRowCell(context); // a menu lifts it as a rounded card
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
             }
