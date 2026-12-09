@@ -328,6 +328,9 @@ public class ProxyListPage extends FrameLayout {
             colorKey = Theme.key_windowBackgroundWhiteBlueText4;
         }
         ThemeBind.textColor(cell.getTextView(), colorKey);
+        // The value follows the title: grey with nothing to tap yet or while connecting, else Telegram's value blue.
+        ThemeBind.textColor(cell.getValueTextView(), colorKey == Theme.key_windowBackgroundWhiteGrayText2
+                ? Theme.key_windowBackgroundWhiteGrayText2 : Theme.key_windowBackgroundWhiteValueText);
         cell.setTextAndValue(getString(textRes), value, true);
     }
 

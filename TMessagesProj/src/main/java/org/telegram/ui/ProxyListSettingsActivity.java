@@ -391,7 +391,8 @@ public class ProxyListSettingsActivity extends BaseFragment {
         container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 0));
         final AlertDialog dialog = new AlertDialog.Builder(context, getResourceProvider())
                 .setTitle(getString(R.string.ProxyListUpdateEvery))
-                .setMessage(LocaleController.formatString(R.string.ProxyListIntervalCustomInfo, Limits.MIN_UPDATE_MINUTES, Limits.MAX_UPDATE_MINUTES))
+                .setMessage(LocaleController.formatString(R.string.ProxyListIntervalCustomInfo, Limits.MIN_UPDATE_MINUTES,
+                        Limits.MAX_UPDATE_MINUTES, duration(Limits.MAX_UPDATE_MINUTES)))
                 .setView(container)
                 .setPositiveButton(getString(R.string.Done), (d, which) -> {
                     final int minutes = Utilities.parseInt(editText.getText());
