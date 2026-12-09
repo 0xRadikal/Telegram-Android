@@ -94,6 +94,8 @@ def shell_timed(cmd, timeout=60):
     out = shell(f'date +{fmt}; {cmd}', timeout=timeout)
     first, _, rest = out.partition('\n')
     first = first.strip()
+    if not first.isdigit():  # runs 48350942843, 48360636112: the emulator process had died
+        raise RuntimeError('adb lost the emulator: `date` returned %r' % first[:80])
     ms = int(first) // 1_000_000 if NANO_DATE else int(first) * 1000 + 500
     return ms, rest
 
