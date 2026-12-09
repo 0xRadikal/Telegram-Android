@@ -1277,8 +1277,19 @@ def scenario_usetoggle(state, lc):
     r['list_added'] = add_via_sheet(LIST_LINK, 'use-add')
     time.sleep(2)
     r['enabled_before'] = pref(read_prefs()[1], 'boolean', 'proxy_enabled')
-    open_proxy_screen()
-    time.sleep(3)
+    # Before login Telegram shows the proxy button only with a proxy on, or while it cannot connect
+    # (LoginActivity.updateProxyButton, after 5 s): lists added and no proxy chosen, so the network is cut for a
+    # moment, as on a blocked network, which is where people meet this screen.
+    r['airplane'] = airplane(True)
+    opened = None
+    for _ in range(6):
+        time.sleep(2)
+        opened = open_proxy_screen()
+        if opened is not None:
+            break
+    airplane(False)
+    r['proxy_screen_opened'] = opened is not None
+    time.sleep(4)
     nodes = ui_nodes()
     screenshot('71-use-proxy-off')
     r['switch_before'] = switch_checked(nodes, 'Use Proxy')
@@ -1308,11 +1319,13 @@ def scenario_usetoggle(state, lc):
     time.sleep(3)
     tap_tab('Raydikalx Top 100')
     page_to_top()
-    # No new sweep within 10 minutes (§5.4): "Connect to the fastest" comes once the rows on screen are checked.
-    seen_soon(lambda x: 'to the fastest' in x, 25)
-    tap_label('Connect to the fastest', 'Connected to the fastest', attempts=2)
-    time.sleep(4)
+    # A proxy of the list, not of My Proxies, in use: the first row of its tab (its title is its address).
+    row = next((n for n in ui_nodes() if ADDR_RX.match((n['text'] or '').strip()) and n['b'][1] > SCREEN[1] * 0.25), None)
+    if row is not None:
+        tap_timed(row)
+        time.sleep(4)
     r['current_list_proxy'] = current_key()
+    r['list_proxy_in_use'] = row is not None and r['current_list_proxy'] != 'None:None:' and 'own' not in r['current_list_proxy']
     tap_tab('My Proxies')
     deleted = False
     for _ in range(5):
