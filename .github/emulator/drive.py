@@ -800,7 +800,7 @@ def scenario_ui(state, lc):
     r['my_ping_chips'] = len([x for x in texts_now() if PING_RX.match(x)])
     found['ping on My Proxies rows'] = r['my_ping_chips'] > 0  # R138
     found['swipe to My Proxies'] = (r['selected_after_swipe'] or '').startswith('My Proxies')
-    # "+ New List": a list of one's own, then its tab menu: Rename, Remove.
+    # "+ New List": a list of one's own, then its tab menu: Edit List (the list's settings screen, R140), Remove.
     if tap_tab('New List', name='29-no-new-tab') is not None:
         screenshot('29-new-list-menu')
         expect_texts(found, ['Add Proxy List', 'Create a List'])
@@ -838,7 +838,9 @@ def scenario_ui(state, lc):
                 time.sleep(1)
                 tap_label('Save', attempts=2, exact=True)
                 time.sleep(2.5)
-            r['renamed_tab'] = (tab_node(ui_nodes(), 'Temp Two') or {}).get('desc')
+            renamed = tab_node(ui_nodes(), 'Temp Two')
+            r['renamed_tab'] = (renamed or {}).get('desc')
+            r['renamed'] = renamed is not None
             screenshot('32-renamed-tab')
         if long_press_tab('Temp Two') is not None and tap_label('Remove List', attempts=2, exact=True) is not None:
             time.sleep(1.5)
@@ -870,7 +872,7 @@ def scenario_ui(state, lc):
     # The url list's tab menu has Update Now.
     if long_press_tab('Raydikalx Top 100') is not None:
         screenshot('37-url-tab-menu')
-        r['url_tab_menu'] = [x for x in texts_now() if x in ('Update Now', 'Share', 'Rename List', 'Remove List')]
+        r['url_tab_menu'] = [x for x in texts_now() if x in ('Update Now', 'Share', 'Edit List', 'Remove List')]
         shell('input keyevent KEYCODE_BACK')
         time.sleep(1)
     stop_recording(rec, 'tabs')
@@ -887,7 +889,7 @@ def scenario_ui(state, lc):
     tap_tab('Raydikalx Top 100')
     r['found'] = found
     r['missing'] = [k for k, v in found.items() if not v]
-    flags = [r.get(k) for k in ('new_tab_selected', 'removed_tab_gone', 'open_list_selected', 'empty_name_refused')]
+    flags = [r.get(k) for k in ('new_tab_selected', 'removed_tab_gone', 'open_list_selected', 'empty_name_refused', 'renamed')]
     step('ui', ok=not r['missing'] and all(f is True for f in flags), **r)
     return state
 
@@ -1464,6 +1466,40 @@ def mine_state():
     return mine, my
 
 
+def mine_state_when(pred, seconds):
+    """mine_state() once pred(mine, my) holds, or the last one read after `seconds` (a download takes its time)."""
+    end = time.time() + seconds
+    while True:
+        mine, my = mine_state()
+        if pred(mine, my) or time.time() > end:
+            return mine, my
+        time.sleep(1.5)
+
+
+def hosts(l):
+    return [m.get('id', '').split('|')[1] for m in (l or {}).get('members', [])]
+
+
+def same_connection(a, b):
+    return a['enabled'] == b['enabled'] and (not a['enabled'] or proxy_key(a) == proxy_key(b))
+
+
+def restore_connection(before, name):
+    """Puts back the connection a step changed (Telegram's proxy form connects to a proxy it adds): the same proxy,
+    by its link, or no proxy. True when the saved settings match `before` again."""
+    if same_connection(current_proxy(read_prefs()[1]), before):
+        return True
+    if before['enabled'] and before.get('ip'):
+        q = f"server={before['ip']}&port={before['port']}"
+        connect_link(f"tg://proxy?{q}&secret={before['secret']}" if before.get('secret') else f"tg://socks?{q}", name)
+    else:
+        tap_tab('My Proxies')
+        page_to_top()
+        tap_label('Use Proxy', attempts=2, exact=True)
+    time.sleep(2)
+    return same_connection(current_proxy(read_prefs()[1]), before)
+
+
 def scenario_listedit(state, lc):
     """R140-R142: a list of one's own filled by pasted links (words around them), then given a link: it becomes a
     subscription and the proxies added by hand move to My Proxies; its updates set to every 15 minutes and auto-switch
@@ -1493,8 +1529,36 @@ def scenario_listedit(state, lc):
             time.sleep(2)
     screenshot('92-mine-filled')
     mine, my = mine_state()
-    r['mine_members'] = [m.get('id', '').split('|')[1] for m in (mine or {}).get('members', [])]
+    r['mine_members'] = hosts(mine)
     r['pasted_two'] = sorted(r['mine_members']) == ['mine1.invalid', 'mine2.invalid']
+    # R141: "Enter Manually" is Telegram's own proxy form; what it saves joins this list, not My Proxies. The form
+    # connects to the proxy it adds (as it does from My Proxies), so the connection before is put back afterwards.
+    before = current_proxy(read_prefs()[1])
+    if tap_label('Add Proxy', attempts=2, exact=True) is not None and tap_label('Enter Manually', attempts=2, exact=True) is not None:
+        time.sleep(2)
+        fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]
+        r['manual_form_fields'] = len(fields)
+        if len(fields) >= 2:
+            tap_timed(fields[0])  # Server
+            time.sleep(0.8)
+            shell('input text mine3.invalid')
+            time.sleep(0.8)
+            fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]  # the keyboard may have moved them
+            tap_timed(fields[1])  # Port (0 in an empty form; Save stays off until it is not)
+            time.sleep(0.8)
+            shell('input keyevent KEYCODE_MOVE_END')
+            for _ in range(4):
+                shell('input keyevent KEYCODE_DEL')
+            shell('input text 1080')
+            time.sleep(0.8)
+            screenshot('92a-enter-manually')
+            tap_label('Save', attempts=2, exact=True)
+            time.sleep(2.5)
+    mine, my = mine_state_when(lambda a, b: 'mine3.invalid' in hosts(a), 6)
+    r['manual_members'] = hosts(mine)
+    r['manual_joined'] = 'mine3.invalid' in r['manual_members'] and 'mine3.invalid' not in hosts(my)
+    r['connection_restored'] = restore_connection(before, '92b-restore-connection')
+    screenshot('92c-mine-three')
     # R140: a link turns it into a subscription; the two added by hand move to My Proxies.
     if tap_label('Edit', attempts=2, exact=True) is not None:
         time.sleep(2)
@@ -1508,13 +1572,12 @@ def scenario_listedit(state, lc):
             tap_label('Save', attempts=2, exact=True)
             time.sleep(1)
             r['fastest_at_once'] = next((x for x in texts_now() if x in ('Checking...', 'No answer') or x.endswith(' ms')), None)
-            time.sleep(6)
+    mine, my = mine_state_when(lambda a, b: hosts(a) == ['one.invalid'], 20)
     screenshot('94-mine-subscription')
-    mine, my = mine_state()
     r['mine_source'] = (mine or {}).get('sourceType')
-    r['mine_members_after'] = [m.get('id', '').split('|')[1] for m in (mine or {}).get('members', [])]
-    my_hosts = [m.get('id', '').split('|')[1] for m in (my or {}).get('members', [])]
-    r['hand_added_kept'] = 'mine1.invalid' in my_hosts and 'mine2.invalid' in my_hosts
+    r['mine_members_after'] = hosts(mine)
+    my_hosts = hosts(my)
+    r['hand_added_kept'] = all(h in my_hosts for h in ('mine1.invalid', 'mine2.invalid', 'mine3.invalid'))
     r['became_subscription'] = r['mine_source'] == 'url' and r['mine_members_after'] == ['one.invalid']
     # Updates every 15 minutes, and not for auto-switch.
     if tap_label('Edit', attempts=2, exact=True) is not None:
@@ -1534,20 +1597,39 @@ def scenario_listedit(state, lc):
     mine, my = mine_state()
     r['mine_settings'] = {k: (mine or {}).get(k) for k in ('autoUpdate', 'updateIntervalMinutes', 'autoSwitch')}
     r['settings_saved'] = r['mine_settings'] == {'autoUpdate': True, 'updateIntervalMinutes': 15, 'autoSwitch': False}
-    # R142: "Switch to the fastest" appears under Auto-switch.
+    # Automatic updates off: the interval stays (greyed out), for when they are turned on again.
+    if tap_label('Edit', attempts=2, exact=True) is not None:
+        time.sleep(2)
+        tap_label('Update automatically', attempts=2, exact=True)
+        time.sleep(0.8)
+        screenshot('96b-auto-update-off')
+        tap_label('Save', attempts=2, exact=True)
+        time.sleep(2)
+    mine, my = mine_state()
+    r['auto_update_off'] = {k: (mine or {}).get(k) for k in ('autoUpdate', 'updateIntervalMinutes')}
+    r['auto_update_off_saved'] = r['auto_update_off'] == {'autoUpdate': False, 'updateIntervalMinutes': 15}
+    # R142: "Switch to the fastest" appears under Auto-switch (whatever state Auto-switch was in, it is put back).
+    tap_tab('My Proxies')
     page_to_top()
-    if tap_label('Auto-switch proxies', attempts=2, exact=True) is not None:
+    was_on = rotation_on()[0]
+    if ensure_rotation_on():
         time.sleep(1.5)
         screenshot('97-switch-fastest-row')
         r['switch_fastest_row'] = 'Switch to the fastest' in texts_now()
-        tap_label('Switch to the fastest', attempts=2, exact=True)
-        time.sleep(1)
-        r['switch_fastest_pref'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
-        tap_label('Switch to the fastest', attempts=2, exact=True)  # back off
-        tap_label('Auto-switch proxies', attempts=2, exact=True)
-        time.sleep(1)
-    flags = [r.get(k) for k in ('pasted_two', 'became_subscription', 'hand_added_kept', 'settings_saved', 'switch_fastest_row')]
-    step('listedit', ok=all(f is True for f in flags) and r.get('switch_fastest_pref') == 'true', **r)
+        if tap_label('Switch to the fastest', attempts=2, exact=True) is not None:
+            time.sleep(1.2)
+            r['switch_fastest_on'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
+            tap_label('Switch to the fastest', attempts=2, exact=True)  # back off
+            time.sleep(1.2)
+            r['switch_fastest_off'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
+        if not was_on:
+            tap_label('Auto-switch proxies', attempts=2, exact=True)
+            time.sleep(1.2)
+            r['rotation_back_off'] = not rotation_on()[0]
+    flags = [r.get(k) for k in ('pasted_two', 'manual_joined', 'became_subscription', 'hand_added_kept', 'settings_saved',
+                                'auto_update_off_saved', 'switch_fastest_row', 'connection_restored')]
+    step('listedit', ok=all(f is True for f in flags) and r.get('switch_fastest_on') == 'true'
+         and r.get('switch_fastest_off') == 'false', **r)
     return state
 
 
