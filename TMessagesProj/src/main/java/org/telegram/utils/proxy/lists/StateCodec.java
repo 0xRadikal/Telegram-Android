@@ -46,6 +46,7 @@ public final class StateCodec {
             for (String m : l.mirrors) o.str(26, m);
             o.num(27, l.metaUpdateIntervalHours);
             o.num(28, l.retryNotBefore);
+            o.num(29, l.updateIntervalMinutes); o.bool(30, l.autoUpdate);
             o.end();
         }
         o.varint(s.memberships.size());
@@ -115,6 +116,8 @@ public final class StateCodec {
                         case 26: l.mirrors.add(in.str()); break;
                         case 27: l.metaUpdateIntervalHours = in.int32(); break;
                         case 28: l.retryNotBefore = in.num(); break;
+                        case 29: l.updateIntervalMinutes = in.int32(); break;
+                        case 30: l.autoUpdate = in.bool(); break;
                         default: in.skip(); break;
                     }
                 }

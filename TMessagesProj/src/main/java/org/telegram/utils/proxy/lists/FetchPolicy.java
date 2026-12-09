@@ -127,6 +127,15 @@ public final class FetchPolicy {
     }
 
     /**
+     * The update interval in minutes (REVIEW R140): the user's own choice if set (&gt; 0; at least 15 minutes, at most a
+     * week), else the list's profile-update-interval, else 6 hours. {@code userHours} is the older, hour-based field.
+     */
+    public static int intervalMinutes(int userMinutes, int userHours, int metaHours) {
+        if (userMinutes > 0) return Math.max(Limits.MIN_UPDATE_MINUTES, Math.min(Limits.MAX_UPDATE_MINUTES, userMinutes));
+        return intervalHours(userHours, metaHours) * 60;
+    }
+
+    /**
      * When the next automatic refresh is due. After failures the backoff counts from the last attempt;
      * otherwise the interval counts from the last success. A list never updated is due at once.
      */
@@ -136,10 +145,15 @@ public final class FetchPolicy {
 
     /** As above, and never before a server-requested time (Retry-After), unless that time is over a day away. */
     public static long nextDueAt(long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalHours, long retryNotBefore) {
+        return nextDueAtMinutes(lastUpdatedAt, lastAttemptAt, failStreak, intervalHours * 60, retryNotBefore);
+    }
+
+    /** {@link #nextDueAt}, with the interval in minutes. */
+    public static long nextDueAtMinutes(long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalMinutes, long retryNotBefore) {
         long due;
         if (failStreak > 0) due = lastAttemptAt + backoffMs(failStreak);
         else if (lastUpdatedAt <= 0) due = 0;
-        else due = lastUpdatedAt + intervalHours * HOUR;
+        else due = lastUpdatedAt + intervalMinutes * MINUTE;
         return retryNotBefore > due && retryNotBefore - due <= DAY ? retryNotBefore : due;
     }
 
@@ -149,9 +163,14 @@ public final class FetchPolicy {
     }
 
     public static boolean isDue(long now, long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalHours, long retryNotBefore) {
+        return isDueMinutes(now, lastUpdatedAt, lastAttemptAt, failStreak, intervalHours * 60, retryNotBefore);
+    }
+
+    /** {@link #isDue}, with the interval in minutes. */
+    public static boolean isDueMinutes(long now, long lastUpdatedAt, long lastAttemptAt, int failStreak, int intervalMinutes, long retryNotBefore) {
         long reference = failStreak > 0 ? lastAttemptAt : lastUpdatedAt;
         if (reference > now) return true;
-        return now >= nextDueAt(lastUpdatedAt, lastAttemptAt, failStreak, intervalHours, retryNotBefore);
+        return now >= nextDueAtMinutes(lastUpdatedAt, lastAttemptAt, failStreak, intervalMinutes, retryNotBefore);
     }
 
     /**

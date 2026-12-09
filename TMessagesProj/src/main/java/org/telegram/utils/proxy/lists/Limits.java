@@ -32,6 +32,9 @@ public final class Limits {
     public static final int MIN_UPDATE_HOURS = 1;
     public static final int MAX_UPDATE_HOURS = 168;
     public static final int DEFAULT_UPDATE_HOURS = 6;
+    /** The user's own update interval (REVIEW R140), in minutes: at least 15 minutes, at most a week. */
+    public static final int MIN_UPDATE_MINUTES = 15;
+    public static final int MAX_UPDATE_MINUTES = MAX_UPDATE_HOURS * 60;
     /** §5.4: failover tests this many best candidates before expanding. */
     public static final int FAILOVER_TOP_N = 8;
     /** §11.3 rule 5: sponsored tie-break band. */

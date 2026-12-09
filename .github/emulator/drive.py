@@ -1458,6 +1458,14 @@ def scenario_tapanim(state, lc):
     return state
 
 
+def type_text(text, chunk=30):
+    """Types text in pieces. In a field where the keyboard composes words, one long `input text` lost its end: 100 of
+    173 characters arrived in run 48277643647 (91-paste-links.png), and the app rightly found the one complete link."""
+    for i in range(0, len(text), chunk):
+        shell("input text '" + text[i:i + chunk].replace(' ', '%s') + "'")
+        time.sleep(0.4)
+
+
 def mine_state():
     """The list called Mine, and My Proxies, from the app's own saved state."""
     st = dump_state(read_prefs()[1], 'listedit')
@@ -1513,20 +1521,30 @@ def scenario_listedit(state, lc):
         time.sleep(2.5)
     page_to_top()
     r['mine_tab'] = (tab_node(ui_nodes(), 'Mine') or {}).get('desc')
-    if tap_label('Add Proxy', attempts=2, exact=True) is not None:  # R141
+    zeros = '0' * 32
+    links = ['tg://proxy?server=mine1.invalid&port=443&secret=dd' + zeros, 'tg://proxy?server=mine2.invalid&port=444&secret=dd' + zeros]
+    for attempt in range(2):  # R141: two links in words, as in a forwarded message
+        if tap_label('Add Proxy', attempts=2, exact=True) is None:
+            break
         time.sleep(1.2)
         screenshot('90-add-proxy-menu')
         r['add_menu'] = [x for x in texts_now() if x in ('Paste Links', 'Enter Manually')]
-        if tap_label('Paste Links', attempts=2, exact=True) is not None:
-            time.sleep(1.5)
-            zeros = '0' * 32
-            shell("input text 'two%stg://proxy?server=mine1.invalid&port=443&secret=dd" + zeros
-                  + "%sand%stg://proxy?server=mine2.invalid&port=444&secret=dd" + zeros + "'")
-            time.sleep(1)
-            screenshot('91-paste-links')
+        if tap_label('Paste Links', attempts=2, exact=True) is None:
+            break
+        time.sleep(1.5)
+        type_text('two ' + links[0] + ' and ' + links[1])
+        time.sleep(1)
+        field = next((n for n in ui_nodes() if n['cls'].endswith('EditText')), None)
+        r['paste_field_chars'] = len((field or {}).get('text') or '')
+        r['paste_typed_whole'] = all(x in ((field or {}).get('text') or '') for x in links)
+        screenshot('91-paste-links')
+        if r['paste_typed_whole']:
             tap_label('Add', attempts=2, exact=True)
             r['links_added_seen'] = seen_soon(lambda x: 'added to Mine' in x, 5)  # information only
             time.sleep(2)
+            break
+        tap_label('Cancel', attempts=2, exact=True)  # the typing lost characters (a tool problem): again
+        time.sleep(1.5)
     screenshot('92-mine-filled')
     mine, my = mine_state()
     r['mine_members'] = hosts(mine)
@@ -1571,7 +1589,8 @@ def scenario_listedit(state, lc):
             screenshot('93-edit-link')
             tap_label('Save', attempts=2, exact=True)
             time.sleep(1)
-            r['fastest_at_once'] = next((x for x in texts_now() if x in ('Checking...', 'No answer') or x.endswith(' ms')), None)
+            # a TextSettingsCell reads as "text\nvalue" (onInitializeAccessibilityNodeInfo); information only
+            r['fastest_at_once'] = next((x for x in texts_now() if 'to the fastest\n' in x), None)
     mine, my = mine_state_when(lambda a, b: hosts(a) == ['one.invalid'], 20)
     screenshot('94-mine-subscription')
     r['mine_source'] = (mine or {}).get('sourceType')
@@ -1597,9 +1616,28 @@ def scenario_listedit(state, lc):
     mine, my = mine_state()
     r['mine_settings'] = {k: (mine or {}).get(k) for k in ('autoUpdate', 'updateIntervalMinutes', 'autoSwitch')}
     r['settings_saved'] = r['mine_settings'] == {'autoUpdate': True, 'updateIntervalMinutes': 15, 'autoSwitch': False}
-    # Automatic updates off: the interval stays (greyed out), for when they are turned on again.
+    # "Custom": any number of minutes from 15 to 7 days (5 is refused and the dialog stays); then automatic updates off:
+    # the interval stays (greyed out), for when they are turned on again.
     if tap_label('Edit', attempts=2, exact=True) is not None:
         time.sleep(2)
+        if tap_label('Update every', attempts=2, exact=True) is not None and tap_label('Custom', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            for _ in range(5):
+                shell('input keyevent KEYCODE_DEL')
+            shell('input text 5')
+            time.sleep(0.6)
+            tap_label('Done', attempts=2, exact=True)
+            time.sleep(1.2)
+            r['custom_5_refused'] = any(x.startswith('Minutes between updates') for x in texts_now())
+            screenshot('96c-custom-refused')
+            shell('input keyevent KEYCODE_DEL')
+            shell('input text 45')
+            time.sleep(0.6)
+            tap_label('Done', attempts=2, exact=True)
+            time.sleep(1.2)
+            r['custom_row'] = next((x for x in texts_now() if x.startswith('Update every\n')), None)
+            r['custom_set'] = r['custom_row'] == 'Update every\n45 minutes'
+            screenshot('96d-custom-45')
         tap_label('Update automatically', attempts=2, exact=True)
         time.sleep(0.8)
         screenshot('96b-auto-update-off')
@@ -1607,7 +1645,7 @@ def scenario_listedit(state, lc):
         time.sleep(2)
     mine, my = mine_state()
     r['auto_update_off'] = {k: (mine or {}).get(k) for k in ('autoUpdate', 'updateIntervalMinutes')}
-    r['auto_update_off_saved'] = r['auto_update_off'] == {'autoUpdate': False, 'updateIntervalMinutes': 15}
+    r['auto_update_off_saved'] = r['auto_update_off'] == {'autoUpdate': False, 'updateIntervalMinutes': 45}
     # R142: "Switch to the fastest" appears under Auto-switch (whatever state Auto-switch was in, it is put back).
     tap_tab('My Proxies')
     page_to_top()
@@ -1627,7 +1665,8 @@ def scenario_listedit(state, lc):
             time.sleep(1.2)
             r['rotation_back_off'] = not rotation_on()[0]
     flags = [r.get(k) for k in ('pasted_two', 'manual_joined', 'became_subscription', 'hand_added_kept', 'settings_saved',
-                                'auto_update_off_saved', 'switch_fastest_row', 'connection_restored')]
+                                'custom_5_refused', 'custom_set', 'auto_update_off_saved', 'switch_fastest_row',
+                                'connection_restored')]
     step('listedit', ok=all(f is True for f in flags) and r.get('switch_fastest_on') == 'true'
          and r.get('switch_fastest_off') == 'false', **r)
     return state

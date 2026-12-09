@@ -13,7 +13,8 @@ import java.util.Set;
  * (ConnectionsManager.checkProxy) for the ids that {@link #dispatch} returns and reports back with {@link #finished}.
  * <ul>
  *   <li>Priorities: failover first, then rows the user can see, then background sweeps. FIFO inside a priority.</li>
- *   <li>At most {@link #MAX_IN_FLIGHT} checks at once (the native client runs 4 proxy connections).</li>
+ *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
+ *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session.</li>
  *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
  *   <li>A result younger than 2 minutes is reused unless the user asked ("Test all").</li>
  * </ul>
@@ -23,7 +24,13 @@ public final class CheckQueue {
 
     public enum Priority { FAILOVER, VISIBLE, SWEEP }
 
+    /** tgnet without the engine: Defines.h PROXY_CONNECTIONS_COUNT. More would wait in tgnet's own queue, ahead of failover. */
     public static final int MAX_IN_FLIGHT = 4;
+    /**
+     * tgnet's MTProto engine: each check is a new session with no native slot (ConnectionsManagerEngine.cpp
+     * engineCheckProxy), so a whole failover batch (8, {@link ProxyHealth#failoverBatches}) runs at once.
+     */
+    public static final int MAX_IN_FLIGHT_ENGINE = 8;
     public static final long FRESH_MS = 2 * 60_000L;
 
     private static final class Item {
@@ -38,9 +45,22 @@ public final class CheckQueue {
         }
     }
 
+    private final int maxInFlight;
     private final Map<String, Item> queued = new LinkedHashMap<>();
     private final Set<String> inFlight = new HashSet<>();
     private final Set<String> webInFlight = new HashSet<>();
+
+    public CheckQueue() {
+        this(MAX_IN_FLIGHT);
+    }
+
+    /** @param maxInFlight checks at once: {@link #MAX_IN_FLIGHT}, or {@link #MAX_IN_FLIGHT_ENGINE} with the engine */
+    public CheckQueue(int maxInFlight) {
+        if (maxInFlight < 1) throw new IllegalArgumentException("maxInFlight < 1");
+        this.maxInFlight = maxInFlight;
+    }
+
+    public int maxInFlight() { return maxInFlight; }
 
     /**
      * Asks for a check.
@@ -68,7 +88,7 @@ public final class CheckQueue {
     /** The ids to start now, best first. They count as in flight until {@link #finished}. */
     public List<String> dispatch() {
         List<String> start = new ArrayList<>();
-        while (inFlight.size() < MAX_IN_FLIGHT) {
+        while (inFlight.size() < maxInFlight) {
             Item next = null;
             for (Item item : queued.values()) {
                 if (item.web && !webInFlight.isEmpty()) continue;           // WEB: one at a time
