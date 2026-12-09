@@ -1620,7 +1620,7 @@ def scenario_listedit(state, lc):
     # the interval stays (greyed out), for when they are turned on again.
     if tap_label('Edit', attempts=2, exact=True) is not None:
         time.sleep(2)
-        if tap_label('Update every', attempts=2, exact=True) is not None and tap_label('Custom', attempts=2, exact=True) is not None:
+        if tap_label('Update every', attempts=2, exact=True) is not None and tap_label('Custom…', 'Custom', attempts=2, exact=True)  # 'Custom' before 6c39c2a is not None:
             time.sleep(1.5)
             for _ in range(5):
                 shell('input keyevent KEYCODE_DEL')
