@@ -1363,6 +1363,61 @@ def scenario_usetoggle(state, lc):
     return state
 
 
+def press_shot(n, name, hold=0.18):
+    """Holds a finger on a row and photographs it while it is down (no long press, no click: cancelled after)."""
+    if n is None:
+        log('press target not found:', name)
+        return False
+    x, y = center(n)
+    shell(f'input motionevent DOWN {x} {y}')
+    time.sleep(hold)
+    screenshot(name)
+    shell(f'input motionevent CANCEL {x} {y}')
+    time.sleep(0.8)
+    return True
+
+
+def scenario_presshold(state, lc):
+    """Diagnostic: the pressed look of rows in the sectioned lists (owner's phone: a band above the card), Telegram's
+    own rows next to ours, and the tab strip with four tabs (owner's phone: the first tab cut at the edge)."""
+    r = {}
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    r['fastest_seen'] = seen_soon(lambda x: 'to the fastest' in x, 60) is not None
+    page_to_top()
+    nodes = ui_nodes()
+    screenshot('80-before-press')
+    r['fastest_row'] = press_shot(find(nodes, 'to the fastest'), '81-press-fastest')
+    r['use_proxy_row'] = press_shot(find(nodes, 'Use Proxy', exact=True), '82-press-use-proxy')
+    row = next((n for n in nodes if ADDR_RX.match((n['text'] or '').strip()) and n['b'][1] > SCREEN[1] * 0.3), None)
+    r['proxy_row'] = press_shot(row, '83-press-proxy-row', hold=0.12)
+    shell('input keyevent KEYCODE_BACK')  # in case a long press opened the menu
+    time.sleep(1)
+    tap_tab('My Proxies')
+    page_to_top()
+    nodes = ui_nodes()
+    my = next((n for n in nodes if ADDR_RX.match((n['text'] or '').strip())), None)
+    r['my_row'] = press_shot(my, '84-press-my-proxies-row', hold=0.12)
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(1)
+    r['add_proxy_row'] = press_shot(find(ui_nodes(), 'Add Proxy', exact=True), '85-press-add-proxy')
+    # Four tabs, as on the owner's phone: a short list of one's own between My Proxies and the list.
+    if tap_tab('New List') is not None and tap_label('Create a List', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        shell('input text fr')
+        time.sleep(0.8)
+        tap_label('Create', attempts=2, exact=True)
+        time.sleep(2.5)
+    tap_tab('Raydikalx Top 100')
+    time.sleep(2)
+    screenshot('86-four-tabs-list-selected')
+    tap_tab('My Proxies')
+    time.sleep(2)
+    screenshot('87-four-tabs-my-selected')
+    step('presshold', ok=True, **r)
+    return state
+
+
 def scenario_rtl(state, lc):
     """M4 quality: the new screens right to left. Arabic is a built-in language of Telegram (LocaleController:
     builtIn, isRtl) chosen at start from mainconfig's "language"; the new strings stay English, the layout flips."""
@@ -1620,6 +1675,8 @@ def main():
             state = scenario_rtl(state, lc)
         if 'usetoggle' in SCENARIOS:
             state = scenario_usetoggle(state, lc)
+        if 'presshold' in SCENARIOS:
+            state = scenario_presshold(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
