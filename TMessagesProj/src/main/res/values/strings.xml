@@ -12226,7 +12226,7 @@
     <string name="ProxyListNameHeader">Name</string>
     <string name="ProxyListNameEmpty">Enter a name for the list</string>
     <string name="ProxyListLinkHeader">Link</string>
-    <string name="ProxyListLinkHint">https://… (optional)</string>
+    <string name="ProxyListLinkFieldHint">https://… (optional)</string>
     <string name="ProxyListLinkInfoManual">With a link, the list updates itself from that address. The proxies you added by hand move to My Proxies.</string>
     <string name="ProxyListLinkInfoUrl">Telegram downloads the list from this address. Without a link, it becomes a list of your own and keeps its proxies.</string>
     <string name="ProxyListLinkInvalid">Enter the list\'s https address, or a proxy list link</string>

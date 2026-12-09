@@ -172,7 +172,7 @@ public class ProxyListSettingsActivity extends BaseFragment {
 
         // Link
         layout.addView(header(context, getString(R.string.ProxyListLinkHeader)));
-        linkCell = new EditTextCell(context, getString(R.string.ProxyListLinkHint), false, false, -1, getResourceProvider()) {
+        linkCell = new EditTextCell(context, getString(R.string.ProxyListLinkFieldHint), false, false, -1, getResourceProvider()) {
             @Override
             protected void onTextChanged(CharSequence newText) {
                 super.onTextChanged(newText);
