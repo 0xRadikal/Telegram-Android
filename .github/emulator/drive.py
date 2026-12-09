@@ -1308,6 +1308,8 @@ def scenario_usetoggle(state, lc):
     time.sleep(3)
     tap_tab('Raydikalx Top 100')
     page_to_top()
+    # No new sweep within 10 minutes (§5.4): "Connect to the fastest" comes once the rows on screen are checked.
+    seen_soon(lambda x: 'to the fastest' in x, 25)
     tap_label('Connect to the fastest', 'Connected to the fastest', attempts=2)
     time.sleep(4)
     r['current_list_proxy'] = current_key()
