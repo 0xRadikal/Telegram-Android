@@ -30,6 +30,11 @@ public final class ListMerger {
         public final List<String> delete = new ArrayList<>();
         /** Dropped identities with no list left that survive in My Proxies (pinned or current), marked "removed from list". */
         public final List<String> moveToMyProxies = new ArrayList<>();
+        /**
+         * Round 12: pinned members the source no longer has. They stay in this list, marked "removed from list": a pin
+         * means "keep it here" (before, they moved to My Proxies and the owner found them gone from the list).
+         */
+        public final List<String> keepPinned = new ArrayList<>();
         /** True if nothing may change (unusable document). */
         public boolean noop;
     }
@@ -73,9 +78,26 @@ public final class ListMerger {
         }
         for (String id : members) {
             if (freshIds.contains(id)) continue;
+            if (pinned.contains(id)) {
+                plan.keepPinned.add(id);                           // round 12: a pinned proxy stays where it was pinned
+                continue;
+            }
             drop(plan, id, listId, listsOfProxy, pinned, currentProxy);
         }
         return plan;
+    }
+
+    /**
+     * Round 12: a list's entries without the proxies the user deleted from it (ListInfo.deleted), so its updates do
+     * not bring them back. Order is kept; the input is not changed.
+     */
+    public static List<String> withoutDeleted(List<String> freshInOrder, Set<String> deleted) {
+        if (deleted == null || deleted.isEmpty()) return freshInOrder;
+        List<String> out = new ArrayList<>(freshInOrder.size());
+        for (String id : freshInOrder) {
+            if (!deleted.contains(id)) out.add(id);
+        }
+        return out;
     }
 
     /** The entries an update may apply under the total cap, and how many new ones did not fit (SPEC §5.2). */
@@ -123,8 +145,8 @@ public final class ListMerger {
     }
 
     /**
-     * Removing a whole list (the user deletes it): every membership ends, with the same rules as an entry that left
-     * the source. Proxies that are also in another list stay; pinned and current ones move to My Proxies.
+     * Removing a whole list (the user deletes it): every membership ends. Proxies that are also in another list stay;
+     * pinned and current ones move to My Proxies (here a pinned one cannot stay where it was: the list is gone).
      */
     public static Plan planRemoval(String listId, Collection<String> currentMembers,
                                    Map<String, Set<String>> listsOfProxy, Set<String> pinned, String currentProxy) {

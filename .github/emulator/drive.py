@@ -519,14 +519,50 @@ def rotation_on():
     return pref(out, 'boolean', 'proxyRotationEnabled') == 'true', pref(out, 'int', 'proxyRotationTimeout')
 
 
+AUTO_SWITCH = 'Auto-switch proxies'
+
+
+def autoswitch_cell(nodes):
+    """The Auto-switch row: round 12 makes it Telegram's notification row, described as "title\nvalue" (the widest
+    node that starts with its title); before, a switch row."""
+    best = None
+    for n in nodes:
+        d = n['desc'] or n['text'] or ''
+        if d.startswith(AUTO_SWITCH) and (best is None or n['b'][2] - n['b'][0] > best['b'][2] - best['b'][0]):
+            best = n
+    return best
+
+
+def autoswitch_value(nodes=None):
+    n = autoswitch_cell(ui_nodes() if nodes is None else nodes)
+    d = (n['desc'] or '') if n else ''
+    return d.split('\n', 1)[1] if '\n' in d else None
+
+
+def tap_autoswitch(on_switch):
+    """Round 12: the row's switch (its end) turns it on or off; the rest of the row opens its menu."""
+    n = autoswitch_cell(ui_nodes())
+    if n is None:
+        return None
+    x1, y1, x2, y2 = n['b']
+    x = x2 - 60 if on_switch != RTL[0] else x1 + (x2 - x1) // 3
+    if RTL[0] and on_switch:
+        x = x1 + 60
+    ms, _ = shell_timed(f'input tap {x} {(y1 + y2) // 2}')
+    return ms
+
+
 def ensure_rotation_on():
     if rotation_on()[0]:
         return True
     for a in range(3):
         nodes = ui_nodes()
-        n = find(nodes, 'Auto-switch proxies')
+        n = autoswitch_cell(nodes)
         if n:
-            tap_timed(n)
+            if '\n' in (n['desc'] or ''):
+                tap_autoswitch(True)  # round 12: its switch, at the end of the row
+            else:
+                tap_timed(n)
             time.sleep(1.5)
             if rotation_on()[0]:
                 return True
@@ -1001,6 +1037,9 @@ def scenario_menu(state, lc):
                     time.sleep(1)
                     pins = [k for k, v in dump_state(read_prefs()[1], 'menu-pinned').get('proxies', {}).items() if v.get('pinned')]
                     r['h7_pinned_saved'] = len(pins) == 1
+                    # Round 12: a pinned row moves to the top of its list, and the list scrolls there: find it again.
+                    time.sleep(1.5)
+                    renamed = next((n for n in ui_nodes() if (n['text'] or '') == 'My Fast One'), renamed)
                 long_press(renamed)
                 if tap_label('Copy Link', attempts=2, exact=True) is not None:
                     time.sleep(0.3)
@@ -1230,6 +1269,8 @@ def scenario_manual(state, lc):
     r['my_row'] = my_row['text'] if my_row else None
     if my_row is not None:
         long_press(my_row)
+        r['my_menu_select'] = tap_label('Select', attempts=2, exact=True) is not None  # round 12: the row menu first
+        time.sleep(1)
         screenshot('54-selection')
         action = find(ui_nodes(), 'Add to List…', exact=True)
         r['selection_action'] = action is not None
@@ -1245,6 +1286,8 @@ def scenario_manual(state, lc):
         (n['text'] or '').endswith(' \u00b7 ' + st) or (n['text'] or '') == st for st in STATUS_TEXTS)]
     if rows:
         long_press(rows[0])
+        tap_label('Select', attempts=2, exact=True)  # round 12: the row menu first
+        time.sleep(1)
         for extra in rows[1:3]:
             tap_timed(extra)
             time.sleep(0.8)
@@ -1677,30 +1720,12 @@ def scenario_listedit(state, lc):
     mine, my = mine_state()
     r['auto_update_off'] = {k: (mine or {}).get(k) for k in ('autoUpdate', 'updateIntervalMinutes')}
     r['auto_update_off_saved'] = r['auto_update_off'] == {'autoUpdate': False, 'updateIntervalMinutes': 45}
-    # R142: "Switch to the fastest" appears under Auto-switch (whatever state Auto-switch was in, it is put back).
-    tap_tab('My Proxies')
-    page_to_top()
-    was_on = rotation_on()[0]
-    if ensure_rotation_on():
-        time.sleep(1.5)
-        screenshot('97-switch-fastest-row')
-        r['switch_fastest_row'] = 'Switch to the fastest' in texts_now()
-        if tap_label('Switch to the fastest', attempts=2, exact=True) is not None:
-            time.sleep(1.2)
-            r['switch_fastest_on'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
-            tap_label('Switch to the fastest', attempts=2, exact=True)  # back off
-            time.sleep(1.2)
-            r['switch_fastest_off'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
-        if not was_on:
-            tap_label('Auto-switch proxies', attempts=2, exact=True)
-            time.sleep(1.2)
-            r['rotation_back_off'] = not rotation_on()[0]
+    # (Round 12: "Switch to the fastest" is no longer a row of its own; scenario round12 tests the Auto-switch menu.)
     flags = [r.get(k) for k in ('pasted_two', 'became_subscription', 'hand_added_kept', 'settings_saved',
-                                'custom_5_refused', 'custom_set', 'auto_update_off_saved', 'switch_fastest_row')]
+                                'custom_5_refused', 'custom_set', 'auto_update_off_saved')]
     if manual_form:
         flags += [r.get('manual_joined'), r.get('connection_restored')]
-    step('listedit', ok=all(f is True for f in flags) and r.get('switch_fastest_on') == 'true'
-         and r.get('switch_fastest_off') == 'false', **r)
+    step('listedit', ok=all(f is True for f in flags), **r)
     return state
 
 
@@ -1898,6 +1923,12 @@ def scenario_evidence(state, lc):
     page_to_top()
     time.sleep(6)
     r['restart_card'] = card_checking()
+    # Round 12: right after the restart, the rows show their last check (before: all "Unavailable", "No answer").
+    t = texts_now()
+    r['restart_card_counts'] = next((x for x in t if 'online' in x), None)
+    r['restart_rows'] = {k: sum(1 for x in t if x.split(' \u00b7 ')[-1] == k) for k in ('Available', 'Unavailable', 'Checking...')}
+    r['restart_fastest'] = next((x for x in t if 'to the fastest' in x), None)
+    screenshot('41b-after-restart')
     # (2a) pin while the checks run: the row a little down the list, before and after.
     swipe_up()
     time.sleep(1)
@@ -1928,14 +1959,20 @@ def scenario_evidence(state, lc):
     end = time.time() + 120
     while time.time() < end and card_checking() is not None:
         time.sleep(4)
-    # (4) a sweep, and the network gone for 20 s in the middle of it.
-    time.sleep(125)  # every result older than the 2 minutes they are reused for
-    shell('input keyevent KEYCODE_BACK')
-    time.sleep(2)
-    t3 = relaunch(lc, '45-restart2')
-    time.sleep(1)
-    tap_tab(list_title)
+    # (4) the list checked again, and the network gone for 20 s in the middle of it. Up to round 11 a restart after
+    # 2 minutes checked everything again; from round 12 nothing is checked again for 15 minutes, and Update does it.
     page_to_top()
+    if NEW_UI[0]:
+        t3 = device_ms()
+        tap_label('Update', attempts=2, exact=True)
+    else:
+        time.sleep(125)  # every result older than the 2 minutes they are reused for
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(2)
+        t3 = relaunch(lc, '45-restart2')
+        time.sleep(1)
+        tap_tab(list_title)
+        page_to_top()
     time.sleep(8)
     how = airplane(True)
     t_cut = device_ms()
@@ -1955,6 +1992,8 @@ def scenario_evidence(state, lc):
     r['netcut'] = {'airplane': how, 'checked': len([i for i in members if prox.get(i, {}).get('lastCheckAt', 0) >= t3]),
                    'failed': len(failed),
                    'failed_during_cut': len([i for i in failed if t_cut <= prox[i]['lastCheckAt'] <= t_back + 12000]),
+                   'second_tries': len(lc.lines_since(t3, r'proxy lists: check [0-9a-f]+ started.*second try')),
+                   'checks_started': sched_checks(lc, t3),
                    'card': next((x for x in texts_now() if 'online' in x), None)}
     # (2b) the list drops the pinned proxy: Edit, the link to a list without it, Save.
     pinned_ids = [k for k, v in st.get('proxies', {}).items() if v.get('pinned')]
@@ -1983,6 +2022,155 @@ def scenario_evidence(state, lc):
         r['pinned_moved_to_my_proxies'] = all(p in [m['id'] for m in my.get('members', [])] for p in pinned_ids)
         screenshot('49-after-drop')
     step('evidence', **r)
+    return state
+
+
+NEW_UI = [False]  # the build has round 12's screens (set by scenario round12 / evidence from what is on screen)
+
+
+def list_members(state, list_id):
+    l = next((x for x in state.get('lists', []) if x.get('id') == list_id), {})
+    return [m['id'] for m in l.get('members', [])], l
+
+
+def scenario_round12(state, lc):
+    """Round 12 on the screen: the one-row Auto-switch and its menu; a pin moves the row to the top of its list and
+    the list shows it; Delete (with Undo) on a list's proxy, kept out of the list's updates, and Restore in Edit List;
+    My Proxies' rows have the menu too (Select, Delete)."""
+    r = {}
+    list_title = 'Raydikalx Top 100'
+    lst = the_list(state)
+    tap_tab('My Proxies')
+    page_to_top()
+    time.sleep(1)
+    nodes = ui_nodes()
+    cell = autoswitch_cell(nodes)
+    r['row'] = (cell or {}).get('desc')
+    NEW_UI[0] = cell is not None and '\n' in (cell.get('desc') or '')
+    screenshot('60-autoswitch-row')
+    r['old_texts_gone'] = not any(x.startswith('You can') or x.startswith('Also switches') or x == 'Switch to the fastest' for x in ui_texts(nodes))
+    was_on = rotation_on()[0]
+    if not was_on:
+        tap_autoswitch(True)
+        time.sleep(1.5)
+    r['switch_turns_on'] = rotation_on()[0]
+    r['value_on'] = autoswitch_value()
+    # The menu: its timeouts and "Prefer the fastest".
+    tap_autoswitch(False)
+    time.sleep(1.5)
+    screenshot('61-autoswitch-menu')
+    t = texts_now()
+    r['menu'] = [x for x in t if x in ('5 seconds', '10 seconds', '15 seconds', '30 seconds', '1 minute', 'Prefer the fastest')]
+    r['menu_caption'] = any(x.startswith('Switch to another proxy') for x in t)
+    if tap_label('5 seconds', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+    r['timeout_index'] = rotation_on()[1]
+    r['value_5s'] = autoswitch_value()
+    tap_autoswitch(False)
+    time.sleep(1.5)
+    if tap_label('Prefer the fastest', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+    r['fastest_pref'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
+    r['value_fastest'] = autoswitch_value()
+    screenshot('62-autoswitch-fastest')
+    tap_autoswitch(False)
+    time.sleep(1.5)
+    tap_label('Prefer the fastest', attempts=2, exact=True)  # back off
+    time.sleep(1.5)
+    r['fastest_pref_off'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
+    tap_autoswitch(True)  # the switch: off
+    time.sleep(1.5)
+    r['switch_turns_off'] = not rotation_on()[0]
+    r['value_off'] = autoswitch_value()
+    if was_on:
+        tap_autoswitch(True)
+        time.sleep(1.5)
+    # A pin: the row goes to the top of its list, and the list shows it there.
+    tap_tab(list_title)
+    page_to_top()
+    swipe_up()
+    time.sleep(1)
+    titles, rows = row_titles()
+    if len(rows) >= 5:
+        target = rows[4]
+        r['pin_title'] = target['text'].strip()
+        long_press(target)
+        if tap_label('Pin', attempts=2, exact=True) is not None:
+            time.sleep(2.5)
+            screenshot('63-pinned-top')
+            after, _ = row_titles()
+            r['pinned_first_on_screen'] = bool(after) and after[0] == r['pin_title']
+            n = next((x for x in ui_nodes() if (x['text'] or '').strip() == r['pin_title']), None)
+            if n is not None:
+                long_press(n)
+                tap_label('Unpin', attempts=2, exact=True)
+                time.sleep(2)
+    # Delete, Undo; Delete again: kept out of the list's updates; Restore in Edit List.
+    page_to_top()
+    swipe_up()
+    time.sleep(1)
+    st0 = dump_state(read_prefs()[1], 'r12-before-delete')
+    before, _ = list_members(st0, lst['id'])
+    titles, rows = row_titles()
+    cur = ':'.join(current_key().split(':')[:2])  # server:port of the proxy in use (its menu has no Delete)
+    cand = [n for n in rows if (n['text'] or '').strip() != cur]
+    if cand:
+        target = cand[0]
+        r['delete_title'] = target['text'].strip()
+        long_press(target)
+        screenshot('64-menu-delete')
+        r['menu_has_delete'] = find(ui_nodes(), 'Delete', exact=True) is not None
+        if tap_label('Delete', attempts=2, exact=True) is not None:
+            r['deleted_bulletin'] = seen_soon(lambda x: x == 'Proxy deleted', 4) is not None
+            screenshot('65-deleted-bulletin')
+            r['undo_tapped'] = tap_label('Undo', 'UNDO', attempts=2, exact=True) is not None
+            time.sleep(2.5)
+            after_undo, _ = list_members(dump_state(read_prefs()[1], 'r12-after-undo'), lst['id'])
+            r['undo_restored'] = len(after_undo) == len(before)
+            n = next((x for x in ui_nodes() if (x['text'] or '').strip() == r['delete_title']), None)
+            if n is not None:
+                long_press(n)
+                if tap_label('Delete', attempts=2, exact=True) is not None:
+                    time.sleep(7)  # the bulletin goes
+                    st1 = dump_state(read_prefs()[1], 'r12-deleted')
+                    after_delete, l1 = list_members(st1, lst['id'])
+                    r['deleted_one'] = len(after_delete) == len(before) - 1
+                    r['deleted_kept_out'] = l1.get('deleted')
+                    page_to_top()
+                    if tap_label('Update', attempts=2, exact=True) is not None:
+                        time.sleep(15)
+                    after_update, _ = list_members(dump_state(read_prefs()[1], 'r12-after-update'), lst['id'])
+                    r['still_out_after_update'] = len(after_update) == len(after_delete)
+                    if tap_label('Edit', attempts=2, exact=True) is not None:
+                        time.sleep(2)
+                        swipe_up()
+                        screenshot('66-restore-row')
+                        r['restore_row'] = find(ui_nodes(), 'Restore 1 Deleted Proxy', exact=True) is not None
+                        if tap_label('Restore 1 Deleted Proxy', attempts=2, exact=True) is not None:
+                            time.sleep(15)
+                        shell('input keyevent KEYCODE_BACK')
+                        time.sleep(2)
+                        if find(ui_nodes(), 'Discard', exact=True) is not None:
+                            tap_label('Discard', attempts=1, exact=True)
+                            time.sleep(1.5)
+                    after_restore, _ = list_members(dump_state(read_prefs()[1], 'r12-restored'), lst['id'])
+                    r['restored_back'] = len(after_restore) == len(before)
+    # My Proxies: the same menu (Select, Delete).
+    tap_tab('My Proxies')
+    page_to_top()
+    my_row = first_my_proxy_row(ui_nodes())
+    if my_row is not None:
+        long_press(my_row)
+        screenshot('67-my-proxies-menu')
+        t = texts_now()
+        r['my_menu'] = [x for x in t if x in ('Rename', 'Pin', 'Unpin', 'Select', 'Delete', 'Share Link', 'Copy Link')]
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1)
+    flags = [r.get(k) for k in ('old_texts_gone', 'switch_turns_on', 'switch_turns_off', 'menu_caption', 'pinned_first_on_screen',
+                                'menu_has_delete', 'deleted_bulletin', 'undo_restored', 'deleted_one', 'still_out_after_update',
+                                'restore_row', 'restored_back')]
+    step('round12', ok=NEW_UI[0] and all(f is True for f in flags) and r.get('timeout_index') == '0'
+         and r.get('fastest_pref') == 'true' and r.get('fastest_pref_off') == 'false', **r)
     return state
 
 
@@ -2193,6 +2381,8 @@ def main():
             state = scenario_presshold(state, lc)
         if 'tapanim' in SCENARIOS:
             state = scenario_tapanim(state, lc)
+        if 'round12' in SCENARIOS:
+            state = scenario_round12(state, lc)
         if 'evidence' in SCENARIOS:
             state = scenario_evidence(state, lc)
         if 'slownet' in SCENARIOS:

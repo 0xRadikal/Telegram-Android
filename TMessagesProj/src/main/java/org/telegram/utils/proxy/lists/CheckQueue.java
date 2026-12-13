@@ -1,6 +1,7 @@
 package org.telegram.utils.proxy.lists;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -16,7 +17,8 @@ import java.util.Set;
  *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
  *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session.</li>
  *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
- *   <li>A result younger than 2 minutes is reused unless the user asked ("Test all").</li>
+ *   <li>A result is reused while it is young enough for whoever asks: 2 minutes for failover ({@link #FRESH_MS}), 15
+ *   minutes for the proxy screens ({@link #STALE_MS}, round 12), never when the user asked.</li>
  * </ul>
  * Not thread-safe: the app uses it on one thread (the UI thread).
  */
@@ -31,7 +33,13 @@ public final class CheckQueue {
      * engineCheckProxy), so a whole failover batch (8, {@link ProxyHealth#failoverBatches}) runs at once.
      */
     public static final int MAX_IN_FLIGHT_ENGINE = 8;
+    /** Failover and "Switch to the fastest" decide on results younger than this. */
     public static final long FRESH_MS = 2 * 60_000L;
+    /**
+     * Round 12: the proxy screens check a proxy again only when its result is older than this. Before, they did after
+     * 2 minutes, so leaving the screen and coming back checked a whole list again (the owner: "it tests all 100 again").
+     */
+    public static final long STALE_MS = 15 * 60_000L;
 
     private static final class Item {
         final String id;
@@ -48,6 +56,7 @@ public final class CheckQueue {
     private final int maxInFlight;
     private final Map<String, Item> queued = new LinkedHashMap<>();
     private final Set<String> inFlight = new HashSet<>();
+    private final Map<String, Priority> runningPriority = new HashMap<>();
     private final Set<String> webInFlight = new HashSet<>();
 
     public CheckQueue() {
@@ -69,20 +78,34 @@ public final class CheckQueue {
      * @return true if the proxy is queued (or already queued / running); false if a fresh result is reused
      */
     public boolean request(String id, boolean web, Priority priority, long now, long lastCheckAt, boolean force) {
+        return request(id, web, priority, now, lastCheckAt, force ? 0 : FRESH_MS);
+    }
+
+    /**
+     * Asks for a check unless the last one is younger than maxAgeMs.
+     * @param maxAgeMs how old a result may be and still be reused; 0 or less: always check (the user asked)
+     * @return true if the proxy is queued (or already queued / running); false if a young enough result is reused
+     */
+    public boolean request(String id, boolean web, Priority priority, long now, long lastCheckAt, long maxAgeMs) {
         if (inFlight.contains(id)) return true;
         Item existing = queued.get(id);
         if (existing != null) {
             if (priority.ordinal() < existing.priority.ordinal()) existing.priority = priority;
             return true;
         }
-        if (!force && isFresh(now, lastCheckAt)) return false;
+        if (maxAgeMs > 0 && isFresh(now, lastCheckAt, maxAgeMs)) return false;
         queued.put(id, new Item(id, web, priority));
         return true;
     }
 
     /** A check counts as fresh for 2 minutes; a time in the future (clock moved back) is not fresh. */
     public static boolean isFresh(long now, long lastCheckAt) {
-        return lastCheckAt > 0 && now >= lastCheckAt && now - lastCheckAt < FRESH_MS;
+        return isFresh(now, lastCheckAt, FRESH_MS);
+    }
+
+    /** Whether a check at lastCheckAt is younger than maxAgeMs at now; a time in the future is not. */
+    public static boolean isFresh(long now, long lastCheckAt, long maxAgeMs) {
+        return lastCheckAt > 0 && now >= lastCheckAt && now - lastCheckAt < maxAgeMs;
     }
 
     /** The ids to start now, best first. They count as in flight until {@link #finished}. */
@@ -97,6 +120,7 @@ public final class CheckQueue {
             if (next == null) break;
             queued.remove(next.id);
             inFlight.add(next.id);
+            runningPriority.put(next.id, next.priority);
             if (next.web) webInFlight.add(next.id);
             start.add(next.id);
         }
@@ -112,6 +136,12 @@ public final class CheckQueue {
     public void finished(String id) {
         inFlight.remove(id);
         webInFlight.remove(id);
+        runningPriority.remove(id);
+    }
+
+    /** The priority a running check was started with (round 12: failover results are judged apart), or null. */
+    public Priority runningPriority(String id) {
+        return runningPriority.get(id);
     }
 
     /** Drops queued (not running) requests of one priority, e.g. visible rows when the screen closes. */

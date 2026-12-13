@@ -31,6 +31,15 @@ public final class DumpState {
         }
     }
 
+    /** The size of a collection field only newer cores have (round 12: a list's deleted proxies); JSON null otherwise. */
+    private static String optionalSize(Object o, String field) {
+        try {
+            return String.valueOf(((java.util.Collection<?>) o.getClass().getField(field).get(o)).size());
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            return "null";
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String xml = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);
         Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
@@ -54,7 +63,8 @@ public final class DumpState {
                     .append(",\"lastError\":").append(q(l.lastError)).append(",\"failStreak\":").append(l.failStreak)
                     .append(",\"autoUpdate\":").append(optional(l, "autoUpdate"))
                     .append(",\"updateIntervalMinutes\":").append(optional(l, "updateIntervalMinutes"))
-                    .append(",\"autoSwitch\":").append(optional(l, "autoSwitch"));
+                    .append(",\"autoSwitch\":").append(optional(l, "autoSwitch"))
+                    .append(",\"deleted\":").append(optionalSize(l, "deleted"));
             List<ListsState.Membership> ms = new ArrayList<>();
             for (ListsState.Membership x : s.memberships) {
                 if (x.listId.equals(l.id)) ms.add(x);

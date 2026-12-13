@@ -47,6 +47,7 @@ public final class StateCodec {
             o.num(27, l.metaUpdateIntervalHours);
             o.num(28, l.retryNotBefore);
             o.num(29, l.updateIntervalMinutes); o.bool(30, l.autoUpdate);
+            for (String d : l.deleted) o.str(31, d);
             o.end();
         }
         o.varint(s.memberships.size());
@@ -118,6 +119,7 @@ public final class StateCodec {
                         case 28: l.retryNotBefore = in.num(); break;
                         case 29: l.updateIntervalMinutes = in.int32(); break;
                         case 30: l.autoUpdate = in.bool(); break;
+                        case 31: l.deleted.add(in.str()); break;
                         default: in.skip(); break;
                     }
                 }
