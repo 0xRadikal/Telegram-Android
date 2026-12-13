@@ -2045,6 +2045,19 @@ def scenario_evidence(state, lc):
 NEW_UI = [False]  # the build has round 12's screens (set by scenario round12 / evidence from what is on screen)
 
 
+def undo_now(shot):
+    """Right after Delete: a picture of the bulletin, then its text and Undo from one screen read, and Undo at once.
+    The bulletin stays 5 s; run 49175320708 waited for the text first and tapped Undo 6 s after Delete, too late."""
+    screenshot(shot)
+    nodes = ui_nodes()
+    seen = any((n['text'] or n['desc'] or '').strip() == 'Proxy deleted' for n in nodes)
+    undo = find(nodes, 'Undo', exact=True)
+    if undo is not None:
+        tap_timed(undo)
+        log('tapped Undo at', center(undo))
+    return seen, undo is not None
+
+
 def list_members(state, list_id):
     l = next((x for x in state.get('lists', []) if x.get('id') == list_id), {})
     return [m['id'] for m in l.get('members', [])], l
@@ -2150,9 +2163,7 @@ def scenario_round12(state, lc):
         screenshot('64-menu-delete')
         r['menu_has_delete'] = find(ui_nodes(), 'Delete', exact=True) is not None
         if tap_label('Delete', attempts=2, exact=True) is not None:
-            r['deleted_bulletin'] = seen_soon(lambda x: x == 'Proxy deleted', 4) is not None
-            screenshot('65-deleted-bulletin')
-            r['undo_tapped'] = tap_label('Undo', 'UNDO', attempts=2, exact=True) is not None
+            r['deleted_bulletin'], r['undo_tapped'] = undo_now('65-deleted-bulletin')
             time.sleep(2.5)
             after_undo, _ = list_members(dump_state(read_prefs()[1], 'r12-after-undo'), lst['id'])
             r['undo_restored'] = len(after_undo) == len(before)
@@ -2207,8 +2218,7 @@ def scenario_round12(state, lc):
             t = texts_now()
             r['my_menu'] = [x for x in t if x in ('Connect Proxy', 'Rename', 'Pin', 'Unpin', 'Select', 'Delete', 'Share Link', 'Copy Link')]
             if tap_label('Delete', attempts=2, exact=True) is not None:
-                r['my_deleted_bulletin'] = seen_soon(lambda x: x == 'Proxy deleted', 4) is not None
-                r['my_undo'] = tap_label('Undo', 'UNDO', attempts=2, exact=True) is not None
+                r['my_deleted_bulletin'], r['my_undo'] = undo_now('68a-my-proxies-deleted')
                 time.sleep(2)
                 r['my_back_after_undo'] = any((x['text'] or '').strip() == title for x in visible_rows())
                 screenshot('68-my-proxies-undo')
