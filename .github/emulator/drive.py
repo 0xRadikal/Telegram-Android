@@ -1822,6 +1822,232 @@ def scenario_sticky(state, lc):
     return state
 
 
+SCHED_RX = r'proxy lists: check [0-9a-f]+ started'
+CHECKING_RX = re.compile(r'^Checking… (\d+)/(\d+)$')
+
+
+def sched_checks(lc, since, until=None):
+    """Checks the app's own check scheduler started since a device time (ProxyCheckScheduler's debug log)."""
+    return len([t for t, _ in lc.lines_since(since, SCHED_RX) if until is None or t <= until])
+
+
+def card_checking():
+    """The list card's "Checking… N/M" as (N, M), or None when it shows its counts."""
+    for x in texts_now():
+        m = CHECKING_RX.match(x)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def row_titles():
+    """Proxy rows of a list's tab on screen, top to bottom (titles that are addresses)."""
+    rows = sorted((n for n in ui_nodes() if ADDR_RX.match((n['text'] or '').strip())), key=lambda n: n['b'][1])
+    return [n['text'].strip() for n in rows], rows
+
+
+def relaunch(lc, name):
+    """The app killed and started again (as Android does to a background app); then the proxy screen. Returns the
+    device time the screen was opened, or None."""
+    shell(f'am force-stop {PKG}')
+    time.sleep(2)
+    t = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    wait_connected(lc, t, 60)
+    time.sleep(2)
+    if tap_label('Start Messaging', attempts=2, name=name + '-intro') is not None:
+        time.sleep(3)
+    return open_proxy_screen()
+
+
+def failed_since(state, members, t):
+    prox = state.get('proxies', {})
+    return [i for i in members if prox.get(i, {}).get('lastCheckAt', 0) >= t and prox[i]['lastOkAt'] != prox[i]['lastCheckAt']]
+
+
+def scenario_evidence(state, lc):
+    """Round 12, the owner's reports on the build as it is: (1) leaving the proxy screen and coming back checks the
+    proxies again; (2) a proxy pinned while checks run moves away, and one its list drops leaves the list; (3) no
+    Delete for a list's proxy; (4) a network loss during checks marks working proxies Unavailable."""
+    r = {}
+    lst = the_list(state)
+    members = [m['id'] for m in lst['members']]
+    list_title = 'Raydikalx Top 100'
+    # (1) back, 150 s (past the 2-minute reuse), the screen again; then down the whole list.
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(150)
+    t1 = open_proxy_screen()
+    time.sleep(2)
+    tap_tab(list_title)
+    page_to_top()
+    time.sleep(20)
+    screenshot('40-back-after-150s')
+    r['return_150s_checks_20s'] = sched_checks(lc, t1) if t1 else None
+    r['return_150s_card'] = card_checking()
+    for _ in range(14):
+        swipe_up()
+    time.sleep(8)
+    r['return_150s_checks_after_scroll'] = sched_checks(lc, t1) if t1 else None
+    page_to_top()
+    # The app killed in the background and started again (Android does this to apps it needs the memory of).
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    t2 = relaunch(lc, '41-restart')
+    time.sleep(2)
+    tap_tab(list_title)
+    page_to_top()
+    time.sleep(6)
+    r['restart_card'] = card_checking()
+    # (2a) pin while the checks run: the row a little down the list, before and after.
+    swipe_up()
+    time.sleep(1)
+    before, rows = row_titles()
+    screenshot('42-before-pin')
+    r['rows_before_pin'] = before[:10]
+    if len(rows) >= 4:
+        target = rows[3]
+        r['pinned_title'] = target['text'].strip()
+        r['pinned_index_before'] = 3
+        long_press(target)
+        screenshot('43-menu')
+        menu = texts_now()
+        r['list_menu_items'] = [x for x in menu if x in ('Connect', 'Rename', 'Pin', 'Unpin', 'Add to List…', 'Add to List',
+                                                         'Remove from List', 'Share Link', 'Copy Link', 'Delete')]
+        r['list_menu_has_delete'] = 'Delete' in menu  # (3)
+        if tap_label('Pin', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            after, _ = row_titles()
+            screenshot('44-after-pin')
+            r['rows_after_pin'] = after[:10]
+            r['pinned_visible_after'] = r['pinned_title'] in after
+            r['pinned_index_after'] = after.index(r['pinned_title']) if r['pinned_title'] in after else None
+            r['rows_moved'] = sum(1 for i, x in enumerate(before[:len(after)]) if i < len(after) and after[i] != x)
+    time.sleep(30)
+    r['restart_checks_40s'] = sched_checks(lc, t2) if t2 else None
+    # Let that sweep end before the network test.
+    end = time.time() + 120
+    while time.time() < end and card_checking() is not None:
+        time.sleep(4)
+    # (4) a sweep, and the network gone for 20 s in the middle of it.
+    time.sleep(125)  # every result older than the 2 minutes they are reused for
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    t3 = relaunch(lc, '45-restart2')
+    time.sleep(1)
+    tap_tab(list_title)
+    page_to_top()
+    time.sleep(8)
+    how = airplane(True)
+    t_cut = device_ms()
+    screenshot('46-network-off')
+    time.sleep(20)
+    airplane(False)
+    t_back = device_ms()
+    end = time.time() + 150
+    while time.time() < end and card_checking() is not None:
+        time.sleep(4)
+    time.sleep(5)
+    page_to_top()
+    screenshot('47-after-network-loss')
+    st = dump_state(read_prefs()[1], 'evidence-netcut')
+    failed = failed_since(st, members, t3)
+    prox = st.get('proxies', {})
+    r['netcut'] = {'airplane': how, 'checked': len([i for i in members if prox.get(i, {}).get('lastCheckAt', 0) >= t3]),
+                   'failed': len(failed),
+                   'failed_during_cut': len([i for i in failed if t_cut <= prox[i]['lastCheckAt'] <= t_back + 12000]),
+                   'card': next((x for x in texts_now() if 'online' in x), None)}
+    # (2b) the list drops the pinned proxy: Edit, the link to a list without it, Save.
+    pinned_ids = [k for k, v in st.get('proxies', {}).items() if v.get('pinned')]
+    r['pinned_saved'] = len(pinned_ids)
+    if pinned_ids and tap_label('Edit', attempts=2, exact=True) is not None:
+        time.sleep(2)
+        fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]
+        if len(fields) >= 2:
+            tap_timed(fields[1])
+            time.sleep(0.8)
+            shell('input keyevent KEYCODE_MOVE_END')
+            shell('input keyevent ' + ' '.join(['KEYCODE_DEL'] * 140))  # the list's link, about 90 characters
+            time.sleep(0.8)
+            type_text(PERF_BASE + 'one.txt')
+            time.sleep(1)
+            screenshot('48-edit-link')
+            r['link_field_after_typing'] = next((n['text'] for n in ui_nodes() if n['cls'].endswith('EditText') and 'one.txt' in (n['text'] or '')), None)
+            tap_label('Save', attempts=2, exact=True)
+        time.sleep(12)
+        st2 = dump_state(read_prefs()[1], 'evidence-dropped')
+        lst2 = next((l for l in st2.get('lists', []) if l.get('id') == lst.get('id')), {})
+        my = next((l for l in st2.get('lists', []) if l.get('id') == 'my'), {})
+        mem = [m['id'] for m in lst2.get('members', [])]
+        r['after_drop_list_members'] = len(mem)
+        r['pinned_still_in_list'] = all(p in mem for p in pinned_ids)
+        r['pinned_moved_to_my_proxies'] = all(p in [m['id'] for m in my.get('members', [])] for p in pinned_ids)
+        screenshot('49-after-drop')
+    step('evidence', **r)
+    return state
+
+
+def set_rotation_timeout_index(index):
+    """Auto-switch's timeout (0 = 5 s) in userconfing.xml, with the app stopped (it keeps its prefs in memory)."""
+    shell(f'am force-stop {PKG}')
+    time.sleep(1)
+    f = 'shared_prefs/userconfing.xml'
+    xml = shell(f'run-as {PKG} cat {f}')
+    if 'name="proxyRotationTimeout"' in xml:
+        xml = re.sub(r'<int name="proxyRotationTimeout" value="\d+" />', f'<int name="proxyRotationTimeout" value="{index}" />', xml)
+    else:
+        xml = xml.replace('</map>', f'    <int name="proxyRotationTimeout" value="{index}" />\n</map>')
+    with open(os.path.join(OUT, 'userconfing.xml'), 'w', encoding='utf-8') as fh:
+        fh.write(xml)
+    # Written by the app's own user (run-as), from adb's stdin: a file under /data/local/tmp may not be readable to it.
+    subprocess.run(['adb', 'exec-in', f"run-as {PKG} sh -c 'cat > {f}'"], input=xml.encode('utf-8'), capture_output=True, timeout=60)
+    return pref(shell(f'run-as {PKG} cat {f}'), 'int', 'proxyRotationTimeout')
+
+
+def scenario_slownet(state, lc):
+    """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
+    (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
+    r = {}
+    good = best_working(state)
+    if not good:
+        step('slownet', ok=False, error='no working proxy')
+        return state
+    connect_good(lc, good[0][2], '50-slownet-good')
+    tap_tab('My Proxies')
+    page_to_top()
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)
+    t = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    r['connected_before_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, 60))
+    r['delay_reply'] = adb('emu', 'network', 'delay', '1500').stdout.decode('utf-8', 'replace').strip()[:80]
+    time.sleep(3)
+    start_key = current_key()
+    t0 = device_ms()
+    airplane(True)
+    time.sleep(4)
+    airplane(False)
+    changes = []
+    last = start_key
+    end = time.time() + 180
+    while time.time() < end:
+        k = current_key()
+        if k != last:
+            changes.append({'t_ms': device_ms() - t0, 'to': k})
+            last = k
+        time.sleep(2)
+    r['delay_off_reply'] = adb('emu', 'network', 'delay', 'none').stdout.decode('utf-8', 'replace').strip()[:80]
+    screenshot('51-slownet-after')
+    states = [(tt - t0, re.search(STATE_RX, l).group(0)) for tt, l in lc.lines_since(t0, STATE_RX)]
+    ev = app_events(lc, t0)
+    r.update(switches=len(changes), changes=changes[:20], state_changes=states[:40],
+             first_connected_ms=next((tt for tt, s in states if s.endswith('-> 3')), None),
+             rounds=sum(1 for _, e in ev if e.startswith('auto-switch round (')),
+             checks_started=sum(1 for _, e in ev if e.startswith('check ') and 'started' in e),
+             app_log=ev[:40])
+    step('slownet', **r)
+    return state
+
+
 def uptime_s():
     return float(shell('cat /proc/uptime').split()[0])
 
@@ -1967,6 +2193,10 @@ def main():
             state = scenario_presshold(state, lc)
         if 'tapanim' in SCENARIOS:
             state = scenario_tapanim(state, lc)
+        if 'evidence' in SCENARIOS:
+            state = scenario_evidence(state, lc)
+        if 'slownet' in SCENARIOS:
+            state = scenario_slownet(state, lc)
         if 'failover' in SCENARIOS:
             state = scenario_failover(state, lc)
         if 'blip' in SCENARIOS:
