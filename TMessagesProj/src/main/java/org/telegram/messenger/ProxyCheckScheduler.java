@@ -99,6 +99,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** Ids whose running or queued check is the second try. */
     private final Set<String> secondTries = new HashSet<>();
     /**
+     * Ids failover asked for while a screen's check of them was already running (a running check keeps the priority
+     * it started with): their answer is failover's, with no second try.
+     */
+    private final Set<String> failoverWanted = new HashSet<>();
+    /**
      * Failures that are not stored (auto-switch's): {wall time, elapsed time}. Auto-switch decides on them for 2
      * minutes; the screens show them, and check such a proxy again once it is a minute old.
      */
@@ -191,6 +196,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         final long maxAge = force || waiting != null ? 0 : failover ? CheckQueue.FRESH_MS : CheckQueue.STALE_MS;
         final boolean web = info.settings.getType() == ProxySettings.Type.WEB;
+        if (failover && queue.isRunning(id)) {
+            failoverWanted.add(id);
+        }
         final boolean queued = queue.request(id, web, priority, now, lastCheckAt, maxAge);
         if (queued) {
             addInfo(pendingInfos(id), info);
@@ -341,6 +349,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // whoever waits for it (ProxyRotationController) that there is no answer.
             pending.remove(id);
             secondTries.remove(id);
+            failoverWanted.remove(id);
             queue.finished(id);
             if (infos != null) {
                 for (SharedConfig.ProxyInfo info : infos) {
@@ -369,7 +378,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             return; // answered after the watchdog freed the slot
         }
         tokens.remove(id);
-        final CheckQueue.Priority priority = queue.runningPriority(id);
+        final CheckQueue.Priority priority = failoverWanted.remove(id) ? CheckQueue.Priority.FAILOVER : queue.runningPriority(id);
         final boolean secondTry = secondTries.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         queue.finished(id);
@@ -501,6 +510,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         tokens.remove(id);
         secondTries.remove(id);
+        failoverWanted.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         queue.finished(id);
         FileLog.d("proxy lists: no answer to a proxy check within " + WATCHDOG_MS + " ms");

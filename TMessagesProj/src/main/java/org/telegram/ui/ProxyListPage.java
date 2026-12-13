@@ -219,24 +219,27 @@ public class ProxyListPage extends FrameLayout {
             if (!isListOrder()) {
                 Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
             }
+            shownOrder.clear();
+            shownOrder.addAll(ordered);
         } else {
+            // The places stay, also of a proxy that is gone (deleted, Undo may bring it back to its place), until the
+            // next re-sort; a proxy new in the list comes at the end.
+            final Set<SharedConfig.ProxyInfo> known = Collections.newSetFromMap(new IdentityHashMap<>());
+            known.addAll(shownOrder);
+            for (SharedConfig.ProxyInfo info : members) {
+                if (known.add(info)) {
+                    shownOrder.add(info);
+                }
+            }
             final Set<SharedConfig.ProxyInfo> present = Collections.newSetFromMap(new IdentityHashMap<>());
             present.addAll(members);
-            final Set<SharedConfig.ProxyInfo> placed = Collections.newSetFromMap(new IdentityHashMap<>());
             for (SharedConfig.ProxyInfo info : shownOrder) {
-                if (present.contains(info) && placed.add(info)) {
+                if (present.remove(info)) {
                     ordered.add(info);
                 }
             }
-            for (SharedConfig.ProxyInfo info : members) {
-                if (placed.add(info)) {
-                    ordered.add(info); // new in the list: at the end until the next re-sort
-                }
-            }
         }
-        pinnedFirst(ordered);
-        shownOrder.clear();
-        shownOrder.addAll(ordered);
+        pinnedFirst(ordered); // a pinned row first; unpinned, it goes back to its place
         final boolean manual = ProxyListsController.isManual(list);
         rowKinds.clear();
         rowProxies.clear();
