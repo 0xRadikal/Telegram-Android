@@ -73,8 +73,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private static final long USER_CHOICE_HOLD_MS = 10 * 60_000L;
     private static final long FASTER_SWITCH_GAP_MS = 10 * 60_000L;
     private static final long FASTER_REJECT_MS = 10 * 60_000L;
+    /** At most one "check both again" per this time: a sweep of a slow proxy's list finds many faster ones. */
+    private static final long CONFIRM_GAP_MS = 2 * 60_000L;
     private long lastUserChoiceAt = NEVER;
     private long lastFasterSwitchAt = NEVER;
+    private long lastConfirmAt = NEVER;
     private SharedConfig.ProxyInfo confirming;        // the faster candidate being checked again
     private SharedConfig.ProxyInfo confirmingAgainst; // the proxy in use it is compared with
     private long confirmCountCandidate;
@@ -331,10 +334,14 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
             return;
         }
+        if (now - lastConfirmAt < CONFIRM_GAP_MS) {
+            return;
+        }
         final SharedConfig.ProxyInfo best = ProxyListsController.clearlyFaster(current, fasterRejected, now, FASTER_REJECT_MS);
         if (best == null) {
             return;
         }
+        lastConfirmAt = now;
         confirming = best;
         confirmingAgainst = current;
         confirmCountCandidate = scheduler.resultCount(best);
