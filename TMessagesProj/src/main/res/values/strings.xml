@@ -12258,7 +12258,7 @@
     <string name="ProxyListAutoSwitchOff">Off</string>
     <string name="ProxyListAutoSwitchIfDown">If down for %1$s</string>
     <string name="ProxyListAutoSwitchIfDownFastest">If down for %1$s · prefers the fastest</string>
-    <string name="ProxyListSwitchWhenDown">Switch to another proxy when this one is down for</string>
+    <string name="ProxyListSwitchWhenDown">Switch when the proxy is down for</string>
     <string name="ProxyListPreferFastest">Prefer the fastest</string>
     <string name="ProxyListPreferFastestInfo">Also moves to a proxy that is clearly faster, after checking both once more.</string>
     <string name="ProxyListProxyDeleted">Proxy deleted</string>
