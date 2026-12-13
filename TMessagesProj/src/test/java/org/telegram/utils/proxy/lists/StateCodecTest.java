@@ -90,6 +90,20 @@ public class StateCodecTest {
         assertEquals(0, p.lastOkAt);
     }
 
+    @Test public void deletedProxiesOfAListRoundTrip() {
+        // Round 12: the proxies the user deleted from a list are kept with it (tag 31), in order; a state written
+        // before round 12 reads as "none deleted".
+        ListsState s = sample();
+        s.list("u1").deleted.add("mtproto|gone.example|443|||ee00");
+        s.list("u1").deleted.add("socks5|1.2.3.4|1080|u|p|");
+        ListsState d = StateCodec.decode(StateCodec.encode(s));
+        assertNotNull(d);
+        assertEquals(Arrays.asList("mtproto|gone.example|443|||ee00", "socks5|1.2.3.4|1080|u|p|"),
+                new java.util.ArrayList<>(d.list("u1").deleted));
+        assertTrue(d.list("my").deleted.isEmpty());
+        assertTrue(StateCodec.decode(StateCodec.encode(sample())).list("u1").deleted.isEmpty());
+    }
+
     @Test public void unknownFieldsAreSkipped() {
         byte[] b = StateCodec.encode(sample());
         // Insert an unknown tag (99) with a 3-byte value right after the first list record's first field: tag 1, length 2, "my".

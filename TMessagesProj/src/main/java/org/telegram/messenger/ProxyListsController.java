@@ -491,11 +491,13 @@ public final class ProxyListsController {
                 checkDue(); // the retry after the backoff, also while the app stays open
                 return;
             }
+            // Round 12: the proxies the user deleted from this list stay out.
+            final List<String> ids = ListMerger.withoutDeleted(result.ids, l.deleted);
             // §5.2: new proxies only while the total stays within the cap. The proxies this update deletes make room
             // first (REVIEW R133: before, a list at the cap kept its old proxies for good and still said "updated").
-            final ListMerger.Plan whole = ListMerger.planIds(l.id, ProxyListsStore.membersOf(l.id), result.ids,
+            final ListMerger.Plan whole = ListMerger.planIds(l.id, ProxyListsStore.membersOf(l.id), ids,
                     ProxyListsStore.listsOfProxy(), ProxyListsStore.pinned(), currentProxyId());
-            final ListMerger.Capped capped = ListMerger.capNew(result.ids, ProxyListsStore.proxiesById().keySet(),
+            final ListMerger.Capped capped = ListMerger.capNew(ids, ProxyListsStore.proxiesById().keySet(),
                     SharedConfig.proxyList.size(), whole.delete.size(), Limits.MAX_TOTAL_PROXIES);
             if (capped.skipped > 0) {
                 // Not stored as "seen": otherwise a 304 would keep the skipped entries out after space is freed.
@@ -757,26 +759,24 @@ public final class ProxyListsController {
         MessagesController.getGlobalMainSettings().edit().putBoolean(KEY_SWITCH_FASTEST, on).apply();
     }
 
-    /** The latency of a proxy's last check if it answered and the answer is younger than 2 minutes, else -1. */
-    static long freshLatency(SharedConfig.ProxyInfo info, long now) {
-        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
-        if (meta == null || !CheckQueue.isFresh(now, meta.lastCheckAt) || meta.lastOkAt != meta.lastCheckAt || meta.lastGoodLatencyMs <= 0) {
-            return -1;
-        }
-        return meta.lastGoodLatencyMs;
+    /** "Clearly faster" (R142): at most 70% of the other's time, and at least 50 ms less. */
+    public static boolean isClearlyFaster(long candidateMs, long currentMs) {
+        return candidateMs > 0 && currentMs > 0 && candidateMs <= currentMs * FASTER_RATIO && currentMs - candidateMs >= FASTER_ABS_MS;
     }
 
     /**
-     * R142, "Switch to the fastest": a proxy clearly faster than the one in use (see FASTER_RATIO), from fresh answers
-     * of both, among the proxies auto-switch may use. Null if there is none, or the proxy in use has no fresh answer
-     * to compare with (then nothing is known to be better).
+     * R142, "Switch to the fastest": a proxy clearly faster than the one in use, from the latest results of both (each
+     * younger than 15 minutes, the screens' own reuse), among the proxies auto-switch may use. Round 12: this only
+     * picks a candidate; ProxyRotationController checks both again before it switches. Candidates whose check again
+     * did not confirm it (rejected, elapsed time) are left alone for rejectMs. Null if there is none, or the proxy in
+     * use has no recent answer to compare with.
      */
-    public static SharedConfig.ProxyInfo clearlyFaster(long now) {
-        final SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
+    public static SharedConfig.ProxyInfo clearlyFaster(SharedConfig.ProxyInfo current, Map<String, Long> rejected, long nowElapsed, long rejectMs) {
         if (current == null) {
             return null;
         }
-        final long currentMs = freshLatency(current, now);
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        final long currentMs = scheduler.latestLatency(current, CheckQueue.STALE_MS);
         if (currentMs <= 0) {
             return null;
         }
@@ -788,16 +788,17 @@ public final class ProxyListsController {
             if (info == current || excluded.contains(e.getKey())) {
                 continue;
             }
-            final long ms = freshLatency(info, now);
+            final Long rejectedAt = rejected.get(e.getKey());
+            if (rejectedAt != null && nowElapsed - rejectedAt < rejectMs) {
+                continue;
+            }
+            final long ms = scheduler.latestLatency(info, CheckQueue.STALE_MS);
             if (ms > 0 && ms < bestMs) {
                 best = info;
                 bestMs = ms;
             }
         }
-        if (best == null || bestMs > currentMs * FASTER_RATIO || currentMs - bestMs < FASTER_ABS_MS) {
-            return null;
-        }
-        return best;
+        return best != null && isClearlyFaster(bestMs, currentMs) ? best : null;
     }
 
     private static void addBatches(List<List<SharedConfig.ProxyInfo>> batches, Set<String> ids, Map<String, SharedConfig.ProxyInfo> byId, String currentId) {
@@ -851,6 +852,16 @@ public final class ProxyListsController {
             for (String id : plan.keep) {
                 fillMembership(ProxyListsStore.addMembership(id, l.id), r.entries.get(id));
             }
+            for (String id : plan.add) {
+                cameBack(id);
+            }
+            for (String id : plan.keep) {
+                cameBack(id);
+            }
+            for (String id : plan.keepPinned) {
+                // Round 12: pinned, so it stays in this list, though the list no longer has it.
+                ProxyListsStore.meta(id, true).removedFromList = true;
+            }
             applyDrops(l.id, plan);
         }
         final ListDocument.Meta meta = r.document.meta;
@@ -879,6 +890,14 @@ public final class ProxyListsController {
         l.retryNotBefore = 0;
         SharedConfig.saveProxyList(); // "proxy_list" and "proxy_lists_v1" in one editor
         notifyUpdated(l.id);
+    }
+
+    /** A proxy the list has (again): no longer "removed from list". */
+    private static void cameBack(String id) {
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
+        if (meta != null && meta.removedFromList) {
+            meta.removedFromList = false;
+        }
     }
 
     private static void fillMembership(ListsState.Membership m, ListDocument.Entry e) {
@@ -1265,6 +1284,118 @@ public final class ProxyListsController {
         notifyUpdated(listId);
     }
 
+    /** What "Delete" took away, to put it back with Undo (round 12). */
+    public static final class Deleted {
+        final SharedConfig.ProxyInfo info;
+        final int index;                                   // its place in SharedConfig.proxyList
+        final String id;
+        final List<ListsState.Membership> memberships = new ArrayList<>();
+        final List<String> blockedIn = new ArrayList<>();  // lists that now keep it out of their updates
+        ListsState.ProxyMeta meta;
+
+        Deleted(SharedConfig.ProxyInfo info, int index, String id) {
+            this.info = info;
+            this.index = index;
+            this.id = id;
+        }
+
+        /** Whether a list with a source now keeps it out of its updates (the bulletin says so). */
+        public boolean keptOutOfLists() {
+            return !blockedIn.isEmpty();
+        }
+    }
+
+    /**
+     * Round 12, the owner: "you can't delete a proxy". Deletes it from the app, from every list it is in; the lists
+     * with a source remember it, so their updates do not bring it back (Edit List can restore them). Never the proxy
+     * in use (the menus do not offer it); the one chosen while Use Proxy is off can go, as in Telegram's own Delete.
+     * @return what Undo needs, or null if nothing was deleted
+     */
+    public static Deleted deleteProxy(SharedConfig.ProxyInfo info) {
+        if (info == null || info.settings == null || info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
+            return null;
+        }
+        final int index = SharedConfig.proxyList.indexOf(info);
+        if (index < 0) {
+            return null;
+        }
+        final String id = ProxyListsStore.identity(info.settings);
+        final Deleted d = new Deleted(info, index, id);
+        final ListsState s = ProxyListsStore.get();
+        for (ListsState.Membership m : new ArrayList<>(s.memberships)) {
+            if (m.proxyId.equals(id)) {
+                d.memberships.add(m);
+                final ListsState.ListInfo l = s.list(m.listId);
+                if (l != null && "url".equals(l.sourceType) && l.deleted.add(id)) {
+                    d.blockedIn.add(l.id);
+                }
+            }
+        }
+        d.meta = s.proxies.get(id);
+        // Another ProxyInfo with the same settings (an edit can make one) goes too: the lists know one identity.
+        for (int i = SharedConfig.proxyList.size() - 1; i >= 0; i--) {
+            final SharedConfig.ProxyInfo other = SharedConfig.proxyList.get(i);
+            if (other != info && other != SharedConfig.currentProxy && id.equals(ProxyListsStore.identity(other.settings))) {
+                SharedConfig.proxyList.remove(i);
+            }
+        }
+        if (info == SharedConfig.currentProxy) {
+            SharedConfig.deleteProxy(info); // Telegram's own: also forgets it as the chosen proxy; saves the list
+        } else {
+            SharedConfig.proxyList.remove(info);
+            SharedConfig.saveProxyList(); // reconcile() drops its memberships and metadata with it
+        }
+        notifyUpdated(null);
+        return d;
+    }
+
+    /** Undo of {@link #deleteProxy}: the proxy, its lists, its name, pin and checks come back. */
+    public static void undoDelete(Deleted d) {
+        if (d == null) {
+            return;
+        }
+        final ListsState s = ProxyListsStore.get();
+        if (!ProxyListsStore.proxiesById().containsKey(d.id)) {
+            SharedConfig.proxyList.add(Math.min(d.index, SharedConfig.proxyList.size()), d.info);
+        }
+        for (ListsState.Membership m : d.memberships) {
+            if (s.list(m.listId) != null && ProxyListsStore.membership(m.proxyId, m.listId) == null) {
+                s.memberships.add(m);
+            }
+        }
+        for (String listId : d.blockedIn) {
+            final ListsState.ListInfo l = s.list(listId);
+            if (l != null) {
+                l.deleted.remove(d.id);
+            }
+        }
+        if (d.meta != null && !s.proxies.containsKey(d.id)) {
+            s.proxies.put(d.id, d.meta);
+        }
+        SharedConfig.saveProxyList();
+        notifyUpdated(null);
+    }
+
+    /** Proxies deleted from a list that its updates keep out (round 12). */
+    public static int deletedCount(String listId) {
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        return l == null ? 0 : l.deleted.size();
+    }
+
+    /** Edit List's "Restore Deleted Proxies": the list's next update brings them back; it is started now. */
+    public static void restoreDeleted(String listId) {
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        if (l == null || l.deleted.isEmpty()) {
+            return;
+        }
+        l.deleted.clear();
+        l.etag = null;          // a 304 would keep them out until the list changes
+        l.lastModified = null;
+        ProxyListsStore.save();
+        getInstance().updateList(listId, false);
+        notifyUpdated(listId);
+    }
+
     /** The proxies of a list, in the list's order. */
     public static List<SharedConfig.ProxyInfo> members(String listId) {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
@@ -1282,6 +1413,11 @@ public final class ProxyListsController {
     public static void updateNow(String listId) {
         final Set<String> before = new HashSet<>(ProxyListsStore.membersOf(listId));
         final boolean started = getInstance().updateList(listId, true, (l, problem, notModified) -> {
+            if (problem == null) {
+                // Round 12: proxies are no longer checked again each time the screen opens; Update is how the user
+                // gets their state now.
+                ProxyCheckScheduler.getInstance().recheck(members(l.id));
+            }
             if (problem != null) {
                 bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
             } else if (notModified) {

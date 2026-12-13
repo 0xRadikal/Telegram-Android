@@ -23,6 +23,34 @@ public class CheckQueueTest {
         assertEquals(4, q.queuedCount());
     }
 
+    @Test public void screensReuseResultsFor15MinutesFailoverFor2() {
+        // Round 12: the proxy screens reuse a result for 15 minutes (coming back to the screen checks nothing again);
+        // failover still asks for results younger than 2 minutes; the user's own request always checks.
+        CheckQueue q = new CheckQueue();
+        assertFalse(q.request("a", false, CheckQueue.Priority.SWEEP, NOW, NOW - 14 * 60_000, CheckQueue.STALE_MS));
+        assertTrue(q.request("b", false, CheckQueue.Priority.SWEEP, NOW, NOW - 15 * 60_000, CheckQueue.STALE_MS));
+        assertTrue(q.request("c", false, CheckQueue.Priority.FAILOVER, NOW, NOW - 3 * 60_000, CheckQueue.FRESH_MS));
+        assertFalse(q.request("d", false, CheckQueue.Priority.FAILOVER, NOW, NOW - 60_000, CheckQueue.FRESH_MS));
+        assertTrue(q.request("e", false, CheckQueue.Priority.VISIBLE, NOW, NOW - 1_000, 0));
+        assertTrue(q.request("f", false, CheckQueue.Priority.VISIBLE, NOW, NOW + 60_000, CheckQueue.STALE_MS)); // clock moved back
+        assertEquals(4, q.queuedCount());
+        assertTrue(CheckQueue.isFresh(NOW, NOW - 119_999) && !CheckQueue.isFresh(NOW, NOW - 120_000));
+        assertTrue(CheckQueue.isFresh(NOW, NOW - 119_999, CheckQueue.FRESH_MS));
+    }
+
+    @Test public void aRunningCheckKeepsItsPriority() {
+        CheckQueue q = new CheckQueue();
+        q.request("s", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("f", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        q.request("s", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);                     // upgraded while queued
+        assertEquals(null, q.runningPriority("s"));
+        assertEquals(Arrays.asList("f", "s"), q.dispatch());
+        assertEquals(CheckQueue.Priority.FAILOVER, q.runningPriority("f"));
+        assertEquals(CheckQueue.Priority.VISIBLE, q.runningPriority("s"));
+        q.finished("s");
+        assertEquals(null, q.runningPriority("s"));
+    }
+
     @Test public void atMostFourRunAndPriorityWins() {
         CheckQueue q = new CheckQueue();
         for (String id : Arrays.asList("s1", "s2", "s3")) q.request(id, false, CheckQueue.Priority.SWEEP, NOW, 0, false);

@@ -11,6 +11,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
@@ -67,8 +68,32 @@ public final class ProxyRowMenu {
     private ProxyRowMenu() {
     }
 
+    /**
+     * A line of small grey text in a menu (round 12: the Auto-switch row's menu explains itself there, not in
+     * paragraphs on the screen). As wide as the menu's items, never wider (ItemOptions' fit_width_tag).
+     */
+    public static TextView menuCaption(Context context, CharSequence text) {
+        final TextView caption = new TextView(context);
+        caption.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        ThemeBind.textColor(caption, Theme.key_windowBackgroundWhiteGrayText);
+        caption.setPadding(AndroidUtilities.dp(18), AndroidUtilities.dp(8), AndroidUtilities.dp(18), AndroidUtilities.dp(6));
+        caption.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        caption.setText(text);
+        caption.setTag(R.id.fit_width_tag, 1);
+        return caption;
+    }
+
     /** @param listId the list the row belongs to, for the name the list gives; @param connect taps the row */
     public static void show(BaseFragment fragment, View row, SharedConfig.ProxyInfo info, String listId, Runnable connect) {
+        show(fragment, row, info, listId, connect, null, null);
+    }
+
+    /**
+     * @param onPinChanged runs after Pin or Unpin (the list moves the row: a pinned one goes to the top), or null
+     * @param onSelect     My Proxies: "Select" starts Telegram's own selection mode with this row; null elsewhere
+     */
+    public static void show(BaseFragment fragment, View row, SharedConfig.ProxyInfo info, String listId, Runnable connect,
+                            Runnable onPinChanged, Runnable onSelect) {
         if (fragment == null || fragment.getParentActivity() == null || info == null) {
             return;
         }
@@ -80,12 +105,15 @@ public final class ProxyRowMenu {
                 .add(R.drawable.msg_edit, getString(R.string.Rename), () -> rename(fragment, info, name, listId))
                 .add(pinned ? R.drawable.msg_unpin : R.drawable.msg_pin, getString(pinned ? R.string.ProxyListUnpin : R.string.ProxyListPin), () -> {
                     ProxyListsController.setPinned(info, !pinned);
+                    if (onPinChanged != null) {
+                        onPinChanged.run();
+                    }
                     if (!pinned) {
                         BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, getString(R.string.ProxyListPinned)).show();
                     }
                 })
                 .add(R.drawable.msg_addfolder, getString(R.string.ProxyListAddToList), () -> chooseList(fragment, listId, list -> added(fragment, java.util.Collections.singletonList(info), list)))
-                .addIf(ProxyListsController.isManual(ProxyListsStore.get().list(listId)), R.drawable.msg_delete, getString(R.string.ProxyListRemoveFromList), true,
+                .addIf(ProxyListsController.isManual(ProxyListsStore.get().list(listId)), R.drawable.msg_remove, getString(R.string.ProxyListRemoveFromList),
                         () -> ProxyListsController.removeFromList(info, listId))
                 .add(R.drawable.msg_share, getString(R.string.ShareLink), () -> share(fragment, info, name))
                 .add(R.drawable.msg_copy, getString(R.string.CopyLink), () -> {
@@ -93,7 +121,21 @@ public final class ProxyRowMenu {
                         BulletinFactory.of(fragment).createCopyLinkBulletin().show();
                     }
                 })
+                .addIf(onSelect != null, R.drawable.msg_select, getString(R.string.Select), onSelect)
+                // Round 12, the owner: "you can't delete a proxy". Any proxy but the one in use, with Undo.
+                .addIf(!current, R.drawable.msg_delete, getString(R.string.Delete), true, () -> delete(fragment, info))
                 .show();
+    }
+
+    /** Deletes the proxy (from every list; a list with a source keeps it out of its updates), with Undo. */
+    private static void delete(BaseFragment fragment, SharedConfig.ProxyInfo info) {
+        final ProxyListsController.Deleted d = ProxyListsController.deleteProxy(info);
+        if (d == null) {
+            return;
+        }
+        BulletinFactory.of(fragment).createUndoBulletin(getString(R.string.ProxyListProxyDeleted),
+                d.keptOutOfLists() ? getString(R.string.ProxyListProxyDeletedInfo) : null,
+                () -> ProxyListsController.undoDelete(d), null).show();
     }
 
     /**

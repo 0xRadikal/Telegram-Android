@@ -2,8 +2,10 @@ package org.telegram.utils.proxy.lists;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Everything the feature stores next to Telegram's own proxy_list (which stays untouched, schema V3):
@@ -47,6 +49,8 @@ public final class ListsState {
         public boolean curatorVerified;
         public long verifiedAt;
         public final List<String> mirrors = new ArrayList<>();
+        /** Proxies the user deleted from this list (round 12): its updates do not bring them back (identities). */
+        public final Set<String> deleted = new LinkedHashSet<>();
     }
 
     public static final class Membership {
@@ -66,7 +70,7 @@ public final class ListsState {
         public String proxyId;
         public String customName;
         public boolean pinned;
-        public boolean removedFromList;      // kept in My Proxies after its lists dropped it
+        public boolean removedFromList;      // its list dropped it; kept (pinned: in that list, round 12; in use: My Proxies)
         public int failStreak;               // consecutive failed checks (Remove unavailable at 3)
         public long lastOkAt;
         public long lastCheckAt;

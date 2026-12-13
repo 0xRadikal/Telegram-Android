@@ -73,6 +73,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.ActionBar.ThemeDescription;
 import org.telegram.ui.Cells.HeaderCell;
+import org.telegram.ui.Cells.NotificationsCheckCell;
 import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
@@ -88,7 +89,6 @@ import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.RecyclerPagerView;
 import org.telegram.ui.Components.SiblingRecyclerPagerLayout;
-import org.telegram.ui.Components.SlideChooseView;
 import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
@@ -133,11 +133,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     @Keep
     private int proxyAddRow;
     private int proxyShadowRow;
-    private int rotationRow;
-    private int rotationTimeoutRow;
-    private int rotationTimeoutInfoRow;
-    private int switchFastestRow;      // Proxy Lists (R142): "Switch to the fastest", under Auto-switch
-    private int switchFastestInfoRow;
+    private int rotationRow;           // Proxy Lists (round 12): one row, its timeout and "Prefer the fastest" in a menu
     private int deleteAllRow;
     private int addListShadowRow;
     private int addListRow;
@@ -175,7 +171,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private final String initialListId;
     private final java.util.WeakHashMap<View, Integer> pageThemes = new java.util.WeakHashMap<>();
 
-    public class TextDetailProxyCell extends FrameLayout implements Theme.Colorable {
+    public class TextDetailProxyCell extends FrameLayout implements Theme.Colorable, ItemOptions.ScrimView {
 
         @Override
         public void updateColors() {
@@ -280,7 +276,23 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             textView.setText(name != null ? name : address);
             addressPrefix = name != null ? address + " · " : null;
             currentInfo = proxyInfo;
+            // Round 12: My Proxies has the row menu too, with Pin: a pinned proxy shows the pin after its name.
+            Drawable pin = null;
+            if (ProxyListsController.isPinned(proxyInfo)) {
+                if (pinDrawable == null) {
+                    final Drawable d = getResources().getDrawable(R.drawable.msg_pin_mini);
+                    pinDrawable = d != null ? d.mutate() : null;
+                }
+                pin = pinDrawable;
+                if (pin != null) {
+                    pin.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
+                }
+            }
+            textView.setCompoundDrawablePadding(AndroidUtilities.dp(4));
+            textView.setCompoundDrawablesWithIntrinsicBounds(LocaleController.isRTL ? pin : null, null, LocaleController.isRTL ? null : pin, null);
         }
+
+        private Drawable pinDrawable;
 
         public void updateStatus() {
             int colorKey;
@@ -551,7 +563,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         listView.setLayoutManager(layoutManager = scrollCoordinator.createCommonLayoutManager(context));
         scrollCoordinator.setCommonRecyclerView(listView, () -> boundaryRow);
         listView.setAdapter(commonAdapter);
-        listView.setOnItemClickListener((view, position) -> {
+        listView.setOnItemClickListener((view, position, x, y) -> {
             if (position == useProxyRow) {
                 SharedConfig.ProxyInfo pickedFromLists = null;
                 if (SharedConfig.currentProxy == null) {
@@ -601,16 +613,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
             } else if (position == rotationRow) {
-                SharedConfig.proxyRotationEnabled = !SharedConfig.proxyRotationEnabled;
-                TextCheckCell textCheckCell = (TextCheckCell) view;
-                textCheckCell.setChecked(SharedConfig.proxyRotationEnabled);
-                SharedConfig.saveConfig();
-
-                updateRows(true);
-            } else if (position == switchFastestRow) {
-                final boolean on = !ProxyListsController.isSwitchToFastest();
-                ProxyListsController.setSwitchToFastest(on);
-                ((TextCheckCell) view).setChecked(on);
+                // Round 12 (the owner: "this part is crowded and long"): the switch turns it on or off; the rest of
+                // the row opens its options (as Telegram's notification rows: NotificationsSettingsActivity).
+                final boolean onSwitch = LocaleController.isRTL ? x <= dp(76) : x >= view.getMeasuredWidth() - dp(76);
+                if (onSwitch) {
+                    SharedConfig.proxyRotationEnabled = !SharedConfig.proxyRotationEnabled;
+                    SharedConfig.saveConfig();
+                    bindAutoSwitch((NotificationsCheckCell) view, true);
+                } else {
+                    showAutoSwitchOptions(view);
+                }
             }
         });
 
@@ -801,7 +813,27 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             list.setOnItemClickListener((view, position) -> onMyRowClick(view, position));
             list.setOnItemLongClickListener((view, position) -> {
                 if (position >= proxyStartRow && position < proxyEndRow) {
-                    listAdapter.toggleSelected(position);
+                    if (!selectedItems.isEmpty()) {
+                        listAdapter.toggleSelected(position);
+                        return true;
+                    }
+                    // Round 12 (the owner: "you can't delete a proxy"): the menu the lists' rows have, with Delete;
+                    // Select starts Telegram's own selection mode.
+                    final SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
+                    ProxyRowMenu.show(ProxyListActivity.this, view, info, ListMerger.MY_PROXIES, () -> {
+                        if (SharedConfig.proxyList.contains(info)) {
+                            connectTo(info);
+                        }
+                    }, () -> {
+                        if (ProxyListsController.isPinned(info)) {
+                            list.smoothScrollToPosition(0);
+                        }
+                    }, () -> {
+                        final int index = proxyList.indexOf(info);
+                        if (index >= 0 && selectedItems.isEmpty()) {
+                            listAdapter.toggleSelected(proxyStartRow + index);
+                        }
+                    });
                     return true;
                 }
                 return false;
@@ -1184,29 +1216,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         useProxyRow = commonRowCount++;
         if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
             rotationRow = commonRowCount++;
-            if (SharedConfig.proxyRotationEnabled) {
-                rotationTimeoutRow = commonRowCount++;
-                rotationTimeoutInfoRow = commonRowCount++;
-                switchFastestRow = commonRowCount++;
-                switchFastestInfoRow = commonRowCount++;
-            } else {
-                rotationTimeoutRow = -1;
-                rotationTimeoutInfoRow = -1;
-                switchFastestRow = -1;
-                switchFastestInfoRow = -1;
-            }
         } else {
             rotationRow = -1;
-            rotationTimeoutRow = -1;
-            rotationTimeoutInfoRow = -1;
-            switchFastestRow = -1;
-            switchFastestInfoRow = -1;
         }
-        if (rotationTimeoutInfoRow == -1) {
-            useProxyShadowRow = commonRowCount++;
-        } else {
-            useProxyShadowRow = -1;
-        }
+        useProxyShadowRow = commonRowCount++;
         boundaryRow = commonRowCount++;
 
         // My Proxies
@@ -1243,6 +1256,22 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return Long.compare(isChecking && o1 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o1) * 10000L : o1.ping + bias1,
                         isChecking && o2 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o2) * 10000L : o2.ping + bias2);
             });
+            // Round 12: pinned proxies first (a stable move: the order above holds within each part).
+            final ArrayList<SharedConfig.ProxyInfo> pinnedFirst = new ArrayList<>(proxyList.size());
+            for (SharedConfig.ProxyInfo info : proxyList) {
+                if (ProxyListsController.isPinned(info)) {
+                    pinnedFirst.add(info);
+                }
+            }
+            if (!pinnedFirst.isEmpty()) {
+                for (SharedConfig.ProxyInfo info : proxyList) {
+                    if (!ProxyListsController.isPinned(info)) {
+                        pinnedFirst.add(info);
+                    }
+                }
+                proxyList.clear();
+                proxyList.addAll(pinnedFirst);
+            }
         }
 
         if (!proxyList.isEmpty()) {
@@ -1534,13 +1563,95 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
     }
 
+    // ------------------------------------------------------------------ Auto-switch (round 12)
+
+    /**
+     * Telegram's notification row (title, a line of what is set, a switch): it lifts as a rounded card under its menu
+     * ({@link ProxyRowMenu#rowOptions}).
+     */
+    private static final class AutoSwitchCell extends NotificationsCheckCell implements ItemOptions.ScrimView {
+        AutoSwitchCell(Context context) {
+            super(context);
+        }
+    }
+
+    /** "5 seconds", "1 minute": a timeout of Auto-switch. */
+    private static String timeoutText(int index) {
+        final int seconds = ProxyRotationController.ROTATION_TIMEOUTS.get(Math.max(0, Math.min(index, ProxyRotationController.ROTATION_TIMEOUTS.size() - 1)));
+        return seconds % 60 == 0 ? LocaleController.formatPluralString("Minutes", seconds / 60) : LocaleController.formatPluralString("Seconds", seconds);
+    }
+
+    /**
+     * Round 12, the owner: "this part is crowded and long". Auto-switch is one row: its switch, and a line that says
+     * what is set ("If down for 5 seconds · prefers the fastest"); the timeout and "Prefer the fastest" are in the menu
+     * of the row. Before: a switch, a slider, two paragraphs and a second switch.
+     */
+    private void bindAutoSwitch(NotificationsCheckCell cell, boolean animated) {
+        final boolean on = SharedConfig.proxyRotationEnabled;
+        final String value;
+        if (!on) {
+            value = getString(R.string.ProxyListAutoSwitchOff);
+        } else if (ProxyListsController.isSwitchToFastest()) {
+            value = LocaleController.formatString(R.string.ProxyListAutoSwitchIfDownFastest, timeoutText(SharedConfig.proxyRotationTimeout));
+        } else {
+            value = LocaleController.formatString(R.string.ProxyListAutoSwitchIfDown, timeoutText(SharedConfig.proxyRotationTimeout));
+        }
+        if (animated) {
+            cell.setChecked(on);
+            cell.setValue(value);
+        } else {
+            cell.setTextAndValueAndCheck(getString(R.string.UseProxyRotation), value, on, false);
+        }
+    }
+
+    private void refreshAutoSwitch() {
+        if (listView == null || rotationRow < 0) {
+            return;
+        }
+        final RecyclerView.ViewHolder holder = listView.findViewHolderForAdapterPosition(rotationRow);
+        if (holder != null && holder.itemView instanceof NotificationsCheckCell) {
+            bindAutoSwitch((NotificationsCheckCell) holder.itemView, true);
+        }
+    }
+
+    /** The menu of the Auto-switch row: after how long without a connection, and "Prefer the fastest". */
+    private void showAutoSwitchOptions(View row) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        final ItemOptions options = ProxyRowMenu.rowOptions(this, row);
+        options.addView(ProxyRowMenu.menuCaption(getParentActivity(), getString(R.string.ProxyListSwitchWhenDown)));
+        for (int i = 0; i < ProxyRotationController.ROTATION_TIMEOUTS.size(); i++) {
+            final int index = i;
+            options.addChecked(SharedConfig.proxyRotationTimeout == i, timeoutText(i), () -> {
+                SharedConfig.proxyRotationTimeout = index;
+                if (!SharedConfig.proxyRotationEnabled) {
+                    SharedConfig.proxyRotationEnabled = true; // choosing a timeout is choosing to switch
+                }
+                SharedConfig.saveConfig();
+                refreshAutoSwitch();
+            });
+        }
+        options.addGap();
+        final boolean fastest = ProxyListsController.isSwitchToFastest();
+        options.addChecked(fastest, getString(R.string.ProxyListPreferFastest), () -> {
+            ProxyListsController.setSwitchToFastest(!fastest);
+            if (!fastest && !SharedConfig.proxyRotationEnabled) {
+                SharedConfig.proxyRotationEnabled = true; // it works under Auto-switch
+                SharedConfig.saveConfig();
+            }
+            refreshAutoSwitch();
+        });
+        options.addView(ProxyRowMenu.menuCaption(getParentActivity(), getString(R.string.ProxyListPreferFastestInfo)));
+        options.show();
+    }
+
     /** The rows above the tabs: Use Proxy and Auto-switch (Telegram's own rows). */
     private class CommonAdapter extends RecyclerListView.SelectionAdapter {
         private final static int VIEW_TYPE_SHADOW = 0,
             VIEW_TYPE_TEXT_CHECK = 3,
-            VIEW_TYPE_INFO = 4,
-            VIEW_TYPE_SLIDE_CHOOSER = 6,
-            VIEW_TYPE_BOUNDARY = 8;
+            VIEW_TYPE_BOUNDARY = 8,
+            VIEW_TYPE_AUTO_SWITCH = 9;
 
         private final Context mContext;
 
@@ -1557,19 +1668,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             final int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow || position == switchFastestRow;
+            return position == useProxyRow || position == rotationRow;
         }
 
         @Override
         public int getItemViewType(int position) {
             if (position == boundaryRow) {
                 return VIEW_TYPE_BOUNDARY;
-            } else if (position == useProxyRow || position == rotationRow || position == switchFastestRow) {
+            } else if (position == useProxyRow) {
                 return VIEW_TYPE_TEXT_CHECK;
-            } else if (position == rotationTimeoutRow) {
-                return VIEW_TYPE_SLIDE_CHOOSER;
-            } else if (position == rotationTimeoutInfoRow || position == switchFastestInfoRow) {
-                return VIEW_TYPE_INFO;
+            } else if (position == rotationRow) {
+                return VIEW_TYPE_AUTO_SWITCH;
             }
             return VIEW_TYPE_SHADOW;
         }
@@ -1579,15 +1688,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (position == useProxyRow) {
                 return -4;
             } else if (position == rotationRow) {
-                return -9;
-            } else if (position == rotationTimeoutRow) {
-                return -10;
-            } else if (position == rotationTimeoutInfoRow) {
-                return -11;
-            } else if (position == switchFastestRow) {
-                return -17;
-            } else if (position == switchFastestInfoRow) {
-                return -18;
+                return -19; // a new id: the row is a different cell now (round 12)
             } else if (position == useProxyShadowRow) {
                 return -1;
             }
@@ -1608,11 +1709,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     view = new TextCheckCell(mContext);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
-                case VIEW_TYPE_INFO:
-                    view = new TextInfoPrivacyCell(mContext);
-                    break;
-                case VIEW_TYPE_SLIDE_CHOOSER:
-                    view = new SlideChooseView(mContext);
+                case VIEW_TYPE_AUTO_SWITCH:
+                    view = new AutoSwitchCell(mContext);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
                 case VIEW_TYPE_SHADOW:
@@ -1631,38 +1729,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     TextCheckCell checkCell = (TextCheckCell) holder.itemView;
                     if (position == useProxyRow) {
                         checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
-                    } else if (position == rotationRow) {
-                        checkCell.setTextAndCheck(getString(R.string.UseProxyRotation), SharedConfig.proxyRotationEnabled, true);
-                    } else if (position == switchFastestRow) {
-                        checkCell.setTextAndCheck(getString(R.string.ProxyListSwitchFastest), ProxyListsController.isSwitchToFastest(), false);
                     }
                     break;
                 }
-                case VIEW_TYPE_INFO: {
-                    TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
-                    if (position == rotationTimeoutInfoRow) {
-                        cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
-                    } else if (position == switchFastestInfoRow) {
-                        cell.setText(getString(R.string.ProxyListSwitchFastestInfo));
-                    }
+                case VIEW_TYPE_AUTO_SWITCH:
+                    bindAutoSwitch((NotificationsCheckCell) holder.itemView, false);
                     break;
-                }
-                case VIEW_TYPE_SLIDE_CHOOSER: {
-                    if (position == rotationTimeoutRow) {
-                        SlideChooseView chooseView = (SlideChooseView) holder.itemView;
-                        ArrayList<Integer> options = new ArrayList<>(ProxyRotationController.ROTATION_TIMEOUTS);
-                        String[] values = new String[options.size()];
-                        for (int i = 0; i < options.size(); i++) {
-                            values[i] = LocaleController.formatString(R.string.ProxyRotationTimeoutSeconds, options.get(i));
-                        }
-                        chooseView.setCallback(i -> {
-                            SharedConfig.proxyRotationTimeout = i;
-                            SharedConfig.saveConfig();
-                        });
-                        chooseView.setOptions(SharedConfig.proxyRotationTimeout, values);
-                    }
-                    break;
-                }
             }
         }
 
@@ -1673,10 +1745,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 TextCheckCell checkCell = (TextCheckCell) holder.itemView;
                 if (position == useProxyRow) {
                     checkCell.setChecked(useProxySettings);
-                } else if (position == rotationRow) {
-                    checkCell.setChecked(SharedConfig.proxyRotationEnabled);
-                } else if (position == switchFastestRow) {
-                    checkCell.setChecked(ProxyListsController.isSwitchToFastest());
                 }
             } else {
                 super.onBindViewHolder(holder, position, payloads);
@@ -1690,10 +1758,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 int position = holder.getAdapterPosition();
                 if (position == useProxyRow) {
                     checkCell.setChecked(useProxySettings);
-                } else if (position == rotationRow) {
-                    checkCell.setChecked(SharedConfig.proxyRotationEnabled);
-                } else if (position == switchFastestRow) {
-                    checkCell.setChecked(ProxyListsController.isSwitchToFastest());
                 }
             }
         }

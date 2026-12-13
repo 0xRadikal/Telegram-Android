@@ -60,13 +60,17 @@ import org.telegram.utils.proxy.lists.MembershipGate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Proxy Lists (M4, REVIEW R125): one list's tab on the proxy screen. On top, the list's card: its avatar, name, how
  * many of its proxies answered (or how far the checks are), where it comes from, and Update, Share and Sort. Then
  * "Connect to the fastest" and every proxy of the list, with its ping, and Remove List at the end. Rows are not
- * re-sorted while checks run or the list moves (R21).
+ * re-sorted while checks run or the list moves (R21). Round 12: pinned proxies come first; a change to the list
+ * (a pin, a name, a deletion, an update) keeps the rows where they are, and only a re-sort when the checks are done
+ * puts them in order (before, a pin re-sorted the whole list at once, and the pinned row could leave the screen).
  */
 public class ProxyListPage extends FrameLayout {
 
@@ -92,6 +96,8 @@ public class ProxyListPage extends FrameLayout {
     private String listId;
     private ListsState.ListInfo list;
     private List<SharedConfig.ProxyInfo> members = new ArrayList<>();
+    /** The proxies in the order their rows show them, kept from one rebuild to the next until a re-sort. */
+    private final ArrayList<SharedConfig.ProxyInfo> shownOrder = new ArrayList<>();
     private boolean resortPending;
     private boolean countsUpdatePending;
     // The card's counts follow the checks at most four times a second: a sweep of a big list reports many results.
@@ -164,7 +170,12 @@ public class ProxyListPage extends FrameLayout {
                 if (SharedConfig.proxyList.contains(info)) {
                     delegate.connectTo(info);
                 }
-            });
+            }, () -> {
+                // Pinned rows come first: the list shows where the row went (round 12: "I pin it and it is gone").
+                if (ProxyListsController.isPinned(info)) {
+                    listView.smoothScrollToPosition(0);
+                }
+            }, null);
             return true;
         });
     }
@@ -179,21 +190,53 @@ public class ProxyListPage extends FrameLayout {
 
     /** Shows a list; the pager binds pages again as they come back into view. */
     public void bind(String listId) {
-        if (!TextUtils.equals(this.listId, listId)) {
-            resortPending = false;
-        }
+        final boolean other = !TextUtils.equals(this.listId, listId);
         this.listId = listId;
-        rebuild();
+        if (other) {
+            resortPending = false;
+            shownOrder.clear();
+            rebuild(true); // another list: in order at once
+        } else {
+            rebuild(false);
+        }
     }
 
-    /** The list's members, names or order changed (proxyListsUpdated). */
+    /** The list's members, names, pins or order changed (proxyListsUpdated): the rows stay where they are. */
     public void rebuild() {
+        rebuild(false);
+    }
+
+    /**
+     * @param resort put every row in order (pinned first, then the proxy in use, then by speed or the list's own
+     *               order); otherwise the rows keep their places, new ones come at the end and pinned ones first
+     */
+    private void rebuild(boolean resort) {
         list = listId == null ? null : ProxyListsStore.get().list(listId);
         members = list == null ? new ArrayList<>() : ProxyListsController.members(listId);
-        final List<SharedConfig.ProxyInfo> ordered = new ArrayList<>(members);
-        if (!isListOrder()) {
-            Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
+        final List<SharedConfig.ProxyInfo> ordered = new ArrayList<>(members.size());
+        if (resort || shownOrder.isEmpty()) {
+            ordered.addAll(members);
+            if (!isListOrder()) {
+                Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
+            }
+        } else {
+            final Set<SharedConfig.ProxyInfo> present = Collections.newSetFromMap(new IdentityHashMap<>());
+            present.addAll(members);
+            final Set<SharedConfig.ProxyInfo> placed = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (SharedConfig.ProxyInfo info : shownOrder) {
+                if (present.contains(info) && placed.add(info)) {
+                    ordered.add(info);
+                }
+            }
+            for (SharedConfig.ProxyInfo info : members) {
+                if (placed.add(info)) {
+                    ordered.add(info); // new in the list: at the end until the next re-sort
+                }
+            }
         }
+        pinnedFirst(ordered);
+        shownOrder.clear();
+        shownOrder.addAll(ordered);
         final boolean manual = ProxyListsController.isManual(list);
         rowKinds.clear();
         rowProxies.clear();
@@ -218,6 +261,28 @@ public class ProxyListPage extends FrameLayout {
             addRow(ROW_SHADOW, null);
         }
         adapter.notifyDataSetChanged();
+    }
+
+    /** Pinned proxies first, in the order they had (round 12: a pin keeps a proxy at the top of its list). */
+    private static void pinnedFirst(List<SharedConfig.ProxyInfo> ordered) {
+        final List<SharedConfig.ProxyInfo> pinned = new ArrayList<>();
+        for (SharedConfig.ProxyInfo info : ordered) {
+            if (ProxyListsController.isPinned(info)) {
+                pinned.add(info);
+            }
+        }
+        if (pinned.isEmpty() || pinned.size() == ordered.size()) {
+            return;
+        }
+        final List<SharedConfig.ProxyInfo> rest = new ArrayList<>(ordered.size() - pinned.size());
+        for (SharedConfig.ProxyInfo info : ordered) {
+            if (!ProxyListsController.isPinned(info)) {
+                rest.add(info);
+            }
+        }
+        ordered.clear();
+        ordered.addAll(pinned);
+        ordered.addAll(rest);
     }
 
     private void addRow(int kind, SharedConfig.ProxyInfo info) {
@@ -337,7 +402,7 @@ public class ProxyListPage extends FrameLayout {
     private void scheduleResort() {
         if (ProxyCheckScheduler.getInstance().isIdle() && listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
             resortPending = false;
-            rebuild();
+            rebuild(true);
         } else {
             resortPending = true;
         }
@@ -450,7 +515,7 @@ public class ProxyListPage extends FrameLayout {
         }
         LIST_ORDER.put(listId, listOrder);
         resortPending = false;
-        rebuild(); // the user asked for it: now, even while checks run
+        rebuild(true); // the user asked for it: now, even while checks run
     }
 
     // ------------------------------------------------------------------ texts

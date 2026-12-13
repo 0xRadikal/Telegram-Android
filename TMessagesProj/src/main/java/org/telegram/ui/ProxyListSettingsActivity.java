@@ -80,6 +80,7 @@ public class ProxyListSettingsActivity extends BaseFragment {
     private TextInfoPrivacyCell updatesInfoCell;
     private TextCheckCell autoSwitchCell;
     private TextSettingsCell updateNowCell;
+    private TextSettingsCell restoreCell;
 
     private boolean autoUpdate;
     private boolean autoSwitch;
@@ -241,6 +242,19 @@ public class ProxyListSettingsActivity extends BaseFragment {
         updateNowCell.setText(getString(R.string.ProxyListUpdateNow), true);
         updateNowCell.setOnClickListener(v -> ProxyListsController.updateNow(listId));
         layout.addView(updateNowCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        // Round 12: proxies deleted from this list stay out of its updates; this brings them back (with the next update).
+        restoreCell = new TextSettingsCell(context);
+        selectorBackground(restoreCell);
+        ThemeBind.textColor(restoreCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+        restoreCell.setOnClickListener(v -> {
+            ProxyListsController.restoreDeleted(listId);
+            restoreCell.setVisibility(View.GONE);
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, getString(R.string.ProxyListDeletedRestored)).show();
+        });
+        final int deleted = ProxyListsController.deletedCount(listId);
+        restoreCell.setText(LocaleController.formatPluralString("ProxyListRestoreDeleted", deleted), true);
+        restoreCell.setVisibility(deleted > 0 ? View.VISIBLE : View.GONE);
+        layout.addView(restoreCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         final TextSettingsCell removeCell = new TextSettingsCell(context);
         selectorBackground(removeCell);
         ThemeBind.textColor(removeCell.getTextView(), Theme.key_text_RedRegular);

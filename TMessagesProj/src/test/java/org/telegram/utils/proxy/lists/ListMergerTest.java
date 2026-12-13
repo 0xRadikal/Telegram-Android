@@ -37,9 +37,46 @@ public class ListMergerTest {
         ListMerger.Plan p = ListMerger.plan("L", members, doc("a.x", "f.x"), listsOf, set(id("c.x")), id("d.x"));
         assertEquals(Collections.singletonList(id("f.x")), p.add);
         assertEquals(Collections.singletonList(id("a.x")), p.keep);
-        assertEquals(Arrays.asList(id("b.x"), id("c.x"), id("d.x"), id("e.x")), p.drop);
+        assertEquals(Arrays.asList(id("b.x"), id("d.x"), id("e.x")), p.drop);
         assertEquals(Collections.singletonList(id("b.x")), p.delete);
-        assertEquals(Arrays.asList(id("c.x"), id("d.x")), p.moveToMyProxies); // pinned and current survive
+        assertEquals(Collections.singletonList(id("d.x")), p.moveToMyProxies); // the one in use survives in My Proxies
+        assertEquals(Collections.singletonList(id("c.x")), p.keepPinned);      // round 12: the pinned one stays here
+    }
+
+    @Test public void aPinnedProxyStaysInItsListWhenTheSourceDropsIt() {
+        // Round 12, the owner: "I pin a proxy and then it is gone". It stays in the list it was pinned in, also when
+        // it is in another list too, and also when it is the proxy in use; it is never deleted or moved.
+        List<String> members = ids("a.x", "p.x", "q.x");
+        Map<String, Set<String>> listsOf = new HashMap<>();
+        for (String m : members) listsOf.put(m, set("L"));
+        listsOf.put(id("q.x"), set("L", "Other"));
+        ListMerger.Plan p = ListMerger.planIds("L", members, ids("a.x"), listsOf, set(id("p.x"), id("q.x")), id("p.x"));
+        assertEquals(ids("p.x", "q.x"), p.keepPinned);
+        assertTrue(p.drop.isEmpty() && p.delete.isEmpty() && p.moveToMyProxies.isEmpty());
+        // Back in the source later: an ordinary member again.
+        p = ListMerger.planIds("L", members, ids("a.x", "p.x"), listsOf, set(id("p.x")), null);
+        assertEquals(ids("a.x", "p.x"), p.keep);
+        assertTrue(p.keepPinned.isEmpty());
+        assertEquals(ids("q.x"), p.drop);                                       // not pinned: dropped from L
+        assertTrue(p.delete.isEmpty());                                         // and kept, for its other list
+        // Unpinned, the next update drops it as any other entry.
+        p = ListMerger.planIds("L", ids("a.x", "p.x"), ids("a.x"), listsOf, set(), null);
+        assertEquals(ids("p.x"), p.delete);
+        assertTrue(p.keepPinned.isEmpty());
+    }
+
+    @Test public void deletedProxiesAreNotBroughtBack() {
+        // Round 12: the user deleted p.x from the list; the next update still has it, and it stays out.
+        List<String> fresh = ids("a.x", "p.x", "b.x");
+        List<String> kept = ListMerger.withoutDeleted(fresh, set(id("p.x")));
+        assertEquals(ids("a.x", "b.x"), kept);
+        assertEquals(ids("a.x", "p.x", "b.x"), fresh);                           // the input is not changed
+        assertEquals(fresh, ListMerger.withoutDeleted(fresh, set()));
+        assertEquals(fresh, ListMerger.withoutDeleted(fresh, null));
+        ListMerger.Plan p = ListMerger.planIds("L", ids("a.x"), kept, new HashMap<String, Set<String>>(), set(), null);
+        assertEquals(ids("b.x"), p.add);
+        assertTrue(ListMerger.planIds("L", ids("a.x"), ListMerger.withoutDeleted(ids("p.x"), set(id("p.x"))),
+                new HashMap<String, Set<String>>(), set(), null).noop);           // only deleted ones: nothing usable
     }
 
     @Test public void appIdentitiesInOrderWithDuplicates() {
