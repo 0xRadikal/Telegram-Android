@@ -46,8 +46,29 @@ public final class ProxyListsStore {
             SharedConfig.loadProxyList(); // reconciling against a list that is not loaded yet would drop everything
             state = load();
             reconcile();
+            restoreResults();
         }
         return state;
+    }
+
+    /**
+     * Round 12: each proxy's last check (ProxyMeta, saved by the check scheduler) onto the ProxyInfo fields the rows,
+     * the sort and "Connect to the fastest" read. "proxy_list" keeps a ping only from its last save, which checks do
+     * not cause: after a restart every proxy of a list showed "Unavailable" until it was checked again, and a check
+     * younger than the reuse time is not repeated (emulator run 49167746503, 42-before-pin.png: a whole list red and
+     * "No answer", two minutes after it was checked with 98 of 100 answering).
+     */
+    private static void restoreResults() {
+        for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
+            final SharedConfig.ProxyInfo info = SharedConfig.proxyList.get(i);
+            final ListsState.ProxyMeta meta = state.proxies.get(identity(info.settings));
+            if (info.checking || meta == null || meta.lastCheckAt <= 0) {
+                continue;
+            }
+            final boolean ok = meta.lastOkAt == meta.lastCheckAt && meta.lastGoodLatencyMs > 0;
+            info.available = ok;
+            info.ping = ok ? meta.lastGoodLatencyMs : 0;
+        }
     }
 
     private static ListsState load() {
