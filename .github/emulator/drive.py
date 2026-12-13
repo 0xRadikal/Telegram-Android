@@ -1865,9 +1865,26 @@ def card_checking():
     return None
 
 
+def visible_rows(nodes=None):
+    """Proxy rows (titles that are addresses) of the shown page that a finger can reach, top to bottom: within the
+    screen's width, below the tab strip and above the navigation bar. The dump also holds rows under the glass header
+    and of the page next to it (run 49172728218: a long press on such a row opened no menu)."""
+    nodes = ui_nodes() if nodes is None else nodes
+    w, h = SCREEN
+    tabs = [n for n in nodes if n['desc'] and not n['text'] and 'My Proxies' in n['desc'].replace('\u00a0', ' ')
+            and n['b'][3] - n['b'][1] < 260]
+    top = max((n['b'][3] for n in tabs), default=int(h * 0.18))
+    out = []
+    for n in nodes:
+        x1, y1, x2, y2 = n['b']
+        if ADDR_RX.match((n['text'] or '').strip()) and x1 >= 0 and x2 <= w and x2 - x1 > 50 and y1 >= top and y2 <= h - 140:
+            out.append(n)
+    return sorted(out, key=lambda n: n['b'][1])
+
+
 def row_titles():
-    """Proxy rows of a list's tab on screen, top to bottom (titles that are addresses)."""
-    rows = sorted((n for n in ui_nodes() if ADDR_RX.match((n['text'] or '').strip())), key=lambda n: n['b'][1])
+    """Proxy rows of a list's tab a finger can reach, top to bottom (titles that are addresses)."""
+    rows = visible_rows()
     return [n['text'].strip() for n in rows], rows
 
 
@@ -2061,7 +2078,7 @@ def scenario_round12(state, lc):
     screenshot('61-autoswitch-menu')
     t = texts_now()
     r['menu'] = [x for x in t if x in ('5 seconds', '10 seconds', '15 seconds', '30 seconds', '1 minute', 'Prefer the fastest')]
-    r['menu_caption'] = any(x.startswith('Switch to another proxy') for x in t)
+    r['menu_caption'] = any(x == 'Switch when the proxy is down for' for x in t)
     if tap_label('5 seconds', attempts=2, exact=True) is not None:
         time.sleep(1.5)
     r['timeout_index'] = rotation_on()[1]
@@ -2073,6 +2090,18 @@ def scenario_round12(state, lc):
     r['fastest_pref'] = pref(read_prefs()[1], 'boolean', 'proxy_lists_switch_fastest')
     r['value_fastest'] = autoswitch_value()
     screenshot('62-autoswitch-fastest')
+    # The same in the dark theme (the owner's phone): Telegram follows the system's night mode on API 29+.
+    shell('cmd uimode night yes')
+    time.sleep(4)
+    screenshot('62b-autoswitch-dark')
+    tap_autoswitch(False)
+    time.sleep(1.5)
+    screenshot('62c-autoswitch-menu-dark')
+    if find(ui_nodes(), '5 seconds', exact=True) is not None:  # Back only closes a menu that is open
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1)
+    shell('cmd uimode night no')
+    time.sleep(4)
     tap_autoswitch(False)
     time.sleep(1.5)
     tap_label('Prefer the fastest', attempts=2, exact=True)  # back off
@@ -2155,22 +2184,90 @@ def scenario_round12(state, lc):
                             time.sleep(1.5)
                     after_restore, _ = list_members(dump_state(read_prefs()[1], 'r12-restored'), lst['id'])
                     r['restored_back'] = len(after_restore) == len(before)
-    # My Proxies: the same menu (Select, Delete).
+    # My Proxies: the same menu (Select, Delete). Its proxy may be the one in use, which has no Delete (nor Connect): a
+    # second one, of the list, is added first with Paste Links.
     tap_tab('My Proxies')
     page_to_top()
-    my_row = first_my_proxy_row(ui_nodes())
-    if my_row is not None:
-        long_press(my_row)
-        screenshot('67-my-proxies-menu')
-        t = texts_now()
-        r['my_menu'] = [x for x in t if x in ('Rename', 'Pin', 'Unpin', 'Select', 'Delete', 'Share Link', 'Copy Link')]
-        shell('input keyevent KEYCODE_BACK')
+    cur_key = current_key()
+    other = next((i for i in [m['id'] for m in lst['members']] if link_of(i) and key_of_identity(i) != cur_key), None)
+    if other is not None and tap_label('Add Proxy', attempts=2, exact=True) is not None \
+            and tap_label('Paste Links', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        type_text(link_of(other))
         time.sleep(1)
+        tap_label('Add', attempts=2, exact=True)
+        time.sleep(2.5)
+        page_to_top()
+        title = '%s:%s' % (other.split('|')[1], other.split('|')[2])
+        r['my_added'] = title
+        n = next((x for x in visible_rows() if (x['text'] or '').strip() == title), None)
+        if n is not None:
+            long_press(n)
+            screenshot('67-my-proxies-menu')
+            t = texts_now()
+            r['my_menu'] = [x for x in t if x in ('Connect Proxy', 'Rename', 'Pin', 'Unpin', 'Select', 'Delete', 'Share Link', 'Copy Link')]
+            if tap_label('Delete', attempts=2, exact=True) is not None:
+                r['my_deleted_bulletin'] = seen_soon(lambda x: x == 'Proxy deleted', 4) is not None
+                r['my_undo'] = tap_label('Undo', 'UNDO', attempts=2, exact=True) is not None
+                time.sleep(2)
+                r['my_back_after_undo'] = any((x['text'] or '').strip() == title for x in visible_rows())
+                screenshot('68-my-proxies-undo')
     flags = [r.get(k) for k in ('old_texts_gone', 'switch_turns_on', 'switch_turns_off', 'menu_caption', 'pinned_first_on_screen',
                                 'menu_has_delete', 'deleted_bulletin', 'undo_restored', 'deleted_one', 'still_out_after_update',
-                                'restore_row', 'restored_back')]
+                                'restore_row', 'restored_back', 'my_deleted_bulletin', 'my_back_after_undo')]
+    flags.append('Delete' in (r.get('my_menu') or []) and 'Select' in (r.get('my_menu') or []))
     step('round12', ok=NEW_UI[0] and all(f is True for f in flags) and r.get('timeout_index') == '0'
          and r.get('fastest_pref') == 'true' and r.get('fastest_pref_off') == 'false', **r)
+    return state
+
+
+def scenario_pindrop(state, lc):
+    """Round 12 (R150): a pinned proxy stays in its list, on top, when the list's source no longer has it (before: it
+    moved to My Proxies, and the owner found it gone). The list's link is changed to a list without it."""
+    r = {}
+    lst = the_list(state)
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    swipe_up()
+    time.sleep(1)
+    cur = ':'.join(current_key().split(':')[:2])
+    cand = [n for n in visible_rows() if (n['text'] or '').strip() != cur]
+    if len(cand) >= 2:
+        target = cand[1]
+        r['pinned_title'] = target['text'].strip()
+        long_press(target)
+        tap_label('Pin', attempts=2, exact=True)
+        time.sleep(2.5)
+    st = dump_state(read_prefs()[1], 'pindrop-pinned')
+    pinned = [k for k, v in st.get('proxies', {}).items() if v.get('pinned')]
+    r['pinned'] = len(pinned)
+    page_to_top()
+    if pinned and tap_label('Edit', attempts=2, exact=True) is not None:
+        time.sleep(2)
+        fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]
+        if len(fields) >= 2:
+            tap_timed(fields[1])
+            time.sleep(0.8)
+            shell('input keyevent KEYCODE_MOVE_END')
+            shell('input keyevent ' + ' '.join(['KEYCODE_DEL'] * 140))
+            time.sleep(0.8)
+            type_text(PERF_BASE + 'one.txt')
+            time.sleep(1)
+            r['link_typed'] = any('one.txt' in (n['text'] or '') for n in ui_nodes() if n['cls'].endswith('EditText'))
+            tap_label('Save', attempts=2, exact=True)
+        time.sleep(15)
+    st2 = dump_state(read_prefs()[1], 'pindrop-dropped')
+    members, _ = list_members(st2, lst['id'])
+    my, _ = list_members(st2, 'my')
+    r['list_members_after'] = len(members)
+    r['pinned_still_in_list'] = bool(pinned) and all(p in members for p in pinned)
+    r['pinned_not_moved_to_my'] = bool(pinned) and not any(p in my for p in pinned)
+    page_to_top()
+    time.sleep(1)
+    rows = visible_rows()
+    r['pinned_row_on_top'] = bool(rows) and rows[0]['text'].strip() == r.get('pinned_title')
+    screenshot('69-pinned-kept')
+    step('pindrop', ok=r['pinned_still_in_list'] and r['pinned_not_moved_to_my'] and r.get('link_typed') is True, **r)
     return state
 
 
@@ -2393,6 +2490,8 @@ def main():
             state = scenario_blip(state, lc)
         if 'sticky' in SCENARIOS:
             state = scenario_sticky(state, lc)
+        if 'pindrop' in SCENARIOS:
+            state = scenario_pindrop(state, lc)
     except Exception as e:
         code = 1
         RESULTS['error'] = repr(e)
