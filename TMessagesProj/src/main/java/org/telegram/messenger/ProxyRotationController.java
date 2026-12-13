@@ -48,6 +48,14 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private static final int TROUBLE_LIMIT = 3;
     private static final long UNSTABLE_SWITCH_GAP_MS = 10 * 60_000L;
     private static final long KEPT_RECHECK_MAX_MS = 60_000L;
+    /**
+     * A drop counts as trouble only after this long since the proxy was chosen or the network came back: those
+     * reconnect by themselves (run 49175320708: a proxy change, a 3-second network loss and the reconnect after it
+     * were counted as three drops, and a working proxy was left as "unstable").
+     */
+    private static final long SETTLE_MS = 10_000L;
+    /** A drop followed this soon by "no network" was the network going away, not the proxy dropping. */
+    private static final long NETWORK_LOSS_GAP_MS = 3_000L;
     private static final long NEVER = Long.MIN_VALUE / 4;
 
     private boolean armed;                // the rotation timeout (or a later look at a kept proxy) is running
@@ -64,6 +72,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long keptDelayMs;             // the wait before a kept proxy that stays down is looked at again
     private boolean keptRecheck;          // the timer that runs is that later look (a connection cancels it)
     private int lastState = -1;
+    private long settledAt = NEVER;       // elapsed time from which drops count (see SETTLE_MS)
 
     // R142, "Switch to the fastest" (under Auto-switch, off unless turned on): while connected, a check that shows a
     // proxy clearly faster than the one in use (ProxyListsController.isClearlyFaster) switches to it. Round 12: one
@@ -251,7 +260,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (!connectingToProxy() || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()) {
             return;
         }
-        noteTrouble();
+        if (SystemClock.elapsedRealtime() >= settledAt) {
+            noteTrouble();
+        }
         final long timeout = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout) * 1000L;
         keptDelayMs = keptDelayMs == 0 ? timeout : Math.min(KEPT_RECHECK_MAX_MS, keptDelayMs * 2);
         armed = true;
@@ -377,6 +388,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             confirming = null;
             trouble.clear(); // the drops counted belong to the proxy before
             keptDelayMs = 0;
+            settledAt = SystemClock.elapsedRealtime() + SETTLE_MS; // the new proxy's first reconnects are no drops
+            lastState = -1;
             endRound("the proxy was changed"); // the user (or a finished round) chose a proxy: no later switch away from it
             // A proxy chosen while the connection is down gets a timeout of its own: the state may stay "connecting"
             // with no change to report, and without this no round would ever start for it (REVIEW R122).
@@ -390,10 +403,17 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
 
             int state = ConnectionsManager.getInstance(account).getConnectionState();
             final boolean wasConnected = lastState == ConnectionsManager.ConnectionStateConnected || lastState == ConnectionsManager.ConnectionStateUpdating;
+            final long now = SystemClock.elapsedRealtime();
+            if (lastState == ConnectionsManager.ConnectionStateWaitingForNetwork && state != ConnectionsManager.ConnectionStateWaitingForNetwork) {
+                settledAt = now + SETTLE_MS; // the network is back: the reconnects that follow are no drops
+            }
+            if (state == ConnectionsManager.ConnectionStateWaitingForNetwork && !trouble.isEmpty() && now - trouble.peekLast() < NETWORK_LOSS_GAP_MS) {
+                trouble.removeLast(); // that drop was the network going away
+            }
             lastState = state;
 
             if (state == ConnectionsManager.ConnectionStateConnectingToProxy) {
-                if (wasConnected && !ApplicationLoader.mainInterfacePaused) {
+                if (wasConnected && !ApplicationLoader.mainInterfacePaused && now >= settledAt) {
                     noteTrouble(); // a drop (round 12: three in 3 minutes make the proxy "unstable"); not the background's
                 }
                 arm();
