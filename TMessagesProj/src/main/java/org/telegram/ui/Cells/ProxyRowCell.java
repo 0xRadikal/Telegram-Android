@@ -219,7 +219,8 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
             if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) {
                 key = Theme.key_windowBackgroundWhiteBlueText6;
                 valueTextView.setText(getString(R.string.Connected));
-                showPing = info.ping != 0;
+                // Round 14: while it is being checked its old ping is not shown; the answer brings the new one.
+                showPing = info.ping != 0 && !info.checking;
             } else {
                 key = Theme.key_windowBackgroundWhiteGrayText2;
                 valueTextView.setText(getString(R.string.Connecting));

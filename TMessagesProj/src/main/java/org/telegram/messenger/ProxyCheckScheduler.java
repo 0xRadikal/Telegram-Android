@@ -112,6 +112,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private boolean retryPollScheduled;
     /** Round 13, "Check Now": who waits for a proxy's next final answer (its ping, or -1 for none). */
     private final Map<String, List<Utilities.Callback<Long>>> answerWaiters = new HashMap<>();
+    private boolean startedPostScheduled;
+    private final Runnable postStarted = () -> {
+        startedPostScheduled = false;
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChecksStarted);
+    };
     /** Round 13: "Check Now" asked for these, and they have not answered yet. */
     private final Set<String> checkNowPending = new HashSet<>();
     /**
@@ -184,7 +189,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (waiting != null) {
             if (priority != CheckQueue.Priority.FAILOVER) {
                 addInfo(waiting.infos, info); // its second try is waiting for the network: it stays "Checking"
-                info.checking = true;
+                markChecking(info);
                 return true;
             }
             retries.remove(id); // failover needs it now: the second try goes at once, with failover's priority
@@ -214,10 +219,26 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             addInfo(pendingInfos(id), info);
             // Shown as "Checking" from the moment it is queued, as the previous code did for every proxy it asked
             // the native client to check (which queues beyond 4 itself).
-            info.checking = true;
+            markChecking(info);
         }
         pump();
         return queued;
+    }
+
+    /**
+     * Round 14 (the owner: "Test All or Check Now, and the row keeps its old ping, never says Checking"): the rows on
+     * screen were drawn again only when an answer came. A proxy that starts being checked now tells the screens, once
+     * for all that start together (Test All starts a list's worth at once).
+     */
+    private void markChecking(SharedConfig.ProxyInfo info) {
+        if (info.checking) {
+            return;
+        }
+        info.checking = true;
+        if (!startedPostScheduled) {
+            startedPostScheduled = true;
+            AndroidUtilities.runOnUIThread(postStarted, 50);
+        }
     }
 
     private List<SharedConfig.ProxyInfo> pendingInfos(String id) {
@@ -431,7 +452,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final int token = ++nextToken;
         tokens.put(id, token);
         for (SharedConfig.ProxyInfo info : infos) {
-            info.checking = true;
+            markChecking(info);
         }
         FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")" + (secondTries.contains(id) ? ", second try" : ""));
         ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(infos.get(0).settings,

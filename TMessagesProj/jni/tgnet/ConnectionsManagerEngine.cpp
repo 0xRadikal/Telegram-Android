@@ -926,6 +926,22 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     setup.public_keys_pem = storage.publicKeys.data();
     setup.public_key_count = storage.publicKeys.size();
     setup.pfs_lifetime = ENGINE_TEMP_KEY_LIFETIME;
+    // Proxy Lists, round 14: the check runs under the datacenter's bound temporary key when there is one, as the
+    // worker sessions do (engineCreateSession), not under a key it makes and binds itself through the proxy. That is
+    // about three round trips less: on the emulator a check took about five and timed out (10 s) from a 1.8 s round
+    // trip on, while the proxy itself worked (run 49372842169; the owner saw working proxies marked Unavailable).
+    MTTemporaryKey temporaryKey{};
+    auto shared = engine->temporaryKeys.find(engineKeyClass(datacenterId, false));
+    if (shared != engine->temporaryKeys.end() && shared->second.boundTo == datacenter->getPermanentAuthKeyId() &&
+        shared->second.expiresAt >= getCurrentTime() + ENGINE_TEMP_KEY_MIN_LEFT) {
+        EngineTemporaryKey &key = shared->second;
+        temporaryKey.key = MTBytes{key.key.data(), key.key.size()};
+        temporaryKey.expires_at = key.expiresAt;
+        temporaryKey.bound_to = key.boundTo;
+        temporaryKey.salts = key.salts.empty() ? nullptr : key.salts.data();
+        temporaryKey.salt_count = key.salts.size();
+        setup.pfs_temporary_key = &temporaryKey;
+    }
     engineFillEnvironment(storage.environment, storage.environmentStrings, &storage.params, false);
     setup.environment = &storage.environment;
     setup.time_difference = timeDifference;
@@ -951,7 +967,7 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     check.info = std::move(info);
     check.requestId = value.id;
     check.startTime = getCurrentTimeMonotonicMillis();
-    if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " on session %" PRIu64, instanceNum, check.info->pingId, handle);
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " on session %" PRIu64 "%s", instanceNum, check.info->pingId, handle, setup.pfs_temporary_key != nullptr ? " (bound key)" : " (own key)");
 }
 
 void ConnectionsManager::engineCheckProxyTimeouts() {

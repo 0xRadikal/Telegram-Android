@@ -391,6 +391,15 @@ public class ProxyListPage extends FrameLayout {
         }
     }
 
+    /**
+     * Round 14: proxies started being checked (Test All, Check Now, an update, auto-switch): their rows say "Checking"
+     * now, not when the answer comes, and the card counts them.
+     */
+    public void onChecksStarted() {
+        updateProxyCells();
+        scheduleCountsUpdate();
+    }
+
     /** The current proxy or the connection changed. */
     public void updateProxyCells() {
         listView.forAllChild(view -> {

@@ -330,7 +330,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 if (currentConnectionState == ConnectionsManager.ConnectionStateConnected || currentConnectionState == ConnectionsManager.ConnectionStateUpdating) {
                     colorKey = Theme.key_windowBackgroundWhiteBlueText6;
                     valueTextView.setText(getString(R.string.Connected));
-                    showPing = currentInfo.ping != 0;
+                    showPing = currentInfo.ping != 0 && !currentInfo.checking; // round 14: no old ping while checked
                     if (!currentInfo.checking && !currentInfo.available) {
                         currentInfo.availableCheckTime = 0;
                     }
@@ -507,6 +507,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxyChangedByRotation);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxyCheckDone);
+        NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxyChecksStarted);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxyListsUpdated);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
 
@@ -525,6 +526,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyChangedByRotation);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyCheckDone);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyChecksStarted);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyListsUpdated);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdateConnectionState);
         ProxyCheckScheduler.getInstance().cancelScreenChecks();
@@ -1539,6 +1541,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
             }
+        } else if (id == NotificationCenter.proxyChecksStarted) {
+            // Round 14: the rows of proxies that start being checked say so now, not when the answer comes.
+            final RecyclerListView my = myList();
+            if (my != null) {
+                my.forAllChild(view -> {
+                    if (view instanceof TextDetailProxyCell) {
+                        ((TextDetailProxyCell) view).updateStatus();
+                    }
+                });
+            }
+            forEachListPage(ProxyListPage::onChecksStarted);
         } else if (id == NotificationCenter.proxyCheckDone) {
             if (viewPager != null) {
                 SharedConfig.ProxyInfo proxyInfo = (SharedConfig.ProxyInfo) args[0];
