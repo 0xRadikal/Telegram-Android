@@ -8,8 +8,10 @@ own core code) and its debug log (logcat). Writes out/: results.json, summary.md
 screen recordings, state copies. Pre-login only: no Telegram account is used.
 
 Environment: LIST_LINK (tg://proxylist?... link), SCENARIOS (comma list), APK_DIR, DUMP_CP (DumpState classpath)."""
+import asyncio
 import glob
 import gzip
+import threading
 import json
 import os
 import re
@@ -2714,6 +2716,139 @@ def scenario_loginbutton(state, lc):
     return state
 
 
+class DelayRelay:
+    """A TCP relay on the runner in front of a real proxy, holding every chunk for `delay` seconds in each direction
+    (order kept, no bandwidth limit): a proxy that works, on a slow path. The emulator reaches the runner as 10.0.2.2.
+    Round 14: the owner's "Unavailable, but it connects and is fast; Check Now says no answer"."""
+
+    def __init__(self, host, port, listen_port=7071):
+        self.delay = 0.0
+        self.target = (host, int(port))
+        self.port = listen_port
+        self.connections = 0
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        asyncio.run_coroutine_threadsafe(self._start(), self.loop).result(15)
+
+    async def _start(self):
+        self.server = await asyncio.start_server(self._handle, '0.0.0.0', self.port)
+
+    async def _pipe(self, reader, writer):
+        queue = asyncio.Queue()
+
+        async def read():
+            try:
+                while True:
+                    data = await reader.read(65536)
+                    await queue.put((time.monotonic() + self.delay, data))
+                    if not data:
+                        break
+            except Exception:
+                await queue.put((time.monotonic(), b''))
+
+        async def write():
+            try:
+                while True:
+                    due, data = await queue.get()
+                    wait = due - time.monotonic()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    if not data:
+                        break
+                    writer.write(data)
+                    await writer.drain()
+            except Exception:
+                pass
+            finally:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+
+        await asyncio.gather(read(), write())
+
+    async def _handle(self, reader, writer):
+        self.connections += 1
+        try:
+            up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(*self.target), 10)
+        except Exception:
+            writer.close()
+            return
+        await asyncio.gather(self._pipe(reader, up_writer), self._pipe(up_reader, writer))
+
+
+def current_state(lc):
+    hits = lc.lines_since(0, STATE_RX)
+    return re.search(STATE_RX, hits[-1][1]).group(2) if hits else None
+
+
+def scenario_slowpath(state, lc):
+    """Round 14 (the owner, after round 13: a proxy shown Unavailable connects and is fast, but even its own Check Now
+    gets no answer). A working list proxy behind DelayRelay: connected through it, then Check Now on it with 0 to
+    1.5 s added each way, the connection's state and the checks' own log lines alongside; then a fresh connection at
+    the slowest."""
+    r = {'delays': []}
+    good = best_working(state)
+    if not good:
+        step('slowpath', ok=False, error='no working proxy')
+        return state
+    _, server, port, _, _, secret = good[0][2].split('|')
+    relay = DelayRelay(server, port)
+    r['target'] = f'{server}:{port}'
+    title = f'10.0.2.2:{relay.port}'
+    link = f'tg://proxy?server=10.0.2.2&port={relay.port}&secret={secret}'
+    t = connect_link(link, '82-slowpath-connect')
+    c = wait_connected(lc, t, 45) if t else None
+    r['connected_ms'] = (c - t) if c and t else None
+    time.sleep(3)
+    for d in (0.0, 0.3, 0.6, 0.9, 1.2, 1.5):
+        relay.delay = d
+        time.sleep(4)
+        entry = {'one_way_s': d, 'state_before': current_state(lc), 'relay_connections_before': relay.connections}
+        tap_tab('My Proxies')
+        page_to_top()
+        row = None
+        for _ in range(3):
+            row = next((n for n in ui_nodes() if (n['text'] or '').strip() == title), None)
+            if row is not None:
+                break
+            swipe_up()
+        if row is None:
+            entry['row'] = None
+            r['delays'].append(entry)
+            continue
+        t0 = device_ms()
+        long_press(row)
+        if tap_label('Check Now', attempts=2, exact=True) is None:
+            entry['menu'] = texts_now()[:12]
+            shell('input keyevent KEYCODE_BACK')
+            r['delays'].append(entry)
+            continue
+        entry['bulletin'] = seen_soon(lambda x: ' answered in ' in x or x.startswith('No answer from'), 45)
+        time.sleep(1)
+        entry['seconds'] = round((device_ms() - t0) / 1000, 1)
+        entry['scheduler'] = [line.split('proxy lists: ', 1)[-1][:90] for _, line in lc.lines_since(t0, r'proxy lists: check')]
+        entry['engine'] = [line.split('engine proxy check', 1)[-1][:60] for _, line in lc.lines_since(t0, r'engine proxy check')]
+        entry['engine_log'] = [line.split('mtproto-engine: ', 1)[-1][:110] for _, line in lc.lines_since(t0, r'mtproto-engine: ')][:30]
+        entry['state_after'] = current_state(lc)
+        entry['state_changes'] = [m.group(0) for _, line in lc.lines_since(t0, STATE_RX) for m in [re.search(STATE_RX, line)] if m]
+        entry['relay_connections_opened'] = relay.connections - entry['relay_connections_before']
+        r['delays'].append(entry)
+        screenshot('83-slowpath-%d' % int(d * 1000))
+    # A fresh connection on the slowest path: another proxy first, then this one again (still 1.5 s each way).
+    other = link_of(good[1][2]) if len(good) > 1 else None
+    if other:
+        t2 = connect_link(other, '84a-slowpath-other')
+        r['other_connected'] = bool(t2 and wait_connected(lc, t2, 45))
+        time.sleep(3)
+        t1 = connect_link(link, '84-slowpath-reconnect')
+        c1 = wait_connected(lc, t1, 90) if t1 else None
+        r['reconnect_at_1500ms_ms'] = (c1 - t1) if c1 and t1 else None
+    relay.delay = 0.0
+    step('slowpath', **r)
+    return state
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -2924,6 +3059,8 @@ def main():
             state = scenario_sticky(state, lc)
         if 'pindrop' in SCENARIOS:
             state = scenario_pindrop(state, lc)
+        if 'slowpath' in SCENARIOS:
+            state = scenario_slowpath(state, lc)
     except Exception as e:
         code = 1
         RESULTS['error'] = repr(e)
