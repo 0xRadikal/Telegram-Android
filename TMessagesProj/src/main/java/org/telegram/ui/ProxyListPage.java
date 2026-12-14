@@ -54,6 +54,7 @@ import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.ProxyRowMenu;
+import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.ListsState;
@@ -690,12 +691,13 @@ public class ProxyListPage extends FrameLayout {
             addView(title, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
                     (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL, 21, 0, 21, 0));
             pill = new TextView(context);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
             pill.setTypeface(AndroidUtilities.bold());
             pill.setSingleLine(true);
             pill.setGravity(Gravity.CENTER);
-            pill.setPadding(dp(10), 0, dp(10), 0);
+            pill.setPadding(dp(11), 0, dp(11), 0);
             pill.setOnClickListener(ProxyListPage.this::showSortMenu);
+            ScaleStateListAnimator.apply(pill); // pressed, it shrinks a little, as Telegram's pill does
             addView(pill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 26,
                     (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 14, 0, 14, 0));
         }
