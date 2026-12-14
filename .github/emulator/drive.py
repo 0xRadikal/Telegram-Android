@@ -2777,6 +2777,35 @@ class DelayRelay:
         await asyncio.gather(self._pipe(reader, up_writer), self._pipe(up_reader, writer))
 
 
+ENGINE_SENT_RX = re.compile(r'MTProtoEngine#(\d+) dc\d+\] msg #(\d+) ')
+ENGINE_RESULT_RX = re.compile(r'MTProtoEngine#(\d+) dc\d+\] #(\d+) msg_id=\S+ -> result')
+
+
+def check_sessions(lc, since=0):
+    """The engine sessions of proxy checks ("engine proxy check N on session H")."""
+    return {m.group(1) for _, line in lc.lines_since(since, r'engine proxy check -?\d+ on session')
+            for m in [re.search(r'on session (\d+)', line)] if m}
+
+
+def main_request_seconds(lc, since, timeout):
+    """Seconds from the first request a session other than a proxy check sends after `since` to its answer, from the
+    engine's own log; None if none is answered within timeout."""
+    end = time.time() + timeout
+    while time.time() < end:
+        exclude = check_sessions(lc)
+        sent = {}
+        for t, line in lc.lines_since(since, r'mtproto-engine: \[MTProtoEngine#'):
+            m = ENGINE_SENT_RX.search(line)
+            if m and m.group(1) not in exclude:
+                sent.setdefault((m.group(1), m.group(2)), t)
+                continue
+            m = ENGINE_RESULT_RX.search(line)
+            if m and (m.group(1), m.group(2)) in sent:
+                return round((t - sent[(m.group(1), m.group(2))]) / 1000, 2)
+        time.sleep(1)
+    return None
+
+
 def current_state(lc):
     hits = lc.lines_since(0, STATE_RX)
     return re.search(STATE_RX, hits[-1][1]).group(2) if hits else None
@@ -2824,6 +2853,9 @@ def scenario_slowpath(state, lc):
             shell('input keyevent KEYCODE_BACK')
             r['delays'].append(entry)
             continue
+        nodes = ui_nodes()
+        n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+        entry['row_right_after'] = row_status(nodes, n) if n else None  # the proxy in use: Connected, no old ping
         entry['bulletin'] = seen_soon(lambda x: ' answered in ' in x or x.startswith('No answer from'), 45)
         time.sleep(1)
         entry['seconds'] = round((device_ms() - t0) / 1000, 1)
@@ -2833,19 +2865,85 @@ def scenario_slowpath(state, lc):
         entry['state_after'] = current_state(lc)
         entry['state_changes'] = [m.group(0) for _, line in lc.lines_since(t0, STATE_RX) for m in [re.search(STATE_RX, line)] if m]
         entry['relay_connections_opened'] = relay.connections - entry['relay_connections_before']
-        r['delays'].append(entry)
         screenshot('83-slowpath-%d' % int(d * 1000))
-    # A fresh connection on the slowest path: another proxy first, then this one again (still 1.5 s each way).
-    other = link_of(good[1][2]) if len(good) > 1 else None
-    if other:
-        t2 = connect_link(other, '84a-slowpath-other')
-        r['other_connected'] = bool(t2 and wait_connected(lc, t2, 45))
-        time.sleep(3)
-        t1 = connect_link(link, '84-slowpath-reconnect')
-        c1 = wait_connected(lc, t1, 90) if t1 else None
-        r['reconnect_at_1500ms_ms'] = (c1 - t1) if c1 and t1 else None
+        # The connection itself on this path: to another proxy and back, then the first request the main session
+        # sends through the relay, and how long its answer takes (a working proxy answers in about one round trip).
+        other = link_of(good[1][2]) if len(good) > 1 else None
+        if other:
+            t2 = connect_link(other, '84a-slowpath-other')
+            if t2:
+                wait_connected(lc, t2, 45)
+            time.sleep(2)
+            t3 = connect_link(link, '84-slowpath-back')
+            entry['main_request_s'] = main_request_seconds(lc, t3, 45) if t3 else None
+        r['delays'].append(entry)
     relay.delay = 0.0
     step('slowpath', **r)
+    return state
+
+
+def row_status(nodes, title):
+    """A proxy row's status ("Checking...", "Available", ...) and its ping chip ("274 ms" or None), from the nodes
+    under its title within the row (64dp)."""
+    x1, y1, x2, y2 = title['b']
+    band = [n for n in nodes if n['b'][1] >= y1 - 10 and n['b'][3] <= y2 + 120 and n is not title]
+    status = next((n['text'].split(' \u00b7 ')[-1] for n in band
+                   if n['b'][1] >= y2 - 5 and (n['text'] or '').split(' \u00b7 ')[-1] in STATUS_TEXTS), None)
+    ping = next((n['text'].strip() for n in band if PING_RX.match((n['text'] or '').strip())), None)
+    return status, ping
+
+
+def scenario_round14(state, lc):
+    """Round 14, the owner: "Test All or Check Now, and the proxy keeps its old ping; it never says Checking, then the
+    new ping". Right after the tap, every row on screen being checked says "Checking..." (the proxy in use keeps
+    "Connected" without its old ping); after the answer, the new ping."""
+    r = {}
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    end = time.time() + 150
+    while time.time() < end and card_checking() is not None:
+        time.sleep(4)
+    swipe_up()
+    time.sleep(1.5)
+    # Test All: the rows under the card are read right after the tap, without a scroll (a sweep's first answer comes
+    # after about 3 s: run 49292247846, first_result_ms 2850).
+    page_to_top()
+    rows_before = [(n['text'] or '').strip() for n in visible_rows()]
+    tap_label('Test All', attempts=2, exact=True)
+    nodes = ui_nodes()
+    screenshot('85-test-all-rows')
+    rows = visible_rows(nodes)
+    statuses = [((n['text'] or '').strip(),) + row_status(nodes, n) for n in rows]
+    r['test_all_rows'] = statuses
+    r['test_all_rows_checking'] = sum(1 for _, st, _ in statuses if st == 'Checking...')
+    r['test_all_rows_not_checking'] = [(t, st, p) for t, st, p in statuses if st not in ('Checking...', 'Connected')]
+    r['test_all_connected_ping'] = [p for _, st, p in statuses if st == 'Connected']
+    r['rows_before'] = len(rows_before)
+    end = time.time() + 180
+    while time.time() < end and card_checking() is not None:
+        time.sleep(4)
+    # Check Now on one row (not the proxy in use): "Checking..." right after, then its new ping.
+    cur = ':'.join(current_key().split(':')[:2])
+    cand = [n for n in visible_rows() if (n['text'] or '').strip() != cur]
+    if len(cand) >= 2:
+        title = cand[1]['text'].strip()
+        long_press(cand[1])
+        if tap_label('Check Now', attempts=2, exact=True) is not None:
+            nodes = ui_nodes()
+            screenshot('86-check-now-row')
+            n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+            r['check_now_title'] = title
+            r['check_now_right_after'] = row_status(nodes, n) if n else None
+            r['check_now_bulletin'] = seen_soon(lambda x: ' answered in ' in x or x.startswith('No answer from'), 25)
+            time.sleep(1.5)
+            nodes = ui_nodes()
+            n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+            r['check_now_after'] = row_status(nodes, n) if n else None
+    flags = [r['test_all_rows_checking'] >= 2, r['test_all_rows_not_checking'] == [],
+             all(p is None for p in r['test_all_connected_ping']),
+             (r.get('check_now_after') or (None,))[0] == 'Available' and (r.get('check_now_after') or (None, None))[1] is not None]
+    r['flags'] = flags
+    step('round14', ok=all(flags), **r)
     return state
 
 
@@ -3039,6 +3137,8 @@ def main():
             state = scenario_presshold(state, lc)
         if 'tapanim' in SCENARIOS:
             state = scenario_tapanim(state, lc)
+        if 'round14' in SCENARIOS:
+            state = scenario_round14(state, lc)
         if 'round13' in SCENARIOS:
             state = scenario_round13(state, lc)
         if 'round12' in SCENARIOS:
