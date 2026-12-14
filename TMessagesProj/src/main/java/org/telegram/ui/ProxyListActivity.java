@@ -1572,6 +1572,15 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private static final class AutoSwitchCell extends NotificationsCheckCell implements ItemOptions.ScrimView {
         AutoSwitchCell(Context context) {
             super(context);
+            if (LocaleController.isRTL) {
+                // The value line fades its last 16dp at the right edge (AnimatedTextView's gradient ellipsis), where a
+                // right-to-left value ends: "Off" lost its last letter (emulator run 49228819993, 62-rtl-proxy-screen).
+                for (int i = 0; i < getChildCount(); i++) {
+                    if (getChildAt(i) instanceof org.telegram.ui.Components.AnimatedTextView) {
+                        ((org.telegram.ui.Components.AnimatedTextView) getChildAt(i)).setEllipsizeByGradient(false);
+                    }
+                }
+            }
         }
     }
 
