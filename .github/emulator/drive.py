@@ -2421,9 +2421,11 @@ def scenario_round13(state, lc):
         time.sleep(4)
     t0 = device_ms()
     tap_label('Test All', attempts=2, exact=True)
-    time.sleep(2.5)
-    r['test_all_checking'] = card_checking()
+    # A picture at once (screencap does not wait); a screen read waits for the app to be idle, and since round 14's
+    # faster checks the rows change until the last answer (run 49380178322: the first read took 5.2 s, the list was
+    # done by then). Whether every proxy was checked is read from the app's own log below.
     screenshot('71-test-all')
+    r['test_all_checking'] = card_checking()  # information
     end = time.time() + 180
     while time.time() < end and card_checking() is not None:
         time.sleep(4)
@@ -2587,7 +2589,7 @@ def scenario_round13(state, lc):
             shell('input keyevent KEYCODE_BACK')
             time.sleep(1)
             r['my_selection_back'] = bar_item(ui_nodes(), 'Copy Link') is None
-    flags = [r.get('no_sort_button'), r.get('share_icon_by_title'), r.get('test_all_checking') is not None,
+    flags = [r.get('no_sort_button'), r.get('share_icon_by_title'),
              r.get('test_all_done'), len(members) > 0 and r.get('test_all_unchecked') == [], r.get('proxies_header'),
              r.get('sort_pill') == 'Sort: By speed', r.get('sort_pill_after') == 'Sort: List order',
              r.get('check_now_bulletin') is not None, r.get('check_now_row_kept'), r.get('saved_bulletin'), r.get('saved_to_my'),
