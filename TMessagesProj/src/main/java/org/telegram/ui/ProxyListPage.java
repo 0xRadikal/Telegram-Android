@@ -118,6 +118,11 @@ public class ProxyListPage extends FrameLayout {
     /** The proxies in the order their rows show them, kept from one rebuild to the next until a re-sort. */
     private final ArrayList<SharedConfig.ProxyInfo> shownOrder = new ArrayList<>();
     private boolean resortPending;
+    /**
+     * Round 13: an answer came since the last sort that the order should follow; a "Check Now" answer does not count
+     * (the row the owner checked stays where it is).
+     */
+    private boolean orderStale;
     private boolean countsUpdatePending;
     // The card's counts follow the checks at most four times a second: a sweep of a big list reports many results.
     // Every card view in the list is updated, not one kept in a field: a rebuild can give the row a new view (a change
@@ -245,6 +250,7 @@ public class ProxyListPage extends FrameLayout {
         members = list == null ? new ArrayList<>() : ProxyListsController.members(listId);
         final List<SharedConfig.ProxyInfo> ordered = new ArrayList<>(members.size());
         if (resort || shownOrder.isEmpty()) {
+            orderStale = false;
             ordered.addAll(members);
             if (!isListOrder()) {
                 Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
@@ -329,7 +335,10 @@ public class ProxyListPage extends FrameLayout {
         return listOrder != null && listOrder;
     }
 
-    /** A check finished: the proxy's row and the card follow at once, the order once all checks are done (R21). */
+    /**
+     * A check finished: the proxy's row and the card follow at once, the order once all checks are done (R21), unless
+     * every answer since the last sort was a "Check Now" (round 13: that row stays where the owner tapped it).
+     */
     public void onProxyChecked(SharedConfig.ProxyInfo info) {
         listView.forAllChild(view -> {
             if (view instanceof ProxyRowCell && ((ProxyRowCell) view).getProxy() == info) {
@@ -338,7 +347,10 @@ public class ProxyListPage extends FrameLayout {
         });
         refreshFastest();
         scheduleCountsUpdate();
-        if (ProxyCheckScheduler.getInstance().isIdle()) {
+        if (!ProxyCheckScheduler.getInstance().keepsOrder(info)) {
+            orderStale = true;
+        }
+        if (orderStale && ProxyCheckScheduler.getInstance().isIdle()) {
             scheduleResort();
         }
     }

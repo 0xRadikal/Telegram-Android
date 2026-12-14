@@ -112,6 +112,14 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private boolean retryPollScheduled;
     /** Round 13, "Check Now": who waits for a proxy's next final answer (its ping, or -1 for none). */
     private final Map<String, List<Utilities.Callback<Long>>> answerWaiters = new HashMap<>();
+    /** Round 13: "Check Now" asked for these, and they have not answered yet. */
+    private final Set<String> checkNowPending = new HashSet<>();
+    /**
+     * Round 13: the latest check of these is a "Check Now": the screens show its answer on the row, where the row is,
+     * and do not re-sort for it (the owner checks a proxy, and it stays in front of them). A check of another kind
+     * takes the proxy out when it starts.
+     */
+    private final Set<String> inPlace = new HashSet<>();
     /** How many checks of a proxy finished with an answer, and whether the last one was a success (in memory). */
     private final Map<String, Long> resultCounts = new HashMap<>();
     private final Map<String, Boolean> lastResults = new HashMap<>();
@@ -263,20 +271,28 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (info == null || info.settings == null) {
             return;
         }
+        final String id = ProxyListsStore.identity(info.settings);
         if (onAnswer != null) {
-            final String id = ProxyListsStore.identity(info.settings);
             List<Utilities.Callback<Long>> waiters = answerWaiters.get(id);
             if (waiters == null) {
                 answerWaiters.put(id, waiters = new ArrayList<>(1));
             }
             waiters.add(onAnswer);
         }
+        checkNowPending.add(id);
+        inPlace.add(id);
         if (!request(info, CheckQueue.Priority.VISIBLE, true)) {
-            answered(ProxyListsStore.identity(info.settings), -1); // it could not be checked
+            answered(id, -1); // it could not be checked
         }
     }
 
+    /** Whether the proxy's latest check is a "Check Now": its answer updates the row in place, the order stays. */
+    public boolean keepsOrder(SharedConfig.ProxyInfo info) {
+        return info != null && info.settings != null && inPlace.contains(ProxyListsStore.identity(info.settings));
+    }
+
     private void answered(String id, long time) {
+        checkNowPending.remove(id);
         final List<Utilities.Callback<Long>> waiters = answerWaiters.remove(id);
         if (waiters != null) {
             for (Utilities.Callback<Long> w : waiters) {
@@ -302,11 +318,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 }
                 secondTries.remove(e.getKey());
                 answerWaiters.remove(e.getKey()); // the screen that waited for it is gone
+                checkNowPending.remove(e.getKey());
                 it.remove();
             }
         }
         // Second tries that never got their chance: nothing is stored, the rows show what they showed before.
         answerWaiters.keySet().removeAll(retries.keySet());
+        checkNowPending.removeAll(retries.keySet());
         for (Retry r : retries.values()) {
             for (SharedConfig.ProxyInfo info : r.infos) {
                 info.checking = false;
@@ -406,6 +424,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 }
             }
             return;
+        }
+        if (!checkNowPending.contains(id)) {
+            inPlace.remove(id); // a check of another kind: the order may follow its answer
         }
         final int token = ++nextToken;
         tokens.put(id, token);

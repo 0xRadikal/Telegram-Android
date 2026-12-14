@@ -194,6 +194,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int nextTabId = 1;
     private boolean hasLists;
     private boolean listResortPending;
+    /** Round 13: an answer came since My Proxies was last sorted that its order should follow (not a "Check Now"). */
+    private boolean myOrderStale;
     private boolean tabsRefreshPending;
     private final String initialListId;
     private final java.util.WeakHashMap<View, Integer> pageThemes = new java.util.WeakHashMap<>();
@@ -1241,6 +1243,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
 
             boolean isChecking = checking;
+            myOrderStale = false;
             Collections.sort(proxyList, (o1, o2) -> {
                 long bias1 = SharedConfig.currentProxy == o1 ? -200000 : 0;
                 if (!o1.available) {
@@ -1549,6 +1552,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
                 forEachListPage(page -> page.onProxyChecked(proxyInfo));
+                if (!ProxyCheckScheduler.getInstance().keepsOrder(proxyInfo)) {
+                    myOrderStale = true; // round 13: a "Check Now" answer leaves the rows where they are
+                }
 
                 boolean checking = false;
                 if (!wasCheckedAllList) {
@@ -1562,7 +1568,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                         wasCheckedAllList = true;
                     }
                 }
-                if (!checking) {
+                if (!checking && myOrderStale) {
                     scheduleResort(); // not on every result: rows would jump while checks run (R21)
                 }
             }
@@ -1695,7 +1701,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         ItemOptions.makeOptions(this, moreMenuItem)
                 .add(R.drawable.msg_speed, getString(R.string.ProxyListCheckNow), () -> {
                     for (SharedConfig.ProxyInfo info : chosen) {
-                        ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, true);
+                        // As a proxy's own Check Now: at once, and the rows stay where they are when they answer.
+                        ProxyCheckScheduler.getInstance().checkNow(info, null);
                     }
                     clearSelection(); // their rows say "Checking..." until they answer
                 })
