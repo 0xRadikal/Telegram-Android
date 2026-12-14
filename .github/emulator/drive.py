@@ -1850,6 +1850,12 @@ def scenario_rtl(state, lc):
         swipe_page(to_next=True)
         r['rtl_swipe_selected'] = selected_tab(ui_nodes())
         screenshot('63b-rtl-next-tab')
+    # Round 15: the lists uiaudit made (long, Persian names), right to left.
+    for i, name in enumerate(UA_NAMES[:3]):
+        if tap_tab_scrolling(name[:20], tries=4) is not None:
+            page_to_top()
+            time.sleep(1.5)
+            screenshot('63e-rtl-ua-%d' % i)
     view(perf_link(2))
     time.sleep(3)
     screenshot('64-rtl-sheet')
@@ -2984,6 +2990,201 @@ def scenario_round14(state, lc):
     return state
 
 
+UA_NAMES = [
+    'x' * 64,  # the owner's screenshot (round 15): a long name ran out of the tab strip's box
+    'Raydikalx Premium Proxies for Iran, fast and tested every 15 min',
+    '\u067e\u0631\u0648\u06a9\u0633\u06cc\u200c\u0647\u0627\u06cc \u067e\u0631\u0633\u0631\u0639\u062a \u0627\u06cc\u0631\u0627\u0646 \u0628\u0631\u0627\u06cc \u0647\u0645\u0631\u0627\u0647 \u0627\u0648\u0644 \u0648 \u0627\u06cc\u0631\u0627\u0646\u0633\u0644',
+    '\U0001F680\U0001F525 Fast Proxies \U0001F1EE\U0001F1F7\u2728',
+]
+UA_FILES = ['one.txt', 'perf-1.txt', 'perf-2.txt', 'perf-3.txt']
+UA_PROXY_NAME = 'Amsterdam Premium #1 (fast, tested daily, do not share)'
+
+
+def named_list_link(file, name):
+    return ('tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + file, safe='') + '&name='
+            + urllib.parse.quote(name, safe=''))
+
+
+def tap_tab_scrolling(label, tries=5):
+    """A tab that may be off the strip: the strip is swiped toward its end until the tab shows, then tapped."""
+    for i in range(tries):
+        n = tab_node(ui_nodes(), label)
+        if n is not None:
+            tap_timed(n)
+            time.sleep(1.8)
+            return n
+        anchor = tab_node(ui_nodes(), 'My Proxies') or tab_node(ui_nodes(), 'Raydikalx Top 100')
+        y = center(anchor)[1] if anchor else int(SCREEN[1] * 0.16)
+        w = SCREEN[0]
+        if RTL[0]:
+            shell(f'input swipe {int(w * 0.2)} {y} {int(w * 0.8)} {y} 300')
+        else:
+            shell(f'input swipe {int(w * 0.8)} {y} {int(w * 0.2)} {y} 300')
+        time.sleep(1)
+    return None
+
+
+def ua_shots(prefix):
+    """The screen's top (Use Proxy, Auto-switch, tabs), a list's card and rows, and its rows further down."""
+    page_to_top()
+    time.sleep(1)
+    screenshot(prefix + '-top')
+    swipe_up()
+    screenshot(prefix + '-rows')
+
+
+def scenario_uiaudit(state, lc):
+    """Round 15, the owner: "check the whole UI for problems; e.g. a long list name runs out of the tab strip's box".
+    Screens with hard cases, as pictures: lists named long (64 x), with spaces, in Persian, with emoji; a proxy named
+    long, pinned, checked; the sort pill's other value; a selection of ten; night mode; large text (1.3); a small
+    screen (360 x 640 dp); the add sheet of a list with a long name. Information: no check passes or fails here."""
+    r = {'lists_added': []}
+    for file, name in zip(UA_FILES, UA_NAMES):
+        r['lists_added'].append(add_via_sheet(named_list_link(file, name), 'ua-add'))
+    time.sleep(3)
+    tap_tab('My Proxies')
+    page_to_top()
+    time.sleep(2)
+    screenshot('ua-01-tabs-start')
+    for i, name in enumerate(UA_NAMES):
+        if tap_tab_scrolling(name[:20]) is not None:
+            page_to_top()
+            time.sleep(1.5)
+            screenshot('ua-02-card-%d' % i)
+            if i == 0:
+                long_press_tab(name[:20])
+                time.sleep(1.2)
+                screenshot('ua-03-tab-menu')
+                shell('input keyevent KEYCODE_BACK')
+                time.sleep(1)
+                if tap_label('Edit', attempts=2, exact=True) is not None:
+                    time.sleep(2)
+                    screenshot('ua-04-edit-list')
+                    shell('input keyevent KEYCODE_BACK')
+                    time.sleep(1.5)
+                    if find(ui_nodes(), 'Discard', exact=True) is not None:
+                        tap_label('Discard', attempts=1, exact=True)
+                        time.sleep(1)
+    screenshot('ua-01b-tabs-end')
+    # A proxy named long, pinned (the pin after its name), and checked (the bulletin names it).
+    tap_tab('Raydikalx Top 100')
+    page_to_top()
+    swipe_up()
+    time.sleep(1)
+    cur = ':'.join(current_key().split(':')[:2])
+    rows = [n for n in visible_rows() if (n['text'] or '').strip() != cur]
+    if len(rows) >= 2:
+        long_press(rows[1])
+        if tap_label('Rename', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            type_text(UA_PROXY_NAME)
+            time.sleep(1)
+            screenshot('ua-05-rename-dialog')
+            tap_label('Save', 'Done', attempts=2, exact=True)
+            time.sleep(2)
+        n = next((x for x in ui_nodes() if (x['text'] or '').strip() == UA_PROXY_NAME), None)
+        if n is not None:
+            screenshot('ua-06-long-name-row')
+            long_press(n)
+            screenshot('ua-07-menu-long-name')
+            if tap_label('Pin', attempts=2, exact=True) is not None:
+                time.sleep(2.5)
+                screenshot('ua-08-long-name-pinned')
+            n = next((x for x in ui_nodes() if (x['text'] or '').strip() == UA_PROXY_NAME), None)
+            if n is not None:
+                long_press(n)
+                if tap_label('Check Now', attempts=2, exact=True) is not None:
+                    time.sleep(0.6)
+                    screenshot('ua-09-bulletin-long-name')
+                    time.sleep(3)
+    # The sort pill's other value, and a selection of ten.
+    page_to_top()
+    pill = next((n for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None)
+    if pill is not None:
+        tap_timed(pill)
+        time.sleep(1.2)
+        tap_label('List order', attempts=2, exact=True)
+        time.sleep(1.5)
+        screenshot('ua-10-pill-list-order')
+        pill = next((n for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None)
+        if pill is not None:
+            tap_timed(pill)
+            time.sleep(1.2)
+            tap_label('By speed', attempts=2, exact=True)
+            time.sleep(1.5)
+    swipe_up()
+    time.sleep(1)
+    rows = visible_rows()
+    if len(rows) >= 6:
+        long_press(rows[0])
+        if tap_label('Select', attempts=2, exact=True) is not None:
+            time.sleep(0.8)
+            for n in rows[1:6]:
+                tap_timed(n)
+                time.sleep(0.4)
+            swipe_up()
+            for n in visible_rows()[:4]:
+                tap_timed(n)
+                time.sleep(0.4)
+            time.sleep(1)
+            screenshot('ua-11-selection')
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(1)
+    # Night mode.
+    shell('cmd uimode night yes')
+    time.sleep(4)
+    tap_tab_scrolling(UA_NAMES[0][:20])
+    ua_shots('ua-12-dark')
+    shell('cmd uimode night no')
+    time.sleep(4)
+    # Large text (Android's font size 1.3).
+    shell('settings put system font_scale 1.3')
+    time.sleep(5)
+    tap_tab('Raydikalx Top 100')
+    ua_shots('ua-13-font13')
+    nodes = ui_nodes()
+    rows = visible_rows(nodes)
+    if rows:
+        long_press(rows[min(1, len(rows) - 1)])
+        time.sleep(1)
+        screenshot('ua-13-font13-menu')
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1)
+    shell('settings put system font_scale 1.0')
+    time.sleep(5)
+    # A small screen: 360 x 640 dp.
+    shell('wm size 720x1280')
+    shell('wm density 320')
+    SCREEN[0], SCREEN[1] = 720, 1280
+    time.sleep(6)
+    tap_tab('Raydikalx Top 100')
+    ua_shots('ua-14-small')
+    rows = visible_rows()
+    if len(rows) >= 3:
+        long_press(rows[0])
+        if tap_label('Select', attempts=2, exact=True) is not None:
+            time.sleep(0.8)
+            tap_timed(rows[1])
+            time.sleep(0.4)
+            screenshot('ua-14-small-selection')
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(1)
+    shell('wm size reset')
+    shell('wm density reset')
+    m = re.search(r'(\d+)x(\d+)', shell('wm size'))
+    if m:
+        SCREEN[0], SCREEN[1] = int(m.group(1)), int(m.group(2))
+    time.sleep(6)
+    # The add sheet of a list with a long name (not added).
+    view(named_list_link('perf-4.txt', UA_NAMES[1]))
+    time.sleep(6)
+    screenshot('ua-15-add-sheet-long-name')
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    step('uiaudit', **r)
+    return state
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -3166,6 +3367,8 @@ def main():
             state = scenario_listedit(state, lc)
         if 'perf' in SCENARIOS:
             state = scenario_perf(state, lc)
+        if 'uiaudit' in SCENARIOS:
+            state = scenario_uiaudit(state, lc)
         if 'rtl' in SCENARIOS:
             state = scenario_rtl(state, lc)
         if 'usetoggle' in SCENARIOS:
