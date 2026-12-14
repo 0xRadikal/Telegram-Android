@@ -783,7 +783,7 @@ public class ProxyListPage extends FrameLayout {
             titleView.setTypeface(AndroidUtilities.bold());
             titleView.setSingleLine(true);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
-            texts.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            texts.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)); // its end margin: setTitleRoom
 
             statsView = new TextView(context);
             statsView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
@@ -805,15 +805,23 @@ public class ProxyListPage extends FrameLayout {
             shareIcon.setImageResource(R.drawable.msg_share);
             shareIcon.setContentDescription(getString(R.string.ProxyListShareShort));
             shareIcon.setOnClickListener(v -> share(fragment, v, list));
-            // At the top, level with the name; into the card's padding, so the icon sits near its corner.
+            // Over the corner of the texts, level with the name and reaching into the card's padding: only the name
+            // gives way to it, and the host line keeps its whole width (R136; emulator run 49300742735: beside the
+            // texts, the icon took "github" off "…githubusercontent.com"). Its ripple may draw into the padding.
+            final FrameLayout textsFrame = new FrameLayout(context);
+            textsFrame.setClipChildren(false);
+            textsFrame.addView(texts, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            textsFrame.addView(shareIcon, LayoutHelper.createFrame(40, 40, Gravity.TOP | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT),
+                    LocaleController.isRTL ? -8 : 0, -8, LocaleController.isRTL ? 0 : -8, 0));
+            header.setClipChildren(false);
+            setClipChildren(false);
+            setClipToPadding(false);
             if (LocaleController.isRTL) {
-                header.addView(shareIcon, LayoutHelper.createLinear(40, 40, Gravity.TOP, -8, -8, 6, 0));
-                header.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 14, 0));
+                header.addView(textsFrame, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 14, 0));
                 header.addView(avatarView, LayoutHelper.createLinear(56, 56));
             } else {
                 header.addView(avatarView, LayoutHelper.createLinear(56, 56));
-                header.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 14, 0, 0, 0));
-                header.addView(shareIcon, LayoutHelper.createLinear(40, 40, Gravity.TOP, 6, -8, -8, 0));
+                header.addView(textsFrame, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 14, 0, 0, 0));
             }
 
             progressView = new ProgressLine(context);
@@ -911,6 +919,7 @@ public class ProxyListPage extends FrameLayout {
             }
             final boolean shareable = !members.isEmpty() || canShareLink(list);
             shareIcon.setVisibility(shareable ? VISIBLE : GONE);
+            setTitleRoom(shareable);
             shareIcon.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
             shareIcon.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), Theme.RIPPLE_MASK_CIRCLE_20DP));
             setButton(editButton, R.drawable.msg_edit, getString(R.string.Edit));
@@ -930,6 +939,20 @@ public class ProxyListPage extends FrameLayout {
         public void updateColors() {
             update(); // the buttons' tints and the avatar's colors come from the theme
             progressView.invalidate();
+        }
+
+        /** The name ends before the Share icon while it shows (30dp: its 24dp glyph and a gap); else it takes the line. */
+        private void setTitleRoom(boolean room) {
+            final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) titleView.getLayoutParams();
+            final int end = room ? dp(30) : 0;
+            if ((LocaleController.isRTL ? lp.leftMargin : lp.rightMargin) != end) {
+                if (LocaleController.isRTL) {
+                    lp.leftMargin = end;
+                } else {
+                    lp.rightMargin = end;
+                }
+                titleView.setLayoutParams(lp);
+            }
         }
 
         /** How many proxies answered, or how far the checks are; cheap enough for every check result. */
