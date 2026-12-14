@@ -2893,55 +2893,86 @@ def row_status(nodes, title):
     return status, ping
 
 
+def wait_row_status(title, want, seconds):
+    """Polls until the row titled `title` shows a status in `want`; returns (status, ping) seen last."""
+    end = time.time() + seconds
+    last = None
+    while time.time() < end:
+        nodes = ui_nodes()
+        n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+        last = row_status(nodes, n) if n else None
+        if last and last[0] in want:
+            return last
+        time.sleep(1)
+    return last
+
+
 def scenario_round14(state, lc):
     """Round 14, the owner: "Test All or Check Now, and the proxy keeps its old ping; it never says Checking, then the
-    new ping". Right after the tap, every row on screen being checked says "Checking..." (the proxy in use keeps
-    "Connected" without its old ping); after the answer, the new ping."""
+    new ping". On the emulator a check answers in under a second since round 14 (the bound key), faster than a screen
+    read, so the proxy checked here is a slow one: behind DelayRelay with 1 s added each way, in a list of one's own
+    ("Slow"), not the proxy in use. Right after Test All, and after Check Now, its row says "Checking..."; then
+    "Available" with the new ping. The rows of the big list right after its Test All are kept as information."""
     r = {}
+    good = best_working(state)
+    if not good:
+        step('round14', ok=False, error='no working proxy')
+        return state
+    _, server, port, _, _, secret = good[0][2].split('|')
+    relay = DelayRelay(server, port, listen_port=7072)
+    relay.delay = 1.0
+    title = f'10.0.2.2:{relay.port}'
+    link = f'tg://proxy?server=10.0.2.2&port={relay.port}&secret={secret}'
+    # The big list's rows right after its Test All (information: its checks may answer before the screen is read).
     tap_tab('Raydikalx Top 100')
     page_to_top()
     end = time.time() + 150
     while time.time() < end and card_checking() is not None:
         time.sleep(4)
-    swipe_up()
-    time.sleep(1.5)
-    # Test All: the rows under the card are read right after the tap, without a scroll (a sweep's first answer comes
-    # after about 3 s: run 49292247846, first_result_ms 2850).
+    if tap_label('Test All', attempts=2, exact=True) is not None:
+        nodes = ui_nodes()
+        r['big_list_rows'] = [((n['text'] or '').strip(),) + row_status(nodes, n) for n in visible_rows(nodes)]
+    # A list of one's own, Slow, with the slow proxy in it.
+    if tap_tab('New List') is not None and tap_label('Create a List', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        shell('input text Slow')
+        time.sleep(1)
+        tap_label('Create', attempts=2, exact=True)
+        time.sleep(3)
+    tap_tab('Slow')
     page_to_top()
-    rows_before = [(n['text'] or '').strip() for n in visible_rows()]
-    tap_label('Test All', attempts=2, exact=True)
+    if tap_label('Add Proxy', attempts=2, exact=True) is not None and tap_label('Paste Links', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        type_text(link)
+        time.sleep(1)
+        tap_label('Add', attempts=2, exact=True)
+        time.sleep(2)
+    r['added_first_check'] = wait_row_status(title, ('Available', 'Unavailable'), 40)
+    screenshot('85a-slow-list')
+    # Test All in Slow: the row says Checking right after the tap.
+    page_to_top()
+    if tap_label('Test All', attempts=2, exact=True) is not None:
+        nodes = ui_nodes()
+        screenshot('85-test-all-slow-row')
+        n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+        r['test_all_right_after'] = row_status(nodes, n) if n else None
+        r['test_all_after'] = wait_row_status(title, ('Available', 'Unavailable'), 40)
+    # Check Now on it: Checking right after, then the new ping.
     nodes = ui_nodes()
-    screenshot('85-test-all-rows')
-    rows = visible_rows(nodes)
-    statuses = [((n['text'] or '').strip(),) + row_status(nodes, n) for n in rows]
-    r['test_all_rows'] = statuses
-    r['test_all_rows_checking'] = sum(1 for _, st, _ in statuses if st == 'Checking...')
-    r['test_all_rows_not_checking'] = [(t, st, p) for t, st, p in statuses if st not in ('Checking...', 'Connected')]
-    r['test_all_connected_ping'] = [p for _, st, p in statuses if st == 'Connected']
-    r['rows_before'] = len(rows_before)
-    end = time.time() + 180
-    while time.time() < end and card_checking() is not None:
-        time.sleep(4)
-    # Check Now on one row (not the proxy in use): "Checking..." right after, then its new ping.
-    cur = ':'.join(current_key().split(':')[:2])
-    cand = [n for n in visible_rows() if (n['text'] or '').strip() != cur]
-    if len(cand) >= 2:
-        title = cand[1]['text'].strip()
-        long_press(cand[1])
+    n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+    if n is not None:
+        long_press(n)
         if tap_label('Check Now', attempts=2, exact=True) is not None:
             nodes = ui_nodes()
-            screenshot('86-check-now-row')
-            n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
-            r['check_now_title'] = title
-            r['check_now_right_after'] = row_status(nodes, n) if n else None
-            r['check_now_bulletin'] = seen_soon(lambda x: ' answered in ' in x or x.startswith('No answer from'), 25)
-            time.sleep(1.5)
-            nodes = ui_nodes()
-            n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
-            r['check_now_after'] = row_status(nodes, n) if n else None
-    flags = [r['test_all_rows_checking'] >= 2, r['test_all_rows_not_checking'] == [],
-             all(p is None for p in r['test_all_connected_ping']),
-             (r.get('check_now_after') or (None,))[0] == 'Available' and (r.get('check_now_after') or (None, None))[1] is not None]
+            screenshot('86-check-now-slow-row')
+            n2 = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+            r['check_now_right_after'] = row_status(nodes, n2) if n2 else None
+            r['check_now_after'] = wait_row_status(title, ('Available', 'Unavailable'), 40)
+            screenshot('86b-check-now-answered')
+    relay.delay = 0.0
+    answered = lambda x: bool(x) and x[0] == 'Available' and x[1] is not None
+    flags = [(r.get('test_all_right_after') or (None,))[0] == 'Checking...', answered(r.get('test_all_after')),
+             (r.get('check_now_right_after') or (None,))[0] == 'Checking...', answered(r.get('check_now_after'))]
     r['flags'] = flags
     step('round14', ok=all(flags), **r)
     return state
