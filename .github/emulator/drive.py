@@ -2074,7 +2074,9 @@ def scenario_evidence(state, lc):
         time.sleep(1)
         tap_tab(list_title)
         page_to_top()
-    time.sleep(8)
+    # Into the middle of the checks: since round 14 Test All's 100 checks end in about 6 s (run 49393498784: the last
+    # answer 6.0 s after the tap, the cut at 8.1 s, so it hit none), before about a minute.
+    time.sleep(1.5 if NEW_UI[0] else 8)
     how = airplane(True)
     t_cut = device_ms()
     screenshot('46-network-off')
