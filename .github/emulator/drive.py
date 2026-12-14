@@ -2679,6 +2679,41 @@ def scenario_menustress(state, lc):
     return state
 
 
+def proxy_button_present(nodes=None):
+    """The login screen's proxy button (as open_proxy_screen finds it)."""
+    nodes = ui_nodes() if nodes is None else nodes
+    w, h = SCREEN
+    return any(n['clickable'] and n['cls'].endswith('ImageView') and center(n)[0] > w * 0.75 and center(n)[1] < h * 0.15
+               for n in nodes)
+
+
+def scenario_loginbutton(state, lc):
+    """Run 49350287590: after round12 (night mode on and off), Back from the proxy screen showed Telegram's login
+    screen without its proxy button, with the proxy on, and evidence could not open the proxy screen again. Here:
+    Back with nothing switched, then night mode on and off on the proxy screen and Back again (information)."""
+    r = {}
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2.5)
+    r['button_after_back'] = proxy_button_present()
+    screenshot('80-login-after-back')
+    if open_proxy_screen() is not None:
+        time.sleep(2.5)
+        shell('cmd uimode night yes')
+        time.sleep(5)
+        shell('cmd uimode night no')
+        time.sleep(5)
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(2.5)
+        r['button_after_night_switch'] = proxy_button_present()
+        screenshot('81-login-after-night-switch')
+        r['proxy_enabled'] = pref(read_prefs()[1], 'boolean', 'proxy_enabled')
+        if r['button_after_night_switch']:
+            open_proxy_screen()
+            time.sleep(2)
+    step('loginbutton', **r)
+    return state
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -2877,6 +2912,8 @@ def main():
             state = scenario_menustress(state, lc)
         if 'evidence' in SCENARIOS:
             state = scenario_evidence(state, lc)
+        if 'loginbutton' in SCENARIOS:
+            state = scenario_loginbutton(state, lc)
         if 'slownet' in SCENARIOS:
             state = scenario_slownet(state, lc)
         if 'failover' in SCENARIOS:
