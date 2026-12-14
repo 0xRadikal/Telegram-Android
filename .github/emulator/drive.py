@@ -2061,6 +2061,8 @@ def scenario_evidence(state, lc):
     # 2 minutes checked everything again; from round 12 nothing is checked again for 15 minutes, and Update did it;
     # from round 13 Test All does (Update checks only the new and the stale ones).
     page_to_top()
+    if find(ui_nodes(), 'Test All', exact=True) is not None:
+        NEW_UI[0] = True  # round 13's card on screen (run 49389745312 ran evidence alone, and this part checked nothing)
     if NEW_UI[0]:
         t3 = device_ms()
         tap_label('Test All', 'Update', attempts=2, exact=True)
