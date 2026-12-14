@@ -2257,8 +2257,11 @@ def scenario_round12(state, lc):
                     page_to_top()
                     if tap_label('Update', attempts=2, exact=True) is not None:
                         time.sleep(15)
-                    after_update, _ = list_members(dump_state(read_prefs()[1], 'r12-after-update'), lst['id'])
-                    r['still_out_after_update'] = len(after_update) == len(after_delete)
+                    after_update, l2 = list_members(dump_state(read_prefs()[1], 'r12-after-update'), lst['id'])
+                    # The deleted proxy itself: the list's source changes between downloads (run 49292247846: 26
+                    # proxies came and 25 went in the minutes between them), so its size says nothing.
+                    r['still_out_after_update'] = (bool(after_update) and l2.get('deleted', 0) >= 1
+                                                   and not any(addr_of_identity(i) == r['delete_title'] for i in after_update))
                     if tap_label('Edit', attempts=2, exact=True) is not None:
                         time.sleep(2)
                         swipe_up()
@@ -2506,6 +2509,8 @@ def scenario_round13(state, lc):
             item = bar_item(ui_nodes(), 'Copy Link')
             if item is not None:
                 tap_timed(item)
+                time.sleep(0.4)
+                screenshot('74c-copied')  # the bulletin stays 1.5 s: a picture first, then the screen read
                 r['copied_bulletin'] = seen_soon(lambda x: x == '3 links copied', 4)
             time.sleep(2)
             r['name_x_after'] = sorted({n['b'][0] for n in visible_rows()})
@@ -2541,6 +2546,27 @@ def scenario_round13(state, lc):
                 time.sleep(3)
                 r['more_check_started'] = sched_checks(lc, t1)
                 r['selection_ended'] = bar_item(ui_nodes(), 'More options') is None
+    # What Copy put on the clipboard: pasted into My Proxies' Add Proxy > Paste Links, read, then Cancel.
+    tap_tab('My Proxies')
+    page_to_top()
+    for _ in range(3):
+        if find(ui_nodes(), 'Add Proxy', exact=True) is not None:
+            break
+        swipe_up()
+    if tap_label('Add Proxy', attempts=2, exact=True) is not None and tap_label('Paste Links', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        field = next((n for n in ui_nodes() if n['cls'].endswith('EditText')), None)
+        if field is not None:
+            long_press(field)
+            time.sleep(1)
+            tap_label('Paste', 'PASTE', attempts=2, exact=True)
+            time.sleep(1)
+            field = next((n for n in ui_nodes() if n['cls'].endswith('EditText')), None)
+            text = (field or {}).get('text') or ''
+            r['clipboard_links'] = len(re.findall(r'https://t\.me/(?:proxy|socks|webproxy)\?', text))  # ProxySettings.getLink
+            screenshot('78-clipboard-pasted')
+        tap_label('Cancel', attempts=2, exact=True)
+        time.sleep(1.2)
     # My Proxies: its selection has no Save (they are in My Proxies already).
     tap_tab('My Proxies')
     page_to_top()
@@ -2559,7 +2585,7 @@ def scenario_round13(state, lc):
              r.get('test_all_done'), len(members) > 0 and r.get('test_all_unchecked') == [], r.get('proxies_header'),
              r.get('sort_pill') == 'Sort: By speed', r.get('sort_pill_after') == 'Sort: List order',
              r.get('check_now_bulletin') is not None, r.get('check_now_row_kept'), r.get('saved_bulletin'), r.get('saved_to_my'),
-             r.get('menu_after_save') == ['Check Now'], r.get('copied_bulletin') is not None,
+             r.get('menu_after_save') == ['Check Now'], r.get('clipboard_links') == 3,
              r.get('deleted_bulletin'), r.get('undo_tapped'), r.get('undo_restored_both'),
              (r.get('more_check_started') or 0) > 0, r.get('selection_ended'), r.get('my_selection_back')]
     # A row's name starts 21dp into the page's inset card (x = 33): 91 px; moved aside, 32dp more: 179 px (440 dpi).
@@ -2594,11 +2620,12 @@ def set_rotation_timeout_index(index):
 
 
 def scenario_menustress(state, lc):
-    """Run 49287242379 froze (ANR) on a long press on the row just pinned, after night-mode switches (round12). The
-    same steps six times, night and day in turn; Telegram's ANR traces are saved if it stops responding."""
+    """Run 49287242379 froze (ANR) on a long press on the row just pinned, after night-mode switches (round12), and
+    after a selection in the list's tab that a tab change ended. Those steps 12 times, night and day in turn;
+    Telegram's ANR traces are saved if it stops responding."""
     r = {'rounds': []}
     list_title = 'Raydikalx Top 100'
-    for i in range(6):
+    for i in range(12):
         shell('cmd uimode night ' + ('yes' if i % 2 == 0 else 'no'))
         time.sleep(4)
         tap_tab(list_title)
@@ -2609,23 +2636,42 @@ def scenario_menustress(state, lc):
         if len(rows) < 5:
             r['rounds'].append({'i': i, 'rows': len(rows)})
             continue
+        done = {'i': i}
+        # A selection, ended by going to another tab and back (round 13).
+        long_press(rows[0])
+        if tap_label('Select', attempts=2, exact=True) is not None:
+            time.sleep(0.8)
+            tap_timed(rows[1])
+            time.sleep(0.5)
+            tap_timed(rows[2])
+            time.sleep(0.5)
+            tap_tab('My Proxies')
+            done['selection_ended_by_tab'] = bar_item(ui_nodes(), 'Copy Link') is None
+            tap_tab(list_title)
+            page_to_top()
+            swipe_up()
+            time.sleep(1)
+            titles, rows = row_titles()
+        if len(rows) < 5:
+            r['rounds'].append(done)
+            continue
         title = rows[3]['text'].strip()
         long_press(rows[3])
-        pinned = tap_label('Pin', 'Unpin', attempts=2, exact=True) is not None
+        done['pin_tapped'] = tap_label('Pin', 'Unpin', attempts=2, exact=True) is not None
         time.sleep(2.5)
         n = next((x for x in visible_rows() if (x['text'] or '').strip() == title), None)
-        menu = None
         if n is not None:
             long_press(n)
             time.sleep(1)
-            menu = [x for x in texts_now() if x in ('Pin', 'Unpin', 'Check Now')]
+            done['menu_again'] = [x for x in texts_now() if x in ('Pin', 'Unpin', 'Check Now')]
             tap_label('Unpin', 'Pin', attempts=2, exact=True)
             time.sleep(2)
-        r['rounds'].append({'i': i, 'title': title, 'pin_tapped': pinned, 'menu_again': menu})
+        done['title'] = title
+        r['rounds'].append(done)
     shell('cmd uimode night no')
     time.sleep(3)
-    r['menus_opened'] = sum(1 for x in r['rounds'] if isinstance(x, dict) and x.get('menu_again'))
-    step('menustress', ok=not APP_ANRS and r['menus_opened'] == 6, **r)
+    r['menus_opened'] = sum(1 for x in r['rounds'] if x.get('menu_again'))
+    step('menustress', ok=not APP_ANRS and r['menus_opened'] == 12, **r)
     return state
 
 
