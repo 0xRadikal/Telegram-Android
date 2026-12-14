@@ -2557,10 +2557,12 @@ def scenario_round13(state, lc):
         time.sleep(1.5)
         field = next((n for n in ui_nodes() if n['cls'].endswith('EditText')), None)
         if field is not None:
-            long_press(field)
-            time.sleep(1)
-            tap_label('Paste', 'PASTE', attempts=2, exact=True)
-            time.sleep(1)
+            # The paste key into the focused field: the system's "Paste" bubble is a window of its own that the
+            # screen dump leaves out (run 49295714648, 78-clipboard-pasted.png: it was there, the dump had no node).
+            tap_timed(field)
+            time.sleep(0.6)
+            shell('input keyevent KEYCODE_PASTE')
+            time.sleep(1.2)
             field = next((n for n in ui_nodes() if n['cls'].endswith('EditText')), None)
             text = (field or {}).get('text') or ''
             r['clipboard_links'] = len(re.findall(r'https://t\.me/(?:proxy|socks|webproxy)\?', text))  # ProxySettings.getLink
