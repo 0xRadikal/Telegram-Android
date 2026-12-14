@@ -48,8 +48,19 @@ def save_results():
         json.dump(RESULTS, f, indent=1, ensure_ascii=False)
 
 
+APP_ANRS = []        # Telegram's own ANRs this run: where, the trace files, the main thread's stack
+_anr_reported = [0]  # how many of them a step has reported already
+
+
 def step(name, **data):
     data['step'] = name
+    collect_anr('step ' + name)
+    if len(APP_ANRS) > _anr_reported[0]:
+        # The app stopped responding during this step: it fails, whatever its checks say (the run goes on, to show
+        # whether the app recovers, but a freeze never hides behind a later pass).
+        data['app_anr'] = APP_ANRS[_anr_reported[0]:]
+        data['ok'] = False
+        _anr_reported[0] = len(APP_ANRS)
     RESULTS['steps'].append(data)
     log('STEP', name, json.dumps(data, ensure_ascii=False)[:600])
     save_results()
@@ -187,6 +198,47 @@ def tap_timed(n):
     return ms
 
 
+_anr_files = set()
+
+
+def collect_anr(where, dialog=False):
+    """Saves the ANR traces Android wrote (/data/anr, read as root: the google_apis image has su) that are new, with
+    the main thread's stack in the results. With dialog=True (Telegram's own "isn't responding" seen) and no trace
+    file readable, a bugreport is taken instead, which holds them."""
+    names = [x.strip() for x in shell('su 0 ls /data/anr 2>/dev/null').split() if x.strip().startswith('anr_')]
+    new = [n for n in names if n not in _anr_files]
+    for n in new:
+        _anr_files.add(n)
+        text = shell(f'su 0 cat /data/anr/{n}', timeout=90)
+        os.makedirs(os.path.join(OUT, 'anr'), exist_ok=True)
+        with open(os.path.join(OUT, 'anr', n + '.txt'), 'w', encoding='utf-8') as f:
+            f.write(text)
+        m = re.search(r'Cmd line: (\S+)', text)
+        main = re.search(r'\n"main"[^\n]*\n(?:.*\n){0,60}?\n', text + '\n\n')
+        APP_ANRS.append({'where': where, 'file': n, 'process': m.group(1) if m else None,
+                         'main': (main.group(0).strip().splitlines()[:45] if main else None)})
+        log('ANR trace saved:', n, 'process', m.group(1) if m else '?', 'at', where)
+    if dialog and not new:
+        path = os.path.join(OUT, 'bugreport')
+        r = adb('bugreport', path, timeout=400)
+        APP_ANRS.append({'where': where, 'file': None, 'bugreport': r.returncode == 0})
+        log('Telegram ANR dialog, no trace file readable: bugreport', 'saved' if r.returncode == 0 else 'failed')
+
+
+def handle_app_anr(nodes):
+    """Telegram's own "isn't responding": its traces are saved, then Wait (the step it happened in fails)."""
+    for n in nodes:
+        t = (n['text'] or '').strip()
+        if t.endswith("isn't responding") and 'Telegram' in t:
+            log('Telegram is not responding:', repr(t))
+            collect_anr('dialog: ' + t, dialog=True)
+            w = find(nodes, 'Wait', exact=True)
+            if w:
+                tap_timed(w)
+            return True
+    return False
+
+
 def dismiss_foreign_anr(nodes):
     """Another app's "... isn't responding" dialog (Pixel Launcher on a loaded API 33 emulator, run 48362844907) is not
     this test's subject: Wait, and it is recorded (RESULTS['foreign_anr']). One about Telegram is left alone, so an
@@ -206,7 +258,7 @@ def dismiss_foreign_anr(nodes):
 def tap_label(*labels, attempts=4, wait=2.0, name=None, exact=False):
     for a in range(attempts):
         nodes = ui_nodes()
-        if dismiss_foreign_anr(nodes):
+        if dismiss_foreign_anr(nodes) or handle_app_anr(nodes):
             time.sleep(1.5)
             nodes = ui_nodes()
         n = find(nodes, *labels, exact=exact)
@@ -2308,8 +2360,10 @@ def scenario_pindrop(state, lc):
 
 
 def bar_item(nodes, desc):
-    """An item of the action bar (the selection's): its description, in the top tenth of the screen."""
-    return next((n for n in nodes if (n['desc'] or '') == desc and n['b'][3] <= SCREEN[1] * 0.1), None)
+    """An item of the action bar (the selection's): its description, in the top 15% of the screen. Under the 145 px
+    status bar, the glass bar's items end near y = 285 (54-selection.png of the round 12 runs); the tabs pinned under it
+    and the rows below have other descriptions."""
+    return next((n for n in nodes if (n['desc'] or '') == desc and n['b'][3] <= SCREEN[1] * 0.15), None)
 
 
 def addr_of_identity(identity):
@@ -2400,6 +2454,7 @@ def scenario_round13(state, lc):
     if len(cand) >= 4:
         target = cand[0]
         r['menu_target'] = target['text'].strip()
+        y_before = target['b'][1]
         long_press(target)
         screenshot('73-proxy-menu')
         menu = texts_now()
@@ -2410,6 +2465,9 @@ def scenario_round13(state, lc):
             screenshot('73b-check-now')
         time.sleep(4)
         n = next((x for x in visible_rows() if (x['text'] or '').strip() == r['menu_target']), None)
+        # Round 13: the row the owner checked stays where it was (run 49287242379: it jumped to its new place).
+        r['check_now_row_y'] = [y_before, n['b'][1] if n else None]
+        r['check_now_row_kept'] = n is not None and abs(n['b'][1] - y_before) < 15
         if n is not None:
             long_press(n)
             if tap_label('Save to My Proxies', attempts=2, exact=True) is not None:
@@ -2500,13 +2558,14 @@ def scenario_round13(state, lc):
     flags = [r.get('no_sort_button'), r.get('share_icon_by_title'), r.get('test_all_checking') is not None,
              r.get('test_all_done'), len(members) > 0 and r.get('test_all_unchecked') == [], r.get('proxies_header'),
              r.get('sort_pill') == 'Sort: By speed', r.get('sort_pill_after') == 'Sort: List order',
-             r.get('check_now_bulletin') is not None, r.get('saved_bulletin'), r.get('saved_to_my'),
+             r.get('check_now_bulletin') is not None, r.get('check_now_row_kept'), r.get('saved_bulletin'), r.get('saved_to_my'),
              r.get('menu_after_save') == ['Check Now'], r.get('copied_bulletin') is not None,
              r.get('deleted_bulletin'), r.get('undo_tapped'), r.get('undo_restored_both'),
              (r.get('more_check_started') or 0) > 0, r.get('selection_ended'), r.get('my_selection_back')]
-    shifted = lambda xs: bool(xs) and all(x >= 120 for x in xs)  # pixel_5, 440 dpi: 53dp = 146 px; 21dp = 58 px
+    # A row's name starts 21dp into the page's inset card (x = 33): 91 px; moved aside, 32dp more: 179 px (440 dpi).
+    shifted = lambda xs: bool(xs) and all(x >= 135 for x in xs)
     flags += [shifted(r.get('selection_name_x')), shifted(r.get('selection_name_x_scrolled')),
-              bool(r.get('name_x_after')) and all(x < 100 for x in r['name_x_after'])]
+              bool(r.get('name_x_after')) and all(x < 135 for x in r['name_x_after'])]
     flags.append(sorted(r.get('card_buttons') or []) == ['Edit', 'Share', 'Test All', 'Update'])
     flags.append(set(r.get('menu') or []) >= {'Check Now', 'Select', 'Save to My Proxies', 'Delete'})
     flags.append(r.get('selection_bar') == ['Save to My Proxies', 'Copy Link', 'Share', 'Delete', 'More options'])
@@ -2532,6 +2591,42 @@ def set_rotation_timeout_index(index):
     # Written by the app's own user (run-as), from adb's stdin: a file under /data/local/tmp may not be readable to it.
     subprocess.run(['adb', 'exec-in', f"run-as {PKG} sh -c 'cat > {f}'"], input=xml.encode('utf-8'), capture_output=True, timeout=60)
     return pref(shell(f'run-as {PKG} cat {f}'), 'int', 'proxyRotationTimeout')
+
+
+def scenario_menustress(state, lc):
+    """Run 49287242379 froze (ANR) on a long press on the row just pinned, after night-mode switches (round12). The
+    same steps six times, night and day in turn; Telegram's ANR traces are saved if it stops responding."""
+    r = {'rounds': []}
+    list_title = 'Raydikalx Top 100'
+    for i in range(6):
+        shell('cmd uimode night ' + ('yes' if i % 2 == 0 else 'no'))
+        time.sleep(4)
+        tap_tab(list_title)
+        page_to_top()
+        swipe_up()
+        time.sleep(1)
+        titles, rows = row_titles()
+        if len(rows) < 5:
+            r['rounds'].append({'i': i, 'rows': len(rows)})
+            continue
+        title = rows[3]['text'].strip()
+        long_press(rows[3])
+        pinned = tap_label('Pin', 'Unpin', attempts=2, exact=True) is not None
+        time.sleep(2.5)
+        n = next((x for x in visible_rows() if (x['text'] or '').strip() == title), None)
+        menu = None
+        if n is not None:
+            long_press(n)
+            time.sleep(1)
+            menu = [x for x in texts_now() if x in ('Pin', 'Unpin', 'Check Now')]
+            tap_label('Unpin', 'Pin', attempts=2, exact=True)
+            time.sleep(2)
+        r['rounds'].append({'i': i, 'title': title, 'pin_tapped': pinned, 'menu_again': menu})
+    shell('cmd uimode night no')
+    time.sleep(3)
+    r['menus_opened'] = sum(1 for x in r['rounds'] if isinstance(x, dict) and x.get('menu_again'))
+    step('menustress', ok=not APP_ANRS and r['menus_opened'] == 6, **r)
+    return state
 
 
 def scenario_slownet(state, lc):
@@ -2728,6 +2823,8 @@ def main():
             state = scenario_round13(state, lc)
         if 'round12' in SCENARIOS:
             state = scenario_round12(state, lc)
+        if 'menustress' in SCENARIOS:
+            state = scenario_menustress(state, lc)
         if 'evidence' in SCENARIOS:
             state = scenario_evidence(state, lc)
         if 'slownet' in SCENARIOS:
@@ -2746,6 +2843,11 @@ def main():
         log('ERROR', traceback.format_exc())
         screenshot('99-error')
     finally:
+        try:
+            collect_anr('end of run')
+        except Exception as e:
+            log('ANR collection at the end failed:', repr(e))
+        RESULTS['app_anr'] = APP_ANRS
         for lc in lc_holder:
             lc.close()
             with open(lc.path, 'rb') as src, gzip.open(lc.path + '.gz', 'wb') as dst:
