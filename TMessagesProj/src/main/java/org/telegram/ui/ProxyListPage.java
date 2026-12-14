@@ -22,6 +22,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -49,6 +50,7 @@ import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.ProxyRowMenu;
@@ -77,9 +79,25 @@ public class ProxyListPage extends FrameLayout {
     public interface Delegate {
         /** The same as tapping a proxy of My Proxies. */
         void connectTo(SharedConfig.ProxyInfo info);
+
+        /** Round 13: the screen's selection mode is on, in this list's tab (one tab at a time). */
+        default boolean isSelecting(String listId) {
+            return false;
+        }
+
+        default boolean isSelected(SharedConfig.ProxyInfo info) {
+            return false;
+        }
+
+        /** Selects the proxy, or unselects it; the first one starts the selection mode in this list's tab. */
+        default void toggleSelected(String listId, SharedConfig.ProxyInfo info) {
+        }
     }
 
-    private static final int ROW_CARD = 0, ROW_SHADOW = 1, ROW_FASTEST = 2, ROW_PROXY = 3, ROW_EMPTY = 4, ROW_REMOVE = 5, ROW_ADD = 6;
+    private static final int ROW_CARD = 0, ROW_SHADOW = 1, ROW_FASTEST = 2, ROW_PROXY = 3, ROW_EMPTY = 4, ROW_REMOVE = 5, ROW_ADD = 6,
+            ROW_HEADER = 7;
+    /** A bind that only sets the rows' selection (round 13). */
+    private static final Integer PAYLOAD_SELECTION = 1;
     /** The tag of the "Connect to the fastest" row's cell, which follows the checks in place (R142). */
     private static final String TAG_FASTEST = "fastest";
 
@@ -135,6 +153,13 @@ public class ProxyListPage extends FrameLayout {
             if (position < 0 || position >= rowKinds.size()) {
                 return;
             }
+            if (delegate.isSelecting(listId)) {
+                // Round 13: in the selection mode a tap selects or unselects a proxy; the other rows wait.
+                if (rowKinds.get(position) == ROW_PROXY && rowProxies.get(position) != null) {
+                    delegate.toggleSelected(listId, rowProxies.get(position));
+                }
+                return;
+            }
             switch (rowKinds.get(position)) {
                 case ROW_FASTEST: {
                     // R142: the fastest that answered so far, at the moment of the tap (not when the list was built)
@@ -166,6 +191,10 @@ public class ProxyListPage extends FrameLayout {
                 return false;
             }
             final SharedConfig.ProxyInfo info = rowProxies.get(position);
+            if (delegate.isSelecting(listId)) {
+                delegate.toggleSelected(listId, info);
+                return true;
+            }
             ProxyRowMenu.show(fragment, view, info, listId, () -> {
                 if (SharedConfig.proxyList.contains(info)) {
                     delegate.connectTo(info);
@@ -175,7 +204,7 @@ public class ProxyListPage extends FrameLayout {
                 if (ProxyListsController.isPinned(info)) {
                     listView.smoothScrollToPosition(0);
                 }
-            }, null);
+            }, () -> delegate.toggleSelected(listId, info)); // round 13: Select, then more with a tap each
             return true;
         });
     }
@@ -250,6 +279,7 @@ public class ProxyListPage extends FrameLayout {
             } else {
                 addRow(ROW_SHADOW, null);
                 if (!ordered.isEmpty()) {
+                    addRow(ROW_HEADER, null); // round 13: "Proxies", and how they are sorted (was a button of the card)
                     addRow(ROW_FASTEST, null); // always there, R142: it follows the checks as they answer
                 }
                 for (SharedConfig.ProxyInfo info : ordered) {
@@ -356,6 +386,17 @@ public class ProxyListPage extends FrameLayout {
             }
         });
         refreshFastest();
+    }
+
+    /**
+     * The selection mode started, ended or changed (round 13): the rows' checkboxes follow, those on screen animated.
+     * A notify with a payload, not a walk over the children: a row RecyclerView keeps just off screen comes back
+     * without a bind, and would show the state it had.
+     */
+    public void updateSelection() {
+        if (!rowKinds.isEmpty()) {
+            adapter.notifyItemRangeChanged(0, rowKinds.size(), PAYLOAD_SELECTION);
+        }
     }
 
     /**
@@ -630,6 +671,61 @@ public class ProxyListPage extends FrameLayout {
 
     // ------------------------------------------------------------------ the card
 
+    /**
+     * Round 13 (the owner: "Sort out of the buttons, into the list, minimal"): the proxies' section starts with its
+     * name and a small pill saying how they are sorted, which opens the choice (the pill of Telegram's own gift lists,
+     * ResaleGiftsFragment.Filter).
+     */
+    private final class SortHeader extends FrameLayout implements Theme.Colorable {
+        private final TextView title;
+        private final TextView pill;
+
+        SortHeader(Context context) {
+            super(context);
+            title = new TextView(context);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            title.setTypeface(AndroidUtilities.bold());
+            title.setSingleLine(true);
+            title.setText(getString(R.string.ProxyListProxies));
+            addView(title, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                    (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL, 21, 0, 21, 0));
+            pill = new TextView(context);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            pill.setTypeface(AndroidUtilities.bold());
+            pill.setSingleLine(true);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(10), 0, dp(10), 0);
+            pill.setOnClickListener(ProxyListPage.this::showSortMenu);
+            addView(pill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 26,
+                    (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 14, 0, 14, 0));
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(dp(44), MeasureSpec.EXACTLY));
+        }
+
+        void update() {
+            title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+            final int color = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+            final String value = getString(isListOrder() ? R.string.ProxyListSortListOrder : R.string.ProxyListSortSpeed);
+            final SpannableStringBuilder text = new SpannableStringBuilder(value).append(" v");
+            final ColoredImageSpan arrows = new ColoredImageSpan(R.drawable.arrows_select);
+            arrows.spaceScaleX = 0.8f;
+            arrows.translate(0, dp(1));
+            text.setSpan(arrows, text.length() - 1, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            pill.setText(text);
+            pill.setTextColor(color);
+            pill.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(color, .08f), Theme.multAlpha(color, .15f), 13, 13));
+            pill.setContentDescription(getString(R.string.ProxyListSort) + ": " + value);
+        }
+
+        @Override
+        public void updateColors() {
+            update();
+        }
+    }
+
     /** The list's card, in the manner of a profile's header: avatar, name, counts, source, then its actions. */
     private final class CardView extends LinearLayout implements Theme.Colorable {
         private final AvatarDrawable avatarDrawable = new AvatarDrawable();
@@ -640,9 +736,10 @@ public class ProxyListPage extends FrameLayout {
         private final ProgressLine progressView;
         private final LinearLayout buttons;
         private final TextView updateButton;
-        private final TextView shareButton;
-        private final TextView sortButton;
+        private final TextView testAllButton;
         private final TextView editButton;
+        /** Round 13: Share is a small icon at the card's corner, by the name (it was a button of the row below). */
+        private final ImageView shareIcon;
 
         CardView(Context context) {
             super(context);
@@ -689,12 +786,20 @@ public class ProxyListPage extends FrameLayout {
             titleView.setGravity(textGravity);
             statsView.setGravity(textGravity);
             sourceView.setGravity(textGravity);
+            shareIcon = new ImageView(context);
+            shareIcon.setScaleType(ImageView.ScaleType.CENTER);
+            shareIcon.setImageResource(R.drawable.msg_share);
+            shareIcon.setContentDescription(getString(R.string.ProxyListShareShort));
+            shareIcon.setOnClickListener(v -> share(fragment, v, list));
+            // At the top, level with the name; into the card's padding, so the icon sits near its corner.
             if (LocaleController.isRTL) {
+                header.addView(shareIcon, LayoutHelper.createLinear(40, 40, Gravity.TOP, -8, -8, 6, 0));
                 header.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 14, 0));
                 header.addView(avatarView, LayoutHelper.createLinear(56, 56));
             } else {
                 header.addView(avatarView, LayoutHelper.createLinear(56, 56));
                 header.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 14, 0, 0, 0));
+                header.addView(shareIcon, LayoutHelper.createLinear(40, 40, Gravity.TOP, 6, -8, -8, 0));
             }
 
             progressView = new ProgressLine(context);
@@ -709,8 +814,14 @@ public class ProxyListPage extends FrameLayout {
                     update(); // "Updating..." until the result comes (R136)
                 }
             });
-            shareButton = button(context, v -> share(fragment, v, list));
-            sortButton = button(context, ProxyListPage.this::showSortMenu);
+            // Round 13: every proxy of the list checked again now (the owner: "Test all, in place of Sort"). Always
+            // there: a proxy already being checked is not checked twice (CheckQueue), the others go again.
+            testAllButton = button(context, v -> {
+                if (!members.isEmpty()) {
+                    ProxyCheckScheduler.getInstance().recheck(new ArrayList<>(members));
+                    scheduleCountsUpdate();
+                }
+            });
             editButton = button(context, v -> {
                 if (listId != null) {
                     fragment.presentFragment(new ProxyListSettingsActivity(listId)); // R140
@@ -780,14 +891,14 @@ public class ProxyListPage extends FrameLayout {
                 updateButton.setAlpha(updating ? .5f : 1f);
                 order.add(updateButton);
             }
-            if (!members.isEmpty()) { // nothing to share or sort yet: the hint under the card says how to fill it
-                setButton(shareButton, R.drawable.msg_share, getString(R.string.ProxyListShareShort));
-                order.add(shareButton);
-                setButton(sortButton, isListOrder() ? R.drawable.msg_list : R.drawable.msg_speed, getString(R.string.ProxyListSort));
-                sortButton.setContentDescription(getString(R.string.ProxyListSort) + ": "
-                        + getString(isListOrder() ? R.string.ProxyListSortListOrder : R.string.ProxyListSortSpeed));
-                order.add(sortButton);
+            if (!members.isEmpty()) { // nothing to test yet: the hint under the card says how to fill it
+                setButton(testAllButton, R.drawable.msg_speed, getString(R.string.ProxyListTestAll));
+                order.add(testAllButton);
             }
+            final boolean shareable = !members.isEmpty() || canShareLink(list);
+            shareIcon.setVisibility(shareable ? VISIBLE : GONE);
+            shareIcon.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
+            shareIcon.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), Theme.RIPPLE_MASK_CIRCLE_20DP));
             setButton(editButton, R.drawable.msg_edit, getString(R.string.Edit));
             editButton.setContentDescription(getString(R.string.ProxyListEditList));
             order.add(editButton);
@@ -933,7 +1044,7 @@ public class ProxyListPage extends FrameLayout {
             if (kind == ROW_FASTEST) {
                 return ProxyListActivity.fastestOf(members) != null; // nothing to connect to before an answer
             }
-            return kind == ROW_PROXY || kind == ROW_REMOVE || kind == ROW_ADD;
+            return kind == ROW_PROXY || kind == ROW_REMOVE || kind == ROW_ADD; // the header's pill takes its own taps
         }
 
         @Override
@@ -965,6 +1076,10 @@ public class ProxyListPage extends FrameLayout {
                 case ROW_SHADOW:
                     view = new ShadowSectionCell(context);
                     break;
+                case ROW_HEADER:
+                    view = new SortHeader(context);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
                 case ROW_FASTEST:
                 case ROW_REMOVE:
                 case ROW_ADD:
@@ -975,6 +1090,32 @@ public class ProxyListPage extends FrameLayout {
             }
             view.setLayoutParams(new RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.WRAP_CONTENT));
             return new RecyclerListView.Holder(view);
+        }
+
+        @Override
+        @SuppressWarnings("rawtypes") // the adapter is raw (RecyclerListView.SelectionAdapter), as the screen's own
+        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position, @NonNull List payloads) {
+            if (payloads.isEmpty() || !onlySelection(payloads)) {
+                onBindViewHolder(holder, position);
+                return;
+            }
+            if (holder.itemView instanceof ProxyRowCell) {
+                final ProxyRowCell cell = (ProxyRowCell) holder.itemView;
+                final boolean animated = cell.isAttachedToWindow(); // a row coming back from off screen: at once
+                final boolean selecting = delegate.isSelecting(listId);
+                cell.setSelectionEnabled(selecting, animated);
+                cell.setItemSelected(selecting && delegate.isSelected(cell.getProxy()), animated);
+            }
+        }
+
+        @SuppressWarnings("rawtypes")
+        private boolean onlySelection(List payloads) {
+            for (int i = 0; i < payloads.size(); i++) {
+                if (!PAYLOAD_SELECTION.equals(payloads.get(i))) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         @Override
@@ -999,9 +1140,16 @@ public class ProxyListPage extends FrameLayout {
                         scheduleCountsUpdate(); // the card counts it as being checked too (run 48178592020)
                     }
                     final boolean divider = position + 1 < rowKinds.size() && (rowKinds.get(position + 1) == ROW_PROXY || rowKinds.get(position + 1) == ROW_ADD);
-                    ((ProxyRowCell) holder.itemView).setProxy(info, ProxyListsController.displayName(info, listId), ProxyListsController.isPinned(info), divider);
+                    final ProxyRowCell cell = (ProxyRowCell) holder.itemView;
+                    cell.setProxy(info, ProxyListsController.displayName(info, listId), ProxyListsController.isPinned(info), divider);
+                    final boolean selecting = delegate.isSelecting(listId);
+                    cell.setSelectionEnabled(selecting, false);
+                    cell.setItemSelected(selecting && delegate.isSelected(info), false);
                     break;
                 }
+                case ROW_HEADER:
+                    ((SortHeader) holder.itemView).update();
+                    break;
                 case ROW_EMPTY:
                     ((TextInfoPrivacyCell) holder.itemView).setText(getString(ProxyListsController.isManual(list) ? R.string.ProxyListEmptyManual : R.string.ProxyListEmptyUrl));
                     break;

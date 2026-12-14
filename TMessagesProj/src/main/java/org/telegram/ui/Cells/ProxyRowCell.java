@@ -2,6 +2,9 @@ package org.telegram.ui.Cells;
 
 import static org.telegram.messenger.LocaleController.getString;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.PorterDuff;
@@ -10,6 +13,7 @@ import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -23,6 +27,8 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Components.CheckBox2;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.utils.proxy.ProxySettings;
@@ -46,6 +52,13 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
     private static final int PING_SPACE = 92; // dp kept free for the ping at the row's end
     private int pingBackgroundColor; // the color of the ping's background drawable: a new one only when it changes
     private Drawable pinDrawable; // tinted again on a theme switch (R139)
+    // Round 13: several proxies of a list can be selected at once, as in My Proxies (TextDetailProxyCell's checkbox).
+    private final CheckBox2 checkBox;
+    private boolean selectionEnabled;
+    private float selectionProgress;
+    private ValueAnimator selectionAnimator;
+    /** While the checkbox shows, the texts end 32dp earlier: moved aside, they would run under the ping. */
+    private boolean textsNarrow;
 
     public ProxyRowCell(Context context) {
         super(context);
@@ -76,7 +89,81 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
         pingView.setVisibility(GONE);
         addView(pingView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 18, 0, 18, 0));
 
+        checkBox = new CheckBox2(context, 21);
+        checkBox.setColor(Theme.key_checkbox, Theme.key_radioBackground, Theme.key_checkboxCheck);
+        checkBox.setDrawBackgroundAsArc(14);
+        checkBox.setVisibility(GONE);
+        addView(checkBox, LayoutHelper.createFrame(24, 24, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL, 16, 0, 16, 0));
+
         setWillNotDraw(false);
+    }
+
+    /**
+     * Selection mode (round 13): a checkbox at the row's start, the texts moved aside to make room, as Telegram's own
+     * proxy rows do (ProxyListActivity.TextDetailProxyCell.setSelectionEnabled).
+     */
+    public void setSelectionEnabled(boolean enabled, boolean animated) {
+        if (selectionAnimator != null) {
+            if (selectionEnabled == enabled && animated) {
+                return; // already on its way there
+            }
+            selectionAnimator.removeAllListeners();
+            selectionAnimator.cancel();
+            selectionAnimator = null;
+        }
+        selectionEnabled = enabled;
+        final float target = enabled ? 1f : 0f;
+        if (!animated || selectionProgress == target) {
+            applySelectionProgress(target);
+            return;
+        }
+        // From where it is: a reversal half-way goes back from there.
+        selectionAnimator = ValueAnimator.ofFloat(selectionProgress, target).setDuration(200);
+        selectionAnimator.setInterpolator(CubicBezierInterpolator.DEFAULT);
+        selectionAnimator.addUpdateListener(a -> applySelectionProgress((float) a.getAnimatedValue()));
+        selectionAnimator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                selectionAnimator = null;
+                applySelectionProgress(target);
+            }
+        });
+        selectionAnimator.start();
+    }
+
+    private void applySelectionProgress(float value) {
+        selectionProgress = value;
+        setTextsNarrow(value > 0f);
+        final float shift = AndroidUtilities.dp(32) * value * (LocaleController.isRTL ? -1 : 1);
+        textView.setTranslationX(shift);
+        valueTextView.setTranslationX(shift);
+        checkBox.setTranslationX(AndroidUtilities.dp(32) * (value - 1f) * (LocaleController.isRTL ? -1 : 1));
+        checkBox.setAlpha(value);
+        final float scale = 0.5f + value * 0.5f;
+        checkBox.setScaleX(scale);
+        checkBox.setScaleY(scale);
+        checkBox.setVisibility(value > 0f ? VISIBLE : GONE);
+    }
+
+    private void setTextsNarrow(boolean narrow) {
+        if (textsNarrow == narrow) {
+            return;
+        }
+        textsNarrow = narrow;
+        final int end = AndroidUtilities.dp(PING_SPACE + (narrow ? 32 : 0));
+        for (View v : new View[]{textView, valueTextView}) {
+            final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+            if (LocaleController.isRTL) {
+                lp.leftMargin = end;
+            } else {
+                lp.rightMargin = end;
+            }
+            v.setLayoutParams(lp);
+        }
+    }
+
+    public void setItemSelected(boolean selected, boolean animated) {
+        checkBox.setChecked(selected, animated);
     }
 
     @Override

@@ -106,7 +106,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private final static boolean IS_PROXY_ROTATION_AVAILABLE = true;
     private static final int MENU_DELETE = 0;
     private static final int MENU_SHARE = 1;
-    private static final int MENU_ADD_TO_LIST = 2; // Proxy Lists (H8): selected proxies into a list of one's own
+    // Proxy Lists, round 13: the selection of any tab. Add to List and Check Now are in the "more" menu (MENU_MORE).
+    private static final int MENU_SAVE = 3, MENU_COPY = 4, MENU_MORE = 5;
 
     private ListAdapter listAdapter;
     private RecyclerListView listView;
@@ -143,6 +144,32 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private ItemTouchHelper itemTouchHelper;
     private ActionBarMenuItem shareMenuItem;
     private ActionBarMenuItem deleteMenuItem;
+    private ActionBarMenuItem saveMenuItem;
+    private ActionBarMenuItem moreMenuItem;
+    /** Round 13: the tab the selection belongs to (My Proxies, or a list's id); null when nothing is selected. */
+    private String selectionOwner;
+    /** A list's tab: its rows, its selection, and a tap that connects as on My Proxies. */
+    private final ProxyListPage.Delegate pageDelegate = new ProxyListPage.Delegate() {
+        @Override
+        public void connectTo(SharedConfig.ProxyInfo info) {
+            ProxyListActivity.this.connectTo(info);
+        }
+
+        @Override
+        public boolean isSelecting(String listId) {
+            return ProxyListActivity.this.isSelecting(listId);
+        }
+
+        @Override
+        public boolean isSelected(SharedConfig.ProxyInfo info) {
+            return selectedItems.contains(info);
+        }
+
+        @Override
+        public void toggleSelected(String listId, SharedConfig.ProxyInfo info) {
+            toggleSelection(listId, info);
+        }
+    };
 
     private List<SharedConfig.ProxyInfo> selectedItems = new ArrayList<>();
     private List<SharedConfig.ProxyInfo> proxyList = new ArrayList<>();
@@ -628,6 +655,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         viewPager = new RecyclerPagerView(context, getResourceProvider(), scrollCoordinator) {
             @Override
+            protected void onItemSelected(View currentPage, View oldPage, int position, int oldPosition) {
+                super.onItemSelected(currentPage, oldPage, position, oldPosition);
+                if (position != oldPosition) {
+                    clearSelection(); // round 13: a selection belongs to one tab
+                }
+            }
+
+            @Override
             protected void addMoreTabs() {
                 if (ProxyListActivity.this.tabsView != null && hasLists) {
                     ProxyListActivity.this.tabsView.addTab(TAB_NEW, newListTabText()); // as gift collections' "+ New Collection"
@@ -683,87 +718,49 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
 
         SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
-
-        shareMenuItem = actionMode.addItemWithWidth(MENU_SHARE, R.drawable.msg_share, AndroidUtilities.dp(54));
+        // Round 13: the selection of every tab (My Proxies, and since round 13 each list): Save to My Proxies (in a
+        // list), Copy, Share and Delete; Check Now and Add to List in the "more" menu.
+        saveMenuItem = actionMode.addItemWithWidth(MENU_SAVE, R.drawable.msg_saved, AndroidUtilities.dp(50));
+        saveMenuItem.setContentDescription(getString(R.string.ProxyListSaveToMy));
+        actionMode.addItemWithWidth(MENU_COPY, R.drawable.msg_copy, AndroidUtilities.dp(50)).setContentDescription(getString(R.string.CopyLink));
+        shareMenuItem = actionMode.addItemWithWidth(MENU_SHARE, R.drawable.msg_share, AndroidUtilities.dp(50));
         shareMenuItem.setContentDescription(getString(R.string.StickersShare));
-        actionMode.addItemWithWidth(MENU_ADD_TO_LIST, R.drawable.msg_addfolder, AndroidUtilities.dp(54))
-                .setContentDescription(getString(R.string.ProxyListAddToList));
-        deleteMenuItem = actionMode.addItemWithWidth(MENU_DELETE, R.drawable.msg_delete, AndroidUtilities.dp(54));
+        deleteMenuItem = actionMode.addItemWithWidth(MENU_DELETE, R.drawable.msg_delete, AndroidUtilities.dp(50));
         deleteMenuItem.setContentDescription(getString(R.string.Delete));
+        moreMenuItem = actionMode.addItemWithWidth(MENU_MORE, R.drawable.ic_ab_other, AndroidUtilities.dp(50));
+        moreMenuItem.setContentDescription(getString(R.string.AccDescrMoreOptions));
 
         simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
+                if (id == -1) {
+                    if (selectedItems.isEmpty()) {
+                        finishFragment();
+                    } else {
+                        clearSelection();
+                    }
+                    return;
+                }
+                final List<SharedConfig.ProxyInfo> chosen = new ArrayList<>(selectedItems);
+                if (chosen.isEmpty()) {
+                    return;
+                }
+                final String owner = selectionOwner;
                 switch (id) {
-                    case -1:
-                        if (selectedItems.isEmpty()) {
-                            finishFragment();
-                        } else {
-                            listAdapter.clearSelected();
-                        }
+                    case MENU_SAVE:
+                        saveSelected(chosen);
+                        break;
+                    case MENU_COPY:
+                        copySelected(chosen, owner);
+                        break;
+                    case MENU_SHARE:
+                        shareSelected(chosen, owner);
                         break;
                     case MENU_DELETE:
-                        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-                        builder.setMessage(getString(selectedItems.size() > 1 ? R.string.DeleteProxyMultiConfirm : R.string.DeleteProxyConfirm));
-                        builder.setNegativeButton(getString(R.string.Cancel), null);
-                        builder.setTitle(getString(R.string.DeleteProxyTitle));
-                        builder.setPositiveButton(getString(R.string.Delete), (dialog, which) -> {
-                            for (SharedConfig.ProxyInfo info : selectedItems) {
-                                SharedConfig.deleteProxy(info);
-                            }
-                            if (SharedConfig.currentProxy == null) {
-                                useProxySettings = false;
-                            }
-                            NotificationCenter.getGlobalInstance().removeObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
-                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
-                            NotificationCenter.getGlobalInstance().addWeakObserver(ProxyListActivity.this, NotificationCenter.proxySettingsChanged);
-                            updateRows(true);
-                            if (listAdapter != null) {
-                                if (SharedConfig.currentProxy == null) {
-                                    commonAdapter.notifyItemChanged(useProxyRow, ListAdapter.PAYLOAD_CHECKED_CHANGED);
-                                }
-                                listAdapter.clearSelected();
-                            }
-                            refreshTabs();
-                            forEachListPage(ProxyListPage::rebuild); // a deleted proxy may be in a list of one's own too
-                        });
-                        AlertDialog dialog = builder.create();
-                        showDialog(dialog);
-                        TextView button = (TextView) dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-                        if (button != null) {
-                            ThemeBind.textColor(button, Theme.key_text_RedBold);
-                        }
+                        deleteSelected(chosen);
                         break;
-                    case MENU_ADD_TO_LIST: {
-                        final List<SharedConfig.ProxyInfo> chosen = new ArrayList<>(selectedItems);
-                        ProxyRowMenu.chooseList(ProxyListActivity.this, null, list -> {
-                            ProxyRowMenu.added(ProxyListActivity.this, chosen, list);
-                            if (listAdapter != null) {
-                                listAdapter.clearSelected();
-                            }
-                        });
-                        break;
-                    }
-                    case MENU_SHARE:
-                        StringBuilder links = new StringBuilder();
-                        for (SharedConfig.ProxyInfo info : selectedItems) {
-                            if (links.length() > 0) {
-                                links.append("\n\n");
-                            }
-                            // Proxy Lists (R139): with its name, as the proxy menu's Share does (SPEC §2)
-                            links.append(ProxyListsController.linkWithName(info, ProxyListsController.displayName(info, null)));
-                        }
-
-                        Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                        shareIntent.setType("text/plain");
-                        shareIntent.putExtra(Intent.EXTRA_TEXT, links.toString());
-                        Intent chooserIntent = Intent.createChooser(shareIntent, getString(selectedItems.size() > 1 ? R.string.ShareLinks : R.string.ShareLink));
-                        chooserIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        context.startActivity(chooserIntent);
-
-                        if (listAdapter != null) {
-                            listAdapter.clearSelected();
-                        }
+                    case MENU_MORE:
+                        showSelectionMore(chosen, owner);
                         break;
                 }
             }
@@ -775,7 +772,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     @Override
     public boolean onBackPressed(boolean invoked) {
         if (!selectedItems.isEmpty()) {
-            if (invoked) listAdapter.clearSelected();
+            if (invoked) clearSelection();
             return false;
         }
         return super.onBackPressed(invoked);
@@ -931,7 +928,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public View createView(int viewType) {
             final View page = viewType == PAGE_MY
                     ? new MyProxiesPage(context)
-                    : new ProxyListPage(context, ProxyListActivity.this, ProxyListActivity.this::connectTo);
+                    : new ProxyListPage(context, ProxyListActivity.this, pageDelegate);
             glassEngine.addScrolledView((RecyclerListView) pageList(page));
             pageThemes.put(page, ThemeBind.generation());
             return page;
@@ -1498,8 +1495,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             final int shownPosition = viewPager != null ? viewPager.getCurrentPosition() : 0;
             final String shownListId = shownPosition > 0 && shownPosition - 1 < pageLists.size() ? pageLists.get(shownPosition - 1) : null;
             final boolean changed = collectPages();
-            if (changed && !selectedItems.isEmpty() && listAdapter != null) {
-                listAdapter.clearSelected(); // My Proxies' rows move between the screen and its tab
+            if (!selectedItems.isEmpty()) {
+                // Round 13: a deleted proxy leaves the selection; a removed list (or a new one) ends it.
+                if (changed) {
+                    clearSelection();
+                } else if (selectedItems.retainAll(SharedConfig.proxyList)) {
+                    if (selectedItems.isEmpty()) {
+                        clearSelection();
+                    } else {
+                        selectionChanged();
+                    }
+                }
             }
             updateRows(true);
             if (changed) {
@@ -1561,6 +1567,144 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ selection (round 13: every tab)
+
+    private boolean isSelecting(String owner) {
+        return !selectedItems.isEmpty() && TextUtils.equals(owner, selectionOwner);
+    }
+
+    /** Selects the proxy, or unselects it, in that tab; a selection in another tab ends first. */
+    private void toggleSelection(String owner, SharedConfig.ProxyInfo info) {
+        if (info == null || owner == null) {
+            return;
+        }
+        if (!selectedItems.isEmpty() && !TextUtils.equals(owner, selectionOwner)) {
+            clearSelection();
+        }
+        selectionOwner = owner;
+        if (!selectedItems.remove(info)) {
+            selectedItems.add(info);
+        }
+        selectionChanged();
+    }
+
+    private void clearSelection() {
+        if (selectedItems.isEmpty() && selectionOwner == null) {
+            return;
+        }
+        selectedItems.clear();
+        selectionChanged();
+        selectionOwner = null;
+    }
+
+    /** The action bar and the rows of the tab follow the selection. */
+    private void selectionChanged() {
+        final int count = selectedItems.size();
+        final boolean shown = simpleActionBar.isActionModeShowed();
+        if (count > 0) {
+            if (saveMenuItem != null) {
+                saveMenuItem.setVisibility(ListMerger.MY_PROXIES.equals(selectionOwner) ? View.GONE : View.VISIBLE);
+            }
+            simpleActionBar.setActionModeCount(count, shown);
+            if (!shown) {
+                simpleActionBar.showActionMode();
+            }
+        } else if (shown) {
+            simpleActionBar.hideActionMode();
+        }
+        if (listAdapter != null) {
+            listAdapter.selectionChanged();
+        }
+        forEachListPage(ProxyListPage::updateSelection);
+    }
+
+    /** The list a selection's proxies are named after (their names in it); null in My Proxies. */
+    private static String namesFrom(String owner) {
+        return ListMerger.MY_PROXIES.equals(owner) ? null : owner;
+    }
+
+    private void saveSelected(List<SharedConfig.ProxyInfo> chosen) {
+        final int saved = ProxyListsController.saveToMyProxies(chosen);
+        clearSelection();
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, saved > 0
+                ? LocaleController.formatPluralString("ProxyListSavedToMyCount", saved)
+                : getString(R.string.ProxyListAlreadyInMy)).show();
+    }
+
+    private void copySelected(List<SharedConfig.ProxyInfo> chosen, String owner) {
+        if (AndroidUtilities.addToClipboard(ProxyListsController.linksText(chosen, namesFrom(owner)))) {
+            if (chosen.size() == 1) {
+                BulletinFactory.of(this).createCopyLinkBulletin().show();
+            } else {
+                BulletinFactory.of(this).createCopyBulletin(LocaleController.formatPluralString("ProxyListLinksCopied", chosen.size())).show();
+            }
+        }
+        clearSelection();
+    }
+
+    private void shareSelected(List<SharedConfig.ProxyInfo> chosen, String owner) {
+        final Context context = getParentActivity();
+        clearSelection();
+        if (context == null) {
+            return;
+        }
+        // With their names, as a proxy's own Share does (R139, SPEC §2).
+        final Intent shareIntent = new Intent(Intent.ACTION_SEND);
+        shareIntent.setType("text/plain");
+        shareIntent.putExtra(Intent.EXTRA_TEXT, ProxyListsController.linksText(chosen, namesFrom(owner)));
+        final Intent chooserIntent = Intent.createChooser(shareIntent, getString(chosen.size() > 1 ? R.string.ShareLinks : R.string.ShareLink));
+        chooserIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(chooserIntent);
+    }
+
+    /**
+     * Delete of a selection, with one Undo for all (as a proxy's own Delete, round 12). The proxy in use stays: its
+     * menu has no Delete either.
+     */
+    private void deleteSelected(List<SharedConfig.ProxyInfo> chosen) {
+        boolean inUse = false;
+        for (SharedConfig.ProxyInfo info : chosen) {
+            if (info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
+                inUse = true;
+            }
+        }
+        final List<ProxyListsController.Deleted> deleted = ProxyListsController.deleteProxies(chosen);
+        clearSelection();
+        if (deleted.isEmpty()) {
+            BulletinFactory.of(this).createErrorBulletin(getString(R.string.ProxyListInUseNotDeleted)).show();
+            return;
+        }
+        boolean keptOut = false;
+        for (ProxyListsController.Deleted d : deleted) {
+            keptOut |= d.keptOutOfLists();
+        }
+        final String title = deleted.size() == 1 ? getString(R.string.ProxyListProxyDeleted)
+                : LocaleController.formatPluralString("ProxyListProxiesDeleted", deleted.size());
+        final String subtitle = inUse ? getString(R.string.ProxyListInUseKept)
+                : keptOut ? getString(deleted.size() == 1 ? R.string.ProxyListProxyDeletedInfo : R.string.ProxyListProxiesDeletedInfo) : null;
+        BulletinFactory.of(this).createUndoBulletin(title, subtitle, () -> ProxyListsController.undoDeletes(deleted), null).show();
+    }
+
+    /** The selection's "more" menu: Check Now, and Add to List. */
+    private void showSelectionMore(List<SharedConfig.ProxyInfo> chosen, String owner) {
+        if (getParentActivity() == null || moreMenuItem == null) {
+            return;
+        }
+        ItemOptions.makeOptions(this, moreMenuItem)
+                .add(R.drawable.msg_speed, getString(R.string.ProxyListCheckNow), () -> {
+                    for (SharedConfig.ProxyInfo info : chosen) {
+                        ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, true);
+                    }
+                    clearSelection(); // their rows say "Checking..." until they answer
+                })
+                .add(R.drawable.msg_addfolder, getString(R.string.ProxyListAddToList), () ->
+                        ProxyRowMenu.chooseList(this, namesFrom(owner), list -> {
+                            ProxyRowMenu.added(this, chosen, list);
+                            clearSelection();
+                        }))
+                .show();
     }
 
     // ------------------------------------------------------------------ Auto-switch (round 12)
@@ -1791,38 +1935,23 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             setHasStableIds(true);
         }
 
+        /** My Proxies' row at this position, selected or unselected (round 13: the same selection as the lists'). */
         public void toggleSelected(int position) {
             if (position < proxyStartRow || position >= proxyEndRow) {
                 return;
             }
-            SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
-            if (selectedItems.contains(info)) {
-                selectedItems.remove(info);
-            } else {
-                selectedItems.add(info);
-            }
-            notifyItemChanged(position, PAYLOAD_SELECTION_CHANGED);
-            checkActionMode();
+            toggleSelection(ListMerger.MY_PROXIES, proxyList.get(position - proxyStartRow));
         }
 
         public void clearSelected() {
-            selectedItems.clear();
-            notifyItemRangeChanged(proxyStartRow, proxyEndRow - proxyStartRow, PAYLOAD_SELECTION_CHANGED);
-            checkActionMode();
+            clearSelection();
         }
 
-        private void checkActionMode() {
-            int selectedCount = selectedItems.size();
-            boolean actionModeShowed = simpleActionBar.isActionModeShowed();
-            if (selectedCount > 0) {
-                simpleActionBar.setActionModeCount(selectedCount, actionModeShowed);
-                if (!actionModeShowed) {
-                    simpleActionBar.showActionMode();
-                    notifyItemRangeChanged(proxyStartRow, proxyEndRow - proxyStartRow, PAYLOAD_SELECTION_MODE_CHANGED);
-                }
-            } else if (actionModeShowed) {
-                simpleActionBar.hideActionMode();
+        /** The selection or its mode changed: My Proxies' rows follow. */
+        void selectionChanged() {
+            if (proxyStartRow >= 0 && proxyEndRow > proxyStartRow) {
                 notifyItemRangeChanged(proxyStartRow, proxyEndRow - proxyStartRow, PAYLOAD_SELECTION_MODE_CHANGED);
+                notifyItemRangeChanged(proxyStartRow, proxyEndRow - proxyStartRow, PAYLOAD_SELECTION_CHANGED);
             }
         }
 
@@ -1875,8 +2004,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     cell.setProxy(info);
                     cell.updateStatus(); // a rebound row (another proxy, or a new name: "address · status") is not attached again
                     cell.setChecked(SharedConfig.currentProxy == info);
-                    cell.setItemSelected(selectedItems.contains(proxyList.get(position - proxyStartRow)), false);
-                    cell.setSelectionEnabled(!selectedItems.isEmpty(), false);
+                    final boolean selecting = isSelecting(ListMerger.MY_PROXIES);
+                    cell.setItemSelected(selecting && selectedItems.contains(proxyList.get(position - proxyStartRow)), false);
+                    cell.setSelectionEnabled(selecting, false);
                     break;
                 }
             }
@@ -1888,10 +2018,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (holder.getItemViewType() == VIEW_TYPE_PROXY_DETAIL && !payloads.isEmpty()) {
                 TextDetailProxyCell cell = (TextDetailProxyCell) holder.itemView;
                 if (payloads.contains(PAYLOAD_SELECTION_CHANGED)) {
-                    cell.setItemSelected(selectedItems.contains(proxyList.get(position - proxyStartRow)), true);
+                    cell.setItemSelected(isSelecting(ListMerger.MY_PROXIES) && selectedItems.contains(proxyList.get(position - proxyStartRow)), true);
                 }
                 if (payloads.contains(PAYLOAD_SELECTION_MODE_CHANGED)) {
-                    cell.setSelectionEnabled(!selectedItems.isEmpty(), true);
+                    cell.setSelectionEnabled(isSelecting(ListMerger.MY_PROXIES), true);
                 }
             } else {
                 super.onBindViewHolder(holder, position, payloads);

@@ -110,6 +110,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, long[]> unstoredFailures = new HashMap<>();
     private final Runnable retryPoll = this::dispatchRetries;
     private boolean retryPollScheduled;
+    /** Round 13, "Check Now": who waits for a proxy's next final answer (its ping, or -1 for none). */
+    private final Map<String, List<Utilities.Callback<Long>>> answerWaiters = new HashMap<>();
     /** How many checks of a proxy finished with an answer, and whether the last one was a success (in memory). */
     private final Map<String, Long> resultCounts = new HashMap<>();
     private final Map<String, Boolean> lastResults = new HashMap<>();
@@ -239,10 +241,51 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
     }
 
-    /** "Update" on a list's card: its proxies are checked again now, whatever the age of their results. */
+    /** "Test All" on a list's card (round 13): its proxies are checked again now, whatever the age of their results. */
     public void recheck(List<SharedConfig.ProxyInfo> proxies) {
         for (int i = 0; i < proxies.size(); i++) {
             request(proxies.get(i), CheckQueue.Priority.SWEEP, true);
+        }
+    }
+
+    /** After "Update": the list's new proxies, and those whose result is older than 15 minutes. */
+    public void checkStale(List<SharedConfig.ProxyInfo> proxies) {
+        for (int i = 0; i < proxies.size(); i++) {
+            request(proxies.get(i), CheckQueue.Priority.SWEEP, false);
+        }
+    }
+
+    /**
+     * "Check Now" in a proxy's menu (round 13): checked again at once, ahead of a sweep; onAnswer gets its final answer
+     * (the ping, or -1 when it failed or gave none), after a second try if it needs one.
+     */
+    public void checkNow(SharedConfig.ProxyInfo info, Utilities.Callback<Long> onAnswer) {
+        if (info == null || info.settings == null) {
+            return;
+        }
+        if (onAnswer != null) {
+            final String id = ProxyListsStore.identity(info.settings);
+            List<Utilities.Callback<Long>> waiters = answerWaiters.get(id);
+            if (waiters == null) {
+                answerWaiters.put(id, waiters = new ArrayList<>(1));
+            }
+            waiters.add(onAnswer);
+        }
+        if (!request(info, CheckQueue.Priority.VISIBLE, true)) {
+            answered(ProxyListsStore.identity(info.settings), -1); // it could not be checked
+        }
+    }
+
+    private void answered(String id, long time) {
+        final List<Utilities.Callback<Long>> waiters = answerWaiters.remove(id);
+        if (waiters != null) {
+            for (Utilities.Callback<Long> w : waiters) {
+                try {
+                    w.run(time);
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+            }
         }
     }
 
@@ -258,10 +301,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                     info.checking = false; // dropped before it started
                 }
                 secondTries.remove(e.getKey());
+                answerWaiters.remove(e.getKey()); // the screen that waited for it is gone
                 it.remove();
             }
         }
         // Second tries that never got their chance: nothing is stored, the rows show what they showed before.
+        answerWaiters.keySet().removeAll(retries.keySet());
         for (Retry r : retries.values()) {
             for (SharedConfig.ProxyInfo info : r.infos) {
                 info.checking = false;
@@ -351,6 +396,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             secondTries.remove(id);
             failoverWanted.remove(id);
             queue.finished(id);
+            answered(id, -1);
             if (infos != null) {
                 for (SharedConfig.ProxyInfo info : infos) {
                     info.checking = false;
@@ -390,6 +436,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             countResult(id, true);
             store(id, nowWall, time);
             apply(infos, time);
+            answered(id, time);
             dispatchRetries(); // the network works: second tries may go
         } else if (priority != CheckQueue.Priority.FAILOVER && !secondTry && !knownToFail(id) && infos != null && !infos.isEmpty()) {
             // Round 12: it did not fail before. One more try first, a little later and once the network has shown it
@@ -404,12 +451,14 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             unstoredFailures.put(id, new long[]{nowWall, SystemClock.elapsedRealtime()});
             countResult(id, false);
             apply(infos, -1);
+            answered(id, -1);
         } else {
             FileLog.d("proxy lists: check " + tag(id) + " failed" + (secondTry ? " again" : ""));
             unstoredFailures.remove(id);
             countResult(id, false);
             store(id, nowWall, -1);
             apply(infos, -1);
+            answered(id, -1);
         }
         pump();
     }
@@ -514,6 +563,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         queue.finished(id);
         FileLog.d("proxy lists: no answer to a proxy check within " + WATCHDOG_MS + " ms");
+        answered(id, -1);
         if (infos != null) {
             for (SharedConfig.ProxyInfo info : infos) {
                 info.checking = false; // no result: the previous status stays, and no failure is counted

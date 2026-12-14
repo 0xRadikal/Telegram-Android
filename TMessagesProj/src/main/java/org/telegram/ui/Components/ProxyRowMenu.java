@@ -5,6 +5,7 @@ import static org.telegram.messenger.LocaleController.getString;
 import android.content.Context;
 import android.content.Intent;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -15,6 +16,7 @@ import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.ProxyCheckScheduler;
 import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.ProxyListsStore;
 import org.telegram.messenger.Utilities;
@@ -24,6 +26,7 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Cells.ProxyRowCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.ProxySettingsActivity;
 import org.telegram.utils.proxy.lists.Limits;
@@ -90,7 +93,7 @@ public final class ProxyRowMenu {
 
     /**
      * @param onPinChanged runs after Pin or Unpin (the list moves the row: a pinned one goes to the top), or null
-     * @param onSelect     My Proxies: "Select" starts Telegram's own selection mode with this row; null elsewhere
+     * @param onSelect     "Select": the tab's selection mode starts with this row (round 13: every tab); null: none
      */
     public static void show(BaseFragment fragment, View row, SharedConfig.ProxyInfo info, String listId, Runnable connect,
                             Runnable onPinChanged, Runnable onSelect) {
@@ -100,9 +103,19 @@ public final class ProxyRowMenu {
         final String name = ProxyListsController.displayName(info, listId);
         final boolean pinned = ProxyListsController.isPinned(info);
         final boolean current = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
+        final boolean inMyProxies = ListMerger.MY_PROXIES.equals(listId);
         rowOptions(fragment, row)
                 .addIf(!current, R.drawable.msg_link, getString(R.string.ConnectingConnectProxy), connect)
-                .add(R.drawable.msg_edit, getString(R.string.Rename), () -> rename(fragment, info, name, listId))
+                // Round 13: this proxy alone, checked again now; the answer comes in a bulletin.
+                .add(R.drawable.msg_speed, getString(R.string.ProxyListCheckNow), () -> checkNow(fragment, info, name))
+                .addIf(onSelect != null, R.drawable.msg_select, getString(R.string.Select), onSelect)
+                .addGap()
+                // Round 13: kept in My Proxies too, so it stays when its list drops it.
+                .addIf(!inMyProxies && !ProxyListsController.isInMyProxies(info), R.drawable.msg_saved, getString(R.string.ProxyListSaveToMy), () -> {
+                    if (ProxyListsController.saveToMyProxies(java.util.Collections.singletonList(info)) > 0) {
+                        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, getString(R.string.ProxyListSavedToMy)).show();
+                    }
+                })
                 .add(pinned ? R.drawable.msg_unpin : R.drawable.msg_pin, getString(pinned ? R.string.ProxyListUnpin : R.string.ProxyListPin), () -> {
                     ProxyListsController.setPinned(info, !pinned);
                     if (onPinChanged != null) {
@@ -112,19 +125,39 @@ public final class ProxyRowMenu {
                         BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, getString(R.string.ProxyListPinned)).show();
                     }
                 })
+                .add(R.drawable.msg_edit, getString(R.string.Rename), () -> rename(fragment, info, name, listId))
                 .add(R.drawable.msg_addfolder, getString(R.string.ProxyListAddToList), () -> chooseList(fragment, listId, list -> added(fragment, java.util.Collections.singletonList(info), list)))
                 .addIf(ProxyListsController.isManual(ProxyListsStore.get().list(listId)), R.drawable.msg_remove, getString(R.string.ProxyListRemoveFromList),
                         () -> ProxyListsController.removeFromList(info, listId))
+                .addGap()
                 .add(R.drawable.msg_share, getString(R.string.ShareLink), () -> share(fragment, info, name))
                 .add(R.drawable.msg_copy, getString(R.string.CopyLink), () -> {
                     if (AndroidUtilities.addToClipboard(ProxyListsController.linkWithName(info, name))) {
                         BulletinFactory.of(fragment).createCopyLinkBulletin().show();
                     }
                 })
-                .addIf(onSelect != null, R.drawable.msg_select, getString(R.string.Select), onSelect)
                 // Round 12, the owner: "you can't delete a proxy". Any proxy but the one in use, with Undo.
+                .addGapIf(!current)
                 .addIf(!current, R.drawable.msg_delete, getString(R.string.Delete), true, () -> delete(fragment, info))
                 .show();
+    }
+
+    /**
+     * "Check Now" (round 13): the proxy is checked again at once, and a bulletin says how it answered, as the row's
+     * ping alone may not change. Nothing shows if the screen closed meanwhile.
+     */
+    public static void checkNow(BaseFragment fragment, SharedConfig.ProxyInfo info, String name) {
+        final String title = TextUtils.isEmpty(name) ? ProxyRowCell.address(info.settings) : name;
+        ProxyCheckScheduler.getInstance().checkNow(info, ms -> {
+            if (fragment.getParentActivity() == null || fragment.getFragmentView() == null) {
+                return;
+            }
+            if (ms != null && ms != -1) { // as the scheduler counts it: -1 is no answer, anything else a ping (0 too)
+                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, LocaleController.formatString(R.string.ProxyListCheckedOk, title, ms)).show();
+            } else {
+                BulletinFactory.of(fragment).createErrorBulletin(LocaleController.formatString(R.string.ProxyListCheckedNoAnswer, title)).show();
+            }
+        });
     }
 
     /** Deletes the proxy (from every list; a list with a source keeps it out of its updates), with Undo. */

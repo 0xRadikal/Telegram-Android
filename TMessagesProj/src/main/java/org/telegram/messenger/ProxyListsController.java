@@ -1312,6 +1312,34 @@ public final class ProxyListsController {
      * @return what Undo needs, or null if nothing was deleted
      */
     public static Deleted deleteProxy(SharedConfig.ProxyInfo info) {
+        final Deleted d = deleteOne(info);
+        if (d != null) {
+            SharedConfig.saveProxyList(); // reconcile() drops its memberships and metadata with it
+            notifyUpdated(null);
+        }
+        return d;
+    }
+
+    /**
+     * Round 13, Delete in the selection: several at once, with one save and one update of the screens. The proxy in
+     * use is left out (as in a proxy's menu). @return what Undo needs, one entry per proxy deleted
+     */
+    public static List<Deleted> deleteProxies(List<SharedConfig.ProxyInfo> infos) {
+        final List<Deleted> out = new ArrayList<>();
+        for (SharedConfig.ProxyInfo info : new ArrayList<>(infos)) {
+            final Deleted d = deleteOne(info);
+            if (d != null) {
+                out.add(d);
+            }
+        }
+        if (!out.isEmpty()) {
+            SharedConfig.saveProxyList();
+            notifyUpdated(null);
+        }
+        return out;
+    }
+
+    private static Deleted deleteOne(SharedConfig.ProxyInfo info) {
         if (info == null || info.settings == null || info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
             return null;
         }
@@ -1343,37 +1371,86 @@ public final class ProxyListsController {
             SharedConfig.deleteProxy(info); // Telegram's own: also forgets it as the chosen proxy; saves the list
         } else {
             SharedConfig.proxyList.remove(info);
-            SharedConfig.saveProxyList(); // reconcile() drops its memberships and metadata with it
         }
-        notifyUpdated(null);
         return d;
     }
 
     /** Undo of {@link #deleteProxy}: the proxy, its lists, its name, pin and checks come back. */
     public static void undoDelete(Deleted d) {
-        if (d == null) {
+        if (d != null) {
+            undoDeletes(java.util.Collections.singletonList(d));
+        }
+    }
+
+    /** Undo of {@link #deleteProxies}: each comes back to its place (the last deleted first). */
+    public static void undoDeletes(List<Deleted> deleted) {
+        if (deleted == null || deleted.isEmpty()) {
             return;
         }
         final ListsState s = ProxyListsStore.get();
-        if (!ProxyListsStore.proxiesById().containsKey(d.id)) {
-            SharedConfig.proxyList.add(Math.min(d.index, SharedConfig.proxyList.size()), d.info);
-        }
-        for (ListsState.Membership m : d.memberships) {
-            if (s.list(m.listId) != null && ProxyListsStore.membership(m.proxyId, m.listId) == null) {
-                s.memberships.add(m);
+        for (int i = deleted.size() - 1; i >= 0; i--) {
+            final Deleted d = deleted.get(i);
+            if (!ProxyListsStore.proxiesById().containsKey(d.id)) {
+                SharedConfig.proxyList.add(Math.min(d.index, SharedConfig.proxyList.size()), d.info);
             }
-        }
-        for (String listId : d.blockedIn) {
-            final ListsState.ListInfo l = s.list(listId);
-            if (l != null) {
-                l.deleted.remove(d.id);
+            for (ListsState.Membership m : d.memberships) {
+                if (s.list(m.listId) != null && ProxyListsStore.membership(m.proxyId, m.listId) == null) {
+                    s.memberships.add(m);
+                }
             }
-        }
-        if (d.meta != null && !s.proxies.containsKey(d.id)) {
-            s.proxies.put(d.id, d.meta);
+            for (String listId : d.blockedIn) {
+                final ListsState.ListInfo l = s.list(listId);
+                if (l != null) {
+                    l.deleted.remove(d.id);
+                }
+            }
+            if (d.meta != null && !s.proxies.containsKey(d.id)) {
+                s.proxies.put(d.id, d.meta);
+            }
         }
         SharedConfig.saveProxyList();
         notifyUpdated(null);
+    }
+
+    /** Whether the proxy is in My Proxies, the user's own (round 13: "Save to My Proxies" is offered otherwise). */
+    public static boolean isInMyProxies(SharedConfig.ProxyInfo info) {
+        return info != null && info.settings != null
+                && ProxyListsStore.membership(ProxyListsStore.identity(info.settings), ListMerger.MY_PROXIES) != null;
+    }
+
+    /**
+     * "Save to My Proxies" (round 13): the proxies join My Proxies as well, so they stay when their lists drop them.
+     * @return how many were not in My Proxies yet
+     */
+    public static int saveToMyProxies(List<SharedConfig.ProxyInfo> infos) {
+        int saved = 0;
+        for (SharedConfig.ProxyInfo info : infos) {
+            if (info == null || info.settings == null || !SharedConfig.proxyList.contains(info)) {
+                continue;
+            }
+            final String id = ProxyListsStore.identity(info.settings);
+            if (ProxyListsStore.membership(id, ListMerger.MY_PROXIES) == null) {
+                ProxyListsStore.addMembership(id, ListMerger.MY_PROXIES);
+                saved++;
+            }
+        }
+        if (saved > 0) {
+            ProxyListsStore.save();
+            notifyUpdated(ListMerger.MY_PROXIES);
+        }
+        return saved;
+    }
+
+    /** The proxies' links, with their names (SPEC §2), one per paragraph: Copy and Share of a selection. */
+    public static String linksText(List<SharedConfig.ProxyInfo> infos, String listId) {
+        final StringBuilder links = new StringBuilder();
+        for (SharedConfig.ProxyInfo info : infos) {
+            if (links.length() > 0) {
+                links.append("\n\n");
+            }
+            links.append(linkWithName(info, displayName(info, listId)));
+        }
+        return links.toString();
     }
 
     /** Proxies deleted from a list that its updates keep out (round 12). */
@@ -1414,9 +1491,8 @@ public final class ProxyListsController {
         final Set<String> before = new HashSet<>(ProxyListsStore.membersOf(listId));
         final boolean started = getInstance().updateList(listId, true, (l, problem, notModified) -> {
             if (problem == null) {
-                // Round 12: proxies are no longer checked again each time the screen opens; Update is how the user
-                // gets their state now.
-                ProxyCheckScheduler.getInstance().recheck(members(l.id));
+                // Its new proxies, and those not checked for 15 minutes (round 13: "Test All" checks them all again).
+                ProxyCheckScheduler.getInstance().checkStale(members(l.id));
             }
             if (problem != null) {
                 bulletin(Bulletin.TYPE_ERROR, failureText(false, problem));
