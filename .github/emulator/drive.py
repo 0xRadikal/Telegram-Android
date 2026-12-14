@@ -839,7 +839,9 @@ def scenario_ui(state, lc):
     tap_tab('Raydikalx Top 100', name='21-no-list-tab')
     page_to_top()
     screenshot('21-list-tab')
-    t = expect_texts(found, ['proxies', 'online', 'githubusercontent.com', 'updated', 'Update', 'Test All', 'Share', 'Sort: ', 'to the fastest'])
+    t = expect_texts(found, ['proxies', 'online', 'githubusercontent.com', 'updated', 'Update', 'Test All', 'Share', 'to the fastest'])
+    # Round 13: the Sort pill says "By speed" and is described "Sort: By speed" (a node shows its text first).
+    found['Sort pill'] = any((n['desc'] or '').startswith('Sort: ') for n in ui_nodes())
     r['card_stats'] = next((x for x in t if 'proxies' in x and 'online' in x), None)
     r['card_source'] = next((x for x in t if 'githubusercontent.com' in x), None)
     # R136: the host, then when it was updated, whole (a long host gives way at its start, never the time)
