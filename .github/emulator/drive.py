@@ -153,6 +153,7 @@ def ui_nodes():
                     continue
                 nodes.append({'text': n.get('text', ''), 'desc': n.get('content-desc', ''), 'cls': n.get('class', ''),
                               'clickable': n.get('clickable') == 'true', 'checked': n.get('checked') == 'true',
+                              'enabled': n.get('enabled') != 'false',
                               'selected': n.get('selected') == 'true', 'b': tuple(int(v) for v in m.groups())})
             return nodes
         log('ui dump failed, attempt', attempt + 1)
@@ -786,7 +787,7 @@ def scenario_ui(state, lc):
     tap_tab('Raydikalx Top 100', name='21-no-list-tab')
     page_to_top()
     screenshot('21-list-tab')
-    t = expect_texts(found, ['proxies', 'online', 'githubusercontent.com', 'updated', 'Update', 'Share', 'Sort', 'to the fastest'])
+    t = expect_texts(found, ['proxies', 'online', 'githubusercontent.com', 'updated', 'Update', 'Test All', 'Share', 'Sort: ', 'to the fastest'])
     r['card_stats'] = next((x for x in t if 'proxies' in x and 'online' in x), None)
     r['card_source'] = next((x for x in t if 'githubusercontent.com' in x), None)
     # R136: the host, then when it was updated, whole (a long host gives way at its start, never the time)
@@ -811,14 +812,14 @@ def scenario_ui(state, lc):
         r['first_row_after_connect'] = first
         found['proxy in use first'] = bool(first) and first.endswith('Connected')
         screenshot('22b-in-use-first')
-    if tap_label('Sort', attempts=2, exact=True) is not None:
+    if tap_label('Sort: By speed', 'Sort: List order', attempts=2, exact=True) is not None:  # round 13: the pill
         time.sleep(1.2)
         screenshot('23-sort-menu')
         expect_texts(found, ['By speed', 'List order'])
         if tap_label('List order', attempts=2, exact=True) is not None:
             time.sleep(1.5)
             screenshot('23b-list-order')
-            r['sort_desc_after'] = next((n['desc'] for n in ui_nodes() if (n['text'] or '') == 'Sort'), None)
+            r['sort_desc_after'] = next((n['desc'] for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None)
     if tap_label('Share', attempts=2, exact=True) is not None:
         time.sleep(1.2)
         screenshot('24-share-menu')
@@ -1211,8 +1212,8 @@ def scenario_perf(state, lc):
 
 
 def first_page_proxy_row(nodes):
-    """The first proxy row with an address for its title under a list's card (below its Sort button)."""
-    top = next((n['b'][3] for n in nodes if (n['text'] or '') == 'Sort'), 0)
+    """The first proxy row with an address for its title under a list's card (below the Sort pill, round 13)."""
+    top = next((n['b'][3] for n in nodes if (n['desc'] or '').startswith('Sort: ')), 0)
     return next((n for n in nodes if ADDR_RX.match((n['text'] or '').strip()) and n['b'][1] > top), None)
 
 
@@ -1272,6 +1273,10 @@ def scenario_manual(state, lc):
         r['my_menu_select'] = tap_label('Select', attempts=2, exact=True) is not None  # round 12: the row menu first
         time.sleep(1)
         screenshot('54-selection')
+        # Round 13: Add to List is in the selection's "more" menu.
+        if find(ui_nodes(), 'Add to List…', exact=True) is None:
+            tap_label('More options', attempts=2, exact=True)
+            time.sleep(1.2)
         action = find(ui_nodes(), 'Add to List…', exact=True)
         r['selection_action'] = action is not None
         if action is not None:
@@ -1766,6 +1771,26 @@ def scenario_rtl(state, lc):
         nodes = ui_nodes()
         my, p1 = tab_node(nodes, 'Perf list 1'), tab_node(nodes, 'Perf list 2')
         r['tabs_right_to_left'] = bool(my and p1 and p1['b'][0] < my['b'][0])
+        # Round 13 right to left: the row menu, and the selection (the checkbox at the right, the name moved left).
+        # "Select" is Telegram's own string, in Arabic here; it is the item under "Check Now" (ours, English).
+        swipe_up()
+        rows = visible_rows()
+        if rows:
+            r['rtl_name_x2'] = sorted({n['b'][2] for n in rows})
+            long_press(rows[0])
+            screenshot('63c-rtl-row-menu')
+            check = find(ui_nodes(), 'Check Now', exact=True)
+            if check is not None:
+                x, y = center(check)
+                shell(f'input tap {x} {y + int(48 * 2.75)}')
+                time.sleep(1.2)
+                tap_timed(rows[1]) if len(rows) > 1 else None
+                time.sleep(1)
+                screenshot('63d-rtl-selection')
+                r['rtl_name_x2_selecting'] = sorted({n['b'][2] for n in visible_rows()})
+                shell('input keyevent KEYCODE_BACK')
+                time.sleep(1.2)
+                r['rtl_name_x2_after'] = sorted({n['b'][2] for n in visible_rows()})
         swipe_page(to_next=True)
         r['rtl_swipe_selected'] = selected_tab(ui_nodes())
         screenshot('63b-rtl-next-tab')
@@ -1977,11 +2002,12 @@ def scenario_evidence(state, lc):
     while time.time() < end and card_checking() is not None:
         time.sleep(4)
     # (4) the list checked again, and the network gone for 20 s in the middle of it. Up to round 11 a restart after
-    # 2 minutes checked everything again; from round 12 nothing is checked again for 15 minutes, and Update does it.
+    # 2 minutes checked everything again; from round 12 nothing is checked again for 15 minutes, and Update did it;
+    # from round 13 Test All does (Update checks only the new and the stale ones).
     page_to_top()
     if NEW_UI[0]:
         t3 = device_ms()
-        tap_label('Update', attempts=2, exact=True)
+        tap_label('Test All', 'Update', attempts=2, exact=True)
     else:
         time.sleep(125)  # every result older than the 2 minutes they are reused for
         shell('input keyevent KEYCODE_BACK')
@@ -2045,12 +2071,12 @@ def scenario_evidence(state, lc):
 NEW_UI = [False]  # the build has round 12's screens (set by scenario round12 / evidence from what is on screen)
 
 
-def undo_now(shot):
+def undo_now(shot, title='Proxy deleted'):
     """Right after Delete: a picture of the bulletin, then its text and Undo from one screen read, and Undo at once.
     The bulletin stays 5 s; run 49175320708 waited for the text first and tapped Undo 6 s after Delete, too late."""
     screenshot(shot)
     nodes = ui_nodes()
-    seen = any((n['text'] or n['desc'] or '').strip() == 'Proxy deleted' for n in nodes)
+    seen = any((n['text'] or n['desc'] or '').strip() == title for n in nodes)
     undo = find(nodes, 'Undo', exact=True)
     if undo is not None:
         tap_timed(undo)
@@ -2281,6 +2307,216 @@ def scenario_pindrop(state, lc):
     return state
 
 
+def bar_item(nodes, desc):
+    """An item of the action bar (the selection's): its description, in the top tenth of the screen."""
+    return next((n for n in nodes if (n['desc'] or '') == desc and n['b'][3] <= SCREEN[1] * 0.1), None)
+
+
+def addr_of_identity(identity):
+    return ':'.join(key_of_identity(identity).split(':')[:2])
+
+
+def check_tag(identity):
+    """ProxyCheckScheduler.tag(id): Integer.toHexString(id.hashCode()), Java's String.hashCode over UTF-16 units."""
+    h = 0
+    for unit in identity.encode('utf-16-be').hex(' ', 2).split():
+        h = (31 * h + int(unit, 16)) & 0xFFFFFFFF
+    return format(h, 'x')
+
+
+def started_tags(lc, since):
+    """The tags of the checks the app's scheduler started since a device time."""
+    return {re.search(r'check ([0-9a-f]+) started', line).group(1) for _, line in lc.lines_since(since, SCHED_RX)}
+
+
+def scenario_round13(state, lc):
+    """Round 13, the owner's requests on ae2f02a: the card's Share as an icon at its corner; Update, Test All and Edit
+    (no Sort button); Sort as a pill above the proxies; in a proxy's menu Check Now (its answer in a bulletin), Select
+    and Save to My Proxies; a list's selection: Copy, Save, Delete with one Undo, and Check Now in "more"."""
+    r = {}
+    list_title = 'Raydikalx Top 100'
+    lst = the_list(state)
+    st = dump_state(read_prefs()[1], 'r13-start')
+    members, _ = list_members(st, lst['id'])
+    my_addrs = {addr_of_identity(i) for i in list_members(st, 'my')[0]}
+    tap_tab(list_title)
+    page_to_top()
+    time.sleep(1.5)
+    nodes = ui_nodes()
+    screenshot('70-card')
+    r['card_buttons'] = [x for x in ui_texts(nodes) if x in ('Update', 'Test All', 'Edit', 'Share', 'Sort')]
+    if 'Test All' in r['card_buttons']:
+        NEW_UI[0] = True  # round 13's card: round 12's screens are there too (for evidence, run after this one)
+    r['no_sort_button'] = not any((n['text'] or '').strip() == 'Sort' for n in nodes)
+    share = next((n for n in nodes if (n['desc'] or '') == 'Share' and not n['text']), None)
+    title = next((n for n in nodes if (n['text'] or '') == list_title and n['b'][1] > SCREEN[1] * 0.2), None)
+    r['share_icon'] = share['b'] if share else None
+    r['title'] = title['b'] if title else None
+    r['share_icon_by_title'] = bool(share and title and share['b'][0] > SCREEN[0] * 0.75 and share['b'][1] <= title['b'][3])
+    # Test All: every proxy of the list checked again, now. First what runs ends (the screen's sweep), so that each
+    # proxy's check after the tap is this one's.
+    end = time.time() + 150
+    while time.time() < end and card_checking() is not None:
+        time.sleep(4)
+    t0 = device_ms()
+    tap_label('Test All', attempts=2, exact=True)
+    time.sleep(2.5)
+    r['test_all_checking'] = card_checking()
+    screenshot('71-test-all')
+    end = time.time() + 180
+    while time.time() < end and card_checking() is not None:
+        time.sleep(4)
+    r['test_all_done'] = card_checking() is None
+    r['test_all_checks'] = sched_checks(lc, t0)
+    r['members'] = len(members)
+    tags = started_tags(lc, t0)
+    r['test_all_unchecked'] = [m for m in members if check_tag(m) not in tags]
+    # Sort: the pill above the proxies.
+    page_to_top()
+    nodes = ui_nodes()
+    pill = next((n for n in nodes if (n['desc'] or '').startswith('Sort: ')), None)
+    r['sort_pill'] = (pill or {}).get('desc')
+    r['proxies_header'] = any((n['text'] or '') == 'Proxies' for n in nodes)
+    if pill is not None:
+        tap_timed(pill)
+        time.sleep(1.3)
+        screenshot('72-sort-menu')
+        if tap_label('List order', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+        r['sort_pill_after'] = (next((n for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None) or {}).get('desc')
+        screenshot('72b-sort-list-order')
+        pill = next((n for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None)
+        if pill is not None:
+            tap_timed(pill)
+            time.sleep(1.3)
+            tap_label('By speed', attempts=2, exact=True)
+            time.sleep(1.5)
+    # A proxy's menu: Check Now, then Save to My Proxies (a proxy not in My Proxies yet).
+    swipe_up()
+    time.sleep(1)
+    cur = ':'.join(current_key().split(':')[:2])
+    cand = [n for n in visible_rows() if (n['text'] or '').strip() not in my_addrs | {cur}]
+    my_before = tab_count(tab_node(ui_nodes(), 'My Proxies'))
+    if len(cand) >= 4:
+        target = cand[0]
+        r['menu_target'] = target['text'].strip()
+        long_press(target)
+        screenshot('73-proxy-menu')
+        menu = texts_now()
+        r['menu'] = [x for x in menu if x in ('Connect Proxy', 'Check Now', 'Select', 'Save to My Proxies', 'Pin', 'Rename',
+                                              'Add to List…', 'Share Link', 'Copy Link', 'Delete')]
+        if tap_label('Check Now', attempts=2, exact=True) is not None:
+            r['check_now_bulletin'] = seen_soon(lambda x: ' answered in ' in x or x.startswith('No answer from'), 20)
+            screenshot('73b-check-now')
+        time.sleep(4)
+        n = next((x for x in visible_rows() if (x['text'] or '').strip() == r['menu_target']), None)
+        if n is not None:
+            long_press(n)
+            if tap_label('Save to My Proxies', attempts=2, exact=True) is not None:
+                r['saved_bulletin'] = seen_soon(lambda x: x == 'Saved to My Proxies', 4) is not None
+                time.sleep(2)
+            n = next((x for x in visible_rows() if (x['text'] or '').strip() == r['menu_target']), None)
+            if n is not None:  # saved: its menu has no Save any more
+                long_press(n)
+                r['menu_after_save'] = [x for x in texts_now() if x in ('Save to My Proxies', 'Check Now')]
+                shell('input keyevent KEYCODE_BACK')
+                time.sleep(1)
+        r['my_count'] = [my_before, tab_count(tab_node(ui_nodes(), 'My Proxies'))]
+        r['saved_to_my'] = my_before is not None and r['my_count'][1] == my_before + 1
+        # A selection in the list: Select from the menu, two more with a tap; Copy.
+        rows = [x for x in visible_rows() if (x['text'] or '').strip() != cur]
+        if len(rows) >= 3:
+            long_press(rows[0])
+            tap_label('Select', attempts=2, exact=True)
+            time.sleep(1)
+            tap_timed(rows[1])
+            time.sleep(0.6)
+            tap_timed(rows[2])
+            time.sleep(1)
+            screenshot('74-selection')
+            nodes = ui_nodes()
+            r['selection_bar'] = [d for d in ('Save to My Proxies', 'Copy Link', 'Share', 'Delete', 'More options') if bar_item(nodes, d)]
+            r['selection_count'] = next((x for x in ui_texts(nodes) if x == '3'), None)
+            # Every row's name moves aside for its checkbox (21dp -> 53dp from the left), also the rows RecyclerView
+            # kept just above the screen, which come back without a bind: a little scroll down brings them.
+            w, h = SCREEN
+            r['selection_name_x'] = sorted({n['b'][0] for n in visible_rows(nodes)})
+            shell(f'input swipe {w // 2} {int(h * 0.45)} {w // 2} {int(h * 0.6)} 400')
+            time.sleep(1.5)
+            screenshot('74b-selection-scrolled')
+            r['selection_name_x_scrolled'] = sorted({n['b'][0] for n in visible_rows()})
+            item = bar_item(ui_nodes(), 'Copy Link')
+            if item is not None:
+                tap_timed(item)
+                r['copied_bulletin'] = seen_soon(lambda x: x == '3 links copied', 4)
+            time.sleep(2)
+            r['name_x_after'] = sorted({n['b'][0] for n in visible_rows()})
+            # Delete two, with one Undo.
+            st0 = dump_state(read_prefs()[1], 'r13-before-delete')
+            before, _ = list_members(st0, lst['id'])
+            rows = [x for x in visible_rows() if (x['text'] or '').strip() != cur]
+            long_press(rows[1])
+            tap_label('Select', attempts=2, exact=True)
+            time.sleep(1)
+            tap_timed(rows[2])
+            time.sleep(1)
+            item = bar_item(ui_nodes(), 'Delete')
+            if item is not None:
+                tap_timed(item)
+                r['deleted_bulletin'], r['undo_tapped'] = undo_now('75-deleted-two', '2 proxies deleted')
+                time.sleep(2.5)
+            after, _ = list_members(dump_state(read_prefs()[1], 'r13-after-undo'), lst['id'])
+            r['undo_restored_both'] = len(after) == len(before) and set(after) == set(before)
+            # "More": Check Now for a selection.
+            rows = [x for x in visible_rows() if (x['text'] or '').strip() != cur]
+            long_press(rows[0])
+            tap_label('Select', attempts=2, exact=True)
+            time.sleep(1)
+            item = bar_item(ui_nodes(), 'More options')
+            if item is not None:
+                tap_timed(item)
+                time.sleep(1.2)
+                screenshot('76-selection-more')
+                r['more_menu'] = [x for x in texts_now() if x in ('Check Now', 'Add to List…')]
+                t1 = device_ms()
+                tap_label('Check Now', attempts=2, exact=True)
+                time.sleep(3)
+                r['more_check_started'] = sched_checks(lc, t1)
+                r['selection_ended'] = bar_item(ui_nodes(), 'More options') is None
+    # My Proxies: its selection has no Save (they are in My Proxies already).
+    tap_tab('My Proxies')
+    page_to_top()
+    my_row = first_my_proxy_row(ui_nodes())
+    if my_row is not None:
+        long_press(my_row)
+        if tap_label('Select', attempts=2, exact=True) is not None:
+            time.sleep(1)
+            nodes = ui_nodes()
+            screenshot('77-my-selection')
+            r['my_selection_bar'] = [d for d in ('Save to My Proxies', 'Copy Link', 'Share', 'Delete', 'More options') if bar_item(nodes, d)]
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(1)
+            r['my_selection_back'] = bar_item(ui_nodes(), 'Copy Link') is None
+    flags = [r.get('no_sort_button'), r.get('share_icon_by_title'), r.get('test_all_checking') is not None,
+             r.get('test_all_done'), len(members) > 0 and r.get('test_all_unchecked') == [], r.get('proxies_header'),
+             r.get('sort_pill') == 'Sort: By speed', r.get('sort_pill_after') == 'Sort: List order',
+             r.get('check_now_bulletin') is not None, r.get('saved_bulletin'), r.get('saved_to_my'),
+             r.get('menu_after_save') == ['Check Now'], r.get('copied_bulletin') is not None,
+             r.get('deleted_bulletin'), r.get('undo_tapped'), r.get('undo_restored_both'),
+             (r.get('more_check_started') or 0) > 0, r.get('selection_ended'), r.get('my_selection_back')]
+    shifted = lambda xs: bool(xs) and all(x >= 120 for x in xs)  # pixel_5, 440 dpi: 53dp = 146 px; 21dp = 58 px
+    flags += [shifted(r.get('selection_name_x')), shifted(r.get('selection_name_x_scrolled')),
+              bool(r.get('name_x_after')) and all(x < 100 for x in r['name_x_after'])]
+    flags.append(sorted(r.get('card_buttons') or []) == ['Edit', 'Share', 'Test All', 'Update'])
+    flags.append(set(r.get('menu') or []) >= {'Check Now', 'Select', 'Save to My Proxies', 'Delete'})
+    flags.append(r.get('selection_bar') == ['Save to My Proxies', 'Copy Link', 'Share', 'Delete', 'More options'])
+    flags.append(r.get('more_menu') == ['Check Now', 'Add to List…'])
+    flags.append(r.get('my_selection_bar') == ['Copy Link', 'Share', 'Delete', 'More options'])
+    r['flags'] = flags
+    step('round13', ok=all(f is True for f in flags), **r)
+    return state
+
+
 def set_rotation_timeout_index(index):
     """Auto-switch's timeout (0 = 5 s) in userconfing.xml, with the app stopped (it keeps its prefs in memory)."""
     shell(f'am force-stop {PKG}')
@@ -2488,6 +2724,8 @@ def main():
             state = scenario_presshold(state, lc)
         if 'tapanim' in SCENARIOS:
             state = scenario_tapanim(state, lc)
+        if 'round13' in SCENARIOS:
+            state = scenario_round13(state, lc)
         if 'round12' in SCENARIOS:
             state = scenario_round12(state, lc)
         if 'evidence' in SCENARIOS:
