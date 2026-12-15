@@ -68,7 +68,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return local;
     }
 
-    private final CheckQueue queue = new CheckQueue(engineMode() ? CheckQueue.MAX_IN_FLIGHT_ENGINE : CheckQueue.MAX_IN_FLIGHT);
+    // Round 15: with the engine, failover and Check Now have a few slots of their own beyond the background's.
+    private final CheckQueue queue = engineMode()
+            ? new CheckQueue(CheckQueue.MAX_IN_FLIGHT_ENGINE, CheckQueue.URGENT_EXTRA_ENGINE)
+            : new CheckQueue(CheckQueue.MAX_IN_FLIGHT);
     /**
      * Proxies are checked once per identity. Editing can leave two ProxyInfo objects with the same settings; both
      * get the result, as both did before (otherwise one would show "checking" for ever).
@@ -143,7 +146,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     };
 
     private ProxyCheckScheduler() {
-        FileLog.d("proxy lists: up to " + queue.maxInFlight() + " checks at once");
+        FileLog.d("proxy lists: up to " + queue.maxInFlight() + " checks at once, " + queue.urgentExtra() + " more for failover and Check Now");
         for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
             NotificationCenter.getInstance(i).addObserver(this, NotificationCenter.didUpdateConnectionState);
         }
@@ -285,7 +288,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     }
 
     /**
-     * "Check Now" in a proxy's menu (round 13): checked again at once, ahead of a sweep; onAnswer gets its final answer
+     * "Check Now" in a proxy's menu (round 13): checked again at once, ahead of a sweep, and with the engine even while
+     * background checks hold every slot (round 15: CheckQueue.Priority.USER); onAnswer gets its final answer
      * (the ping, or -1 when it failed or gave none), after a second try if it needs one.
      */
     public void checkNow(SharedConfig.ProxyInfo info, Utilities.Callback<Long> onAnswer) {
@@ -302,7 +306,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         checkNowPending.add(id);
         inPlace.add(id);
-        if (!request(info, CheckQueue.Priority.VISIBLE, true)) {
+        if (!request(info, CheckQueue.Priority.USER, true)) {
             answered(id, -1); // it could not be checked
         }
     }
@@ -329,6 +333,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** The proxy screen closed: what it asked for and has not started yet is dropped (running checks finish). */
     public void cancelScreenChecks() {
         lastSweepAt = 0; // the next visit looks at every proxy's age again
+        queue.cancel(CheckQueue.Priority.USER);
         queue.cancel(CheckQueue.Priority.VISIBLE);
         queue.cancel(CheckQueue.Priority.SWEEP);
         for (Iterator<Map.Entry<String, List<SharedConfig.ProxyInfo>>> it = pending.entrySet().iterator(); it.hasNext(); ) {

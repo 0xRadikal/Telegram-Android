@@ -75,6 +75,47 @@ public class CheckQueueTest {
         assertEquals(4, new CheckQueue().maxInFlight());                                        // without the engine
     }
 
+    @Test public void checkNowAndFailoverDoNotWaitForBackgroundChecks() {
+        // Round 15: eight background checks of dead proxies hold every slot for 10 s each; the user's Check Now and
+        // failover start at once in the engine's extra slots, and rows on screen still wait.
+        CheckQueue q = new CheckQueue(CheckQueue.MAX_IN_FLIGHT_ENGINE, CheckQueue.URGENT_EXTRA_ENGINE);
+        for (int i = 0; i < 8; i++) q.request("dead" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true);
+        assertEquals(8, q.dispatch().size());
+        q.request("row", false, CheckQueue.Priority.VISIBLE, NOW, 0, true);
+        q.request("mine", false, CheckQueue.Priority.USER, NOW, 0, true);
+        assertEquals(Collections.singletonList("mine"), q.dispatch());
+        for (int i = 0; i < 4; i++) q.request("fo" + i, false, CheckQueue.Priority.FAILOVER, NOW, 0, true);
+        assertEquals(Arrays.asList("fo0", "fo1", "fo2"), q.dispatch());   // 12 at most: 8 + 4
+        assertEquals(12, q.runningCount());
+        q.finished("dead0");
+        assertEquals(Collections.singletonList("fo3"), q.dispatch());     // a freed slot: failover first
+        q.finished("dead1");
+        assertEquals(Collections.emptyList(), q.dispatch());              // 11 running: the row waits for 8
+        for (int i = 2; i < 6; i++) q.finished("dead" + i);
+        assertEquals(Collections.singletonList("row"), q.dispatch());
+    }
+
+    @Test public void withoutTheEngineCheckNowWaitsItsTurnFirst() {
+        // tgnet's own queue holds whatever goes beyond 4: no extra slots, but Check Now goes before rows and sweeps.
+        CheckQueue q = new CheckQueue(CheckQueue.MAX_IN_FLIGHT);
+        for (int i = 0; i < 4; i++) q.request("s" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true);
+        q.dispatch();
+        q.request("row", false, CheckQueue.Priority.VISIBLE, NOW, 0, true);
+        q.request("mine", false, CheckQueue.Priority.USER, NOW, 0, true);
+        q.request("fo", false, CheckQueue.Priority.FAILOVER, NOW, 0, true);
+        assertEquals(Collections.emptyList(), q.dispatch());
+        q.finished("s0");
+        assertEquals(Collections.singletonList("fo"), q.dispatch());
+        q.finished("s1");
+        assertEquals(Collections.singletonList("mine"), q.dispatch());
+        q.finished("s2");
+        assertEquals(Collections.singletonList("row"), q.dispatch());
+    }
+
+    @Test(expected = IllegalArgumentException.class) public void negativeExtraIsRefused() {
+        new CheckQueue(8, -1);
+    }
+
     @Test(expected = IllegalArgumentException.class) public void aLimitBelowOneIsRefused() {
         new CheckQueue(0);
     }

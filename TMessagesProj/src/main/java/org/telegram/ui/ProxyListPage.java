@@ -632,7 +632,13 @@ public class ProxyListPage extends FrameLayout {
         }
         tabPaint.setTextSize(dp(14));
         final CharSequence name = TextUtils.ellipsize(title == null ? "" : title, tabPaint, dp(TAB_TITLE_MAX_DP), TextUtils.TruncateAt.END);
-        final SpannableStringBuilder sb = new SpannableStringBuilder(name);
+        // Round 15: the count after the name on the tab's own side, whatever the name's script. A Persian name in an
+        // English UI made the whole title right to left, the count before the name, and an English name in an Arabic UI
+        // the other way (emulator run 49401630211). A mark of the UI's direction leads, and another follows the name,
+        // so the count's digits do not join an Arabic or Persian name (Unicode bidi rule W2).
+        final char mark = LocaleController.isRTL ? '\u200F' : '\u200E';
+        final SpannableStringBuilder sb = new SpannableStringBuilder();
+        sb.append(mark).append(name).append(mark);
         final int start = sb.length();
         sb.append(" ").append(String.valueOf(count));
         sb.setSpan(new CountSpan(count), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
