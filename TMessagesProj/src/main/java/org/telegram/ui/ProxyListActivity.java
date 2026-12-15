@@ -74,6 +74,7 @@ import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.ActionBar.ThemeDescription;
 import org.telegram.ui.Cells.HeaderCell;
 import org.telegram.ui.Cells.NotificationsCheckCell;
+import org.telegram.ui.Cells.ProxyRowCell;
 import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
@@ -229,7 +230,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         private int pingBackgroundColor;
 
         private TextView textView;
-        private TextView valueTextView;
+        private ProxyRowCell.StatusText valueTextView; // round 15: the status stays whole, the address gives way
         private ImageView checkImageView;
         private SharedConfig.ProxyInfo currentInfo;
         private Drawable checkDrawable;
@@ -237,7 +238,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         private CheckBox2 checkBox;
         private boolean isSelected;
         private boolean isSelectionEnabled;
-        private String addressPrefix; // Proxy Lists (H1): "server:port · " under the proxy's name
+        private String shownAddress; // Proxy Lists (H1): "server:port" before the status, under the proxy's name
 
         private int color;
 
@@ -254,7 +255,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             textView.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
             addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, (LocaleController.isRTL ? TEXT_END : 21), 10, (LocaleController.isRTL ? 21 : TEXT_END), 0));
 
-            valueTextView = new TextView(context);
+            valueTextView = new ProxyRowCell.StatusText(context);
             valueTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             valueTextView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
             valueTextView.setLines(1);
@@ -303,7 +304,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             // Proxy Lists (H1, PLAN §3.2): a proxy's name (from its link, or Rename) above its address.
             final String name = ProxyListsController.displayName(proxyInfo, null);
             textView.setText(name != null ? name : address);
-            addressPrefix = name != null ? address + " · " : null;
+            shownAddress = name != null ? address : null;
             currentInfo = proxyInfo;
             // Round 12: My Proxies has the row menu too, with Pin: a pinned proxy shows the pin after its name.
             Drawable pin = null;
@@ -326,34 +327,33 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public void updateStatus() {
             int colorKey;
             boolean showPing = false;
+            final String status;
             if (SharedConfig.currentProxy == currentInfo && useProxySettings) {
                 if (currentConnectionState == ConnectionsManager.ConnectionStateConnected || currentConnectionState == ConnectionsManager.ConnectionStateUpdating) {
                     colorKey = Theme.key_windowBackgroundWhiteBlueText6;
-                    valueTextView.setText(getString(R.string.Connected));
+                    status = getString(R.string.Connected);
                     showPing = currentInfo.ping != 0 && !currentInfo.checking; // round 14: no old ping while checked
                     if (!currentInfo.checking && !currentInfo.available) {
                         currentInfo.availableCheckTime = 0;
                     }
                 } else {
                     colorKey = Theme.key_windowBackgroundWhiteGrayText2;
-                    valueTextView.setText(getString(R.string.Connecting));
+                    status = getString(R.string.Connecting);
                 }
             } else {
                 if (currentInfo.checking) {
-                    valueTextView.setText(getString(R.string.Checking));
+                    status = getString(R.string.Checking);
                     colorKey = Theme.key_windowBackgroundWhiteGrayText2;
                 } else if (currentInfo.available) {
-                    valueTextView.setText(getString(R.string.Available));
+                    status = getString(R.string.Available);
                     showPing = currentInfo.ping != 0;
                     colorKey = Theme.key_windowBackgroundWhiteGreenText;
                 } else {
-                    valueTextView.setText(getString(R.string.Unavailable));
+                    status = getString(R.string.Unavailable);
                     colorKey = Theme.key_text_RedRegular;
                 }
             }
-            if (addressPrefix != null) {
-                valueTextView.setText(addressPrefix + valueTextView.getText());
-            }
+            valueTextView.setStatus(shownAddress, status);
             if (showPing) {
                 pingView.setText(LocaleController.formatString(R.string.ProxyListPingMs, currentInfo.ping));
                 pingView.setContentDescription(LocaleController.formatString("Ping", R.string.Ping, currentInfo.ping));
@@ -472,7 +472,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
 
         public void setValue(CharSequence value) {
-            valueTextView.setText(value);
+            valueTextView.setStatus(null, value == null ? null : value.toString());
         }
 
         @Override

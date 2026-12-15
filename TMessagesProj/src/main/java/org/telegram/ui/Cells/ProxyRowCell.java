@@ -10,6 +10,7 @@ import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -42,13 +43,13 @@ import org.telegram.utils.proxy.ProxySettings;
 public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOptions.ScrimView {
 
     private final TextView textView;
-    private final TextView valueTextView;
+    private final StatusText valueTextView;
     private final TextView pingView;
     private SharedConfig.ProxyInfo info;
     private Drawable checkDrawable;
     private boolean divider;
     private int colorKey = -1;
-    private String addressPrefix; // "server:port · " under a name (PLAN §3.2: same names stay told apart)
+    private String shownAddress; // "server:port" before the status, under a name (PLAN §3.2: same names stay told apart)
     private static final int PING_SPACE = 92; // dp kept free for the ping at the row's end
     private int pingBackgroundColor; // the color of the ping's background drawable: a new one only when it changes
     private Drawable pinDrawable; // tinted again on a theme switch (R139)
@@ -72,7 +73,7 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
         // WRAP_CONTENT keeps the pin right after the name rather than at the far edge; the ping's place stays free.
         addView(textView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, LocaleController.isRTL ? PING_SPACE : 21, 10, LocaleController.isRTL ? 21 : PING_SPACE, 0));
 
-        valueTextView = new TextView(context);
+        valueTextView = new StatusText(context);
         valueTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         valueTextView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
         valueTextView.setSingleLine(true);
@@ -180,7 +181,7 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
         this.divider = divider;
         final boolean named = !TextUtils.isEmpty(name);
         textView.setText(named ? name : address(proxyInfo.settings));
-        addressPrefix = named ? address(proxyInfo.settings) + " · " : null;
+        shownAddress = named ? address(proxyInfo.settings) : null;
         Drawable pin = null;
         if (pinned) {
             if (pinDrawable == null) {
@@ -214,31 +215,30 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
         final boolean current = SharedConfig.currentProxy == info && SharedConfig.isProxyEnabled();
         final int key;
         boolean showPing = false;
+        final String status;
         if (current) {
             final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
             if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) {
                 key = Theme.key_windowBackgroundWhiteBlueText6;
-                valueTextView.setText(getString(R.string.Connected));
+                status = getString(R.string.Connected);
                 // Round 14: while it is being checked its old ping is not shown; the answer brings the new one.
                 showPing = info.ping != 0 && !info.checking;
             } else {
                 key = Theme.key_windowBackgroundWhiteGrayText2;
-                valueTextView.setText(getString(R.string.Connecting));
+                status = getString(R.string.Connecting);
             }
         } else if (info.checking) {
             key = Theme.key_windowBackgroundWhiteGrayText2;
-            valueTextView.setText(getString(R.string.Checking));
+            status = getString(R.string.Checking);
         } else if (info.available) {
             key = Theme.key_windowBackgroundWhiteGreenText;
-            valueTextView.setText(getString(R.string.Available));
+            status = getString(R.string.Available);
             showPing = info.ping != 0;
         } else {
             key = Theme.key_text_RedRegular;
-            valueTextView.setText(getString(R.string.Unavailable));
+            status = getString(R.string.Unavailable);
         }
-        if (addressPrefix != null) {
-            valueTextView.setText(addressPrefix + valueTextView.getText());
-        }
+        valueTextView.setStatus(shownAddress, status);
         if (showPing) {
             pingView.setText(LocaleController.formatString(R.string.ProxyListPingMs, info.ping));
             pingView.setContentDescription(LocaleController.formatString(R.string.Ping, info.ping));
@@ -300,6 +300,49 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
     protected void onDraw(Canvas canvas) {
         if (divider) {
             canvas.drawLine(LocaleController.isRTL ? 0 : AndroidUtilities.dp(20), getMeasuredHeight() - 1, getMeasuredWidth() - (LocaleController.isRTL ? AndroidUtilities.dp(20) : 0), getMeasuredHeight() - 1, Theme.dividerPaint);
+        }
+    }
+
+    /**
+     * Round 15: a proxy row's second line, "server:port · status" under a name, else the status alone, here and in My
+     * Proxies (ProxyListActivity.TextDetailProxyCell). When the line does not fit (a narrow screen, a long host, the
+     * checkbox out), the address gives way in its middle and the status stays whole. Cut at the line's end it lost the
+     * status, the part a row is read for: "72.14.155.147:443 · Conne..." on a 360dp screen (emulator run 49447957839).
+     */
+    public static class StatusText extends TextView {
+        private String address;
+        private String status = "";
+
+        public StatusText(Context context) {
+            super(context);
+        }
+
+        /** @param address the proxy's "server:port", or null to show the status alone */
+        public void setStatus(String address, String status) {
+            this.address = address;
+            this.status = status == null ? "" : status;
+            setText(address == null ? this.status : address + " \u00b7 " + this.status); // fitted in onMeasure
+            requestLayout();
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (address != null && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                // The check before the current proxy's status is a compound drawable: its room is not the text's.
+                // 1dp to spare, so the text view's own ellipsis never takes the end of the status instead.
+                final int available = MeasureSpec.getSize(widthMeasureSpec) - getCompoundPaddingLeft() - getCompoundPaddingRight() - AndroidUtilities.dp(1);
+                final TextPaint paint = getPaint();
+                final String tail = " \u00b7 " + status;
+                CharSequence text = address + tail;
+                if (available > 0 && paint.measureText(address + tail) > available) {
+                    final float room = Math.max(0, available - paint.measureText(tail));
+                    text = TextUtils.ellipsize(address, paint, room, TextUtils.TruncateAt.MIDDLE) + tail;
+                }
+                if (!TextUtils.equals(text, getText())) {
+                    setText(text);
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         }
     }
 }
