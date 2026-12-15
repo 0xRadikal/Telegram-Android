@@ -1,0 +1,5 @@
+#profile-title: Dead list
+tg://proxy?server=d1.dead.invalid&port=443&secret=dd000000000000000000000000000000d1
+tg://proxy?server=d2.dead.invalid&port=443&secret=dd000000000000000000000000000000d2
+tg://proxy?server=d3.dead.invalid&port=443&secret=dd000000000000000000000000000000d3
+tg://proxy?server=d4.dead.invalid&port=443&secret=dd000000000000000000000000000000d4

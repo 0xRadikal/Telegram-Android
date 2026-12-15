@@ -3419,6 +3419,229 @@ def scenario_uiaudit(state, lc):
     return state
 
 
+DEAD_HOSTS = ['d1.dead.invalid', 'd2.dead.invalid', 'd3.dead.invalid', 'd4.dead.invalid']
+MY_DEAD_LINKS = ['tg://proxy?server=m1.dead.invalid&port=443&secret=dd' + '0' * 30 + 'e1',
+                 'tg://proxy?server=m2.dead.invalid&port=443&secret=dd' + '0' * 30 + 'e2']
+REMOVE_ROW_RX = re.compile(r'^Remove (\d+) Unavailable Prox(y|ies)$')
+
+
+def ids_by_host(st, hosts_wanted):
+    """host -> identity, from the saved state (any list)."""
+    out = {}
+    for l in st.get('lists', []):
+        for m in l.get('members', []):
+            h = m['id'].split('|')[1]
+            if h in hosts_wanted:
+                out[h] = m['id']
+    return out
+
+
+def list_titled(st, title):
+    return next((l for l in st.get('lists', []) if (l.get('title') or l.get('providerTitle')) == title), None)
+
+
+def remove_row(nodes=None):
+    """Round 16: the "Remove N Unavailable Proxies" row of the shown page (not a page's copy with no size)."""
+    nodes = ui_nodes() if nodes is None else nodes
+    return next((n for n in nodes if REMOVE_ROW_RX.match((n['text'] or '').strip())
+                 and n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]), None)
+
+
+def find_remove_row(tries=6):
+    """The row, brought where a finger reaches it: the page is moved toward its end a little at a time."""
+    for i in range(tries):
+        n = remove_row()
+        if n is not None and center(n)[1] < SCREEN[1] * 0.88:
+            return n
+        shell(f'input swipe {SCREEN[0] // 2} {int(SCREEN[1] * 0.75)} {SCREEN[0] // 2} {int(SCREEN[1] * 0.45)} 900')
+        time.sleep(1.2)
+    return None
+
+
+def wait_fail_streaks(ids, want, seconds, tag):
+    """Polls the saved state until every proxy of ids has a failStreak of at least `want`; returns host -> failStreak."""
+    end = time.time() + seconds
+    fs = {}
+    while True:
+        st = dump_state(read_prefs()[1], tag)
+        fs = {h: (st.get('proxies', {}).get(i) or {}).get('failStreak') for h, i in ids.items()}
+        if all((v or 0) >= want for v in fs.values()) or time.time() > end:
+            return fs, st
+        time.sleep(4)
+
+
+def sized(nodes):
+    """Nodes with a size: copies of the pages next to the shown one are in the dump with (0, 0, 0, 0) (round 15)."""
+    return [n for n in nodes if n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]]
+
+
+def tap_sized(label, attempts=3):
+    """tap_label for a label that the pages next to the shown one have too (a card's "Edit")."""
+    for _ in range(attempts):
+        n = find(sized(ui_nodes()), label, exact=True)
+        if n is not None:
+            log('tapped', repr(label), 'at', center(n))
+            return tap_timed(n)
+        time.sleep(1.5)
+    return None
+
+
+def remove_dialog(r, key, shot):
+    """Taps the row, keeps the dialog's texts, and taps Remove. Returns the device time of the tap on Remove."""
+    n = find_remove_row()
+    if n is None:
+        return None
+    tap_timed(n)
+    time.sleep(1.5)
+    nodes = ui_nodes()
+    screenshot(shot)
+    r[key + '_dialog'] = [t for t in ui_texts(nodes) if t and len(t) > 3][:8]
+    b = find(sized(nodes), 'Remove', exact=True)
+    if b is None:
+        return None
+    return tap_timed(b)
+
+
+def scenario_round16(state, lc):
+    """Round 16 (H4, PLAN §3.3, REVIEW R16/R169): "Remove unavailable". A list of 4 dead proxies (d1 pinned, d2 saved to
+    My Proxies too): after their first checks the tab shows "Remove 3 Unavailable Proxies"; the dialog says what stays;
+    Remove with Undo, then for good; d2 stays in My Proxies, d3 and d4 leave the app, d1 (pinned) stays; Edit List
+    restores them. Then My Proxies: two dead proxies pasted there and d2: removed from My Proxies (d2 stays in its list).
+    On a build without it (before round 16) it stops after the checks and records what the rows and the state say."""
+    r = {}
+    r['dead_added'] = add_via_sheet(named_list_link('dead.txt', 'Dead list'), 'r16-add')
+    time.sleep(2)
+    tap_tab_scrolling('Dead list')
+    page_to_top()
+    st = dump_state(read_prefs()[1], 'r16-dead')
+    ids = ids_by_host(st, DEAD_HOSTS)
+    dead = list_titled(st, 'Dead list') or {}
+    r['dead_members'] = hosts(dead)
+    screenshot('r16-01-dead-tab')
+    for host, action, key in (('d1.dead.invalid', 'Pin', 'pinned_d1'), ('d2.dead.invalid', 'Save to My Proxies', 'saved_d2')):
+        n = reveal_row(host + ':443')
+        r[key] = False
+        if n is not None:
+            long_press(n)
+            r[key] = tap_label(action, attempts=2, exact=True) is not None
+            time.sleep(2)
+    # Each dead proxy fails a first check and a second try (>= 5 s later): one stored failure each (SPEC §5.4).
+    fs, st = wait_fail_streaks({h: ids[h] for h in DEAD_HOSTS if h in ids}, 1, 150, 'r16-checks')
+    r['fail_streaks_after_first_checks'] = fs
+    time.sleep(3)
+    page_to_top()
+    n = find_remove_row()
+    screenshot('r16-02-dead-tab-checked')
+    nodes = ui_nodes()
+    r['rows_status'] = {}
+    for h in DEAD_HOSTS:
+        t = next((x for x in nodes if (x['text'] or '').strip() == h + ':443'), None)
+        r['rows_status'][h] = row_status(nodes, t)[0] if t is not None else None
+    r['row'] = (n or {}).get('text')
+    if n is None:
+        r['before_round16'] = True  # no such row in this build
+        step('round16', ok=False, **r)
+        return state
+    # The dialog, Remove, and Undo from the bulletin.
+    t_rm = remove_dialog(r, 'first', 'r16-03-dialog')
+    r['first_removed'] = t_rm is not None
+    time.sleep(0.6)
+    seen, undone = undo_now('r16-04-bulletin-undo', title='3 unavailable proxies removed')
+    r['bulletin_seen'], r['undo_tapped'] = seen, undone
+    time.sleep(4.5)  # saved 3 s after a change
+    st = dump_state(read_prefs()[1], 'r16-after-undo')
+    dead = list_titled(st, 'Dead list') or {}
+    r['after_undo'] = {'members': sorted(hosts(dead)), 'deleted': dead.get('deleted')}
+    time.sleep(1)
+    n = find_remove_row()
+    r['row_after_undo'] = (n or {}).get('text')
+    # For good.
+    t_rm = remove_dialog(r, 'second', 'r16-05-dialog-again')
+    time.sleep(1.0)
+    screenshot('r16-06-bulletin')
+    time.sleep(4.5)
+    st = dump_state(read_prefs()[1], 'r16-removed')
+    dead = list_titled(st, 'Dead list') or {}
+    my = next((l for l in st.get('lists', []) if l.get('id') == 'my'), {})
+    prox = st.get('proxies', {})
+    r['removed'] = {'members': hosts(dead), 'deleted': dead.get('deleted'),
+                    'd2_in_my_proxies': 'd2.dead.invalid' in hosts(my), 'd2_kept': ids.get('d2.dead.invalid') in prox,
+                    'd3_left_app': ids.get('d3.dead.invalid') not in prox, 'd4_left_app': ids.get('d4.dead.invalid') not in prox,
+                    'd1_pinned_kept': (prox.get(ids.get('d1.dead.invalid')) or {}).get('pinned')}
+    page_to_top()
+    screenshot('r16-07-after-remove')
+    r['row_after_remove'] = (remove_row() or {}).get('text')  # d1 is pinned: none
+    # Edit List: Restore 3 Deleted Proxies; the list's update brings them back.
+    if tap_sized('Edit') is not None:
+        time.sleep(2)
+        restore = None
+        for _ in range(3):
+            restore = next((x for x in ui_nodes() if re.match(r'^Restore \d+ Deleted Prox', (x['text'] or '').strip())), None)
+            if restore is not None:
+                break
+            swipe_up()
+        screenshot('r16-08-edit-list-restore')
+        r['restore_row'] = (restore or {}).get('text')
+        if restore is not None:
+            tap_timed(restore)
+            time.sleep(1.2)
+            screenshot('r16-09-restored')
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1.5)
+        if find(ui_nodes(), 'Discard', exact=True) is not None:
+            tap_label('Discard', attempts=1, exact=True)
+            time.sleep(1)
+    end = time.time() + 60
+    while True:
+        st = dump_state(read_prefs()[1], 'r16-restored')
+        dead = list_titled(st, 'Dead list') or {}
+        if len(hosts(dead)) == 4 or time.time() > end:
+            break
+        time.sleep(4)
+    r['after_restore'] = {'members': sorted(hosts(dead)), 'deleted': dead.get('deleted')}
+    # My Proxies: two dead proxies pasted there, and d2 (saved there, and in its list).
+    tap_tab_scrolling('My Proxies')
+    page_to_top()
+    if tap_sized('Add Proxy') is not None and tap_label('Paste Links', attempts=2, exact=True) is not None:
+        time.sleep(1.5)
+        type_text(MY_DEAD_LINKS[0] + ' ' + MY_DEAD_LINKS[1])
+        time.sleep(1)
+        tap_label('Add', attempts=2, exact=True)
+        time.sleep(2.5)
+    st = dump_state(read_prefs()[1], 'r16-my-pasted')
+    my_ids = ids_by_host(st, ['m1.dead.invalid', 'm2.dead.invalid'])
+    r['my_pasted'] = sorted(my_ids)
+    fs, st = wait_fail_streaks(my_ids, 1, 150, 'r16-my-checks')
+    r['my_fail_streaks'] = fs
+    time.sleep(3)
+    n = find_remove_row()
+    screenshot('r16-10-my-proxies-row')
+    r['my_row'] = (n or {}).get('text')
+    if n is not None:
+        remove_dialog(r, 'my', 'r16-11-my-dialog')
+        time.sleep(1.0)
+        screenshot('r16-12-my-bulletin')
+        time.sleep(4.5)
+        st = dump_state(read_prefs()[1], 'r16-my-removed')
+        my = next((l for l in st.get('lists', []) if l.get('id') == 'my'), {})
+        dead = list_titled(st, 'Dead list') or {}
+        prox = st.get('proxies', {})
+        r['my_removed'] = {'my_members': hosts(my), 'm1_left_app': my_ids.get('m1.dead.invalid') not in prox,
+                           'm2_left_app': my_ids.get('m2.dead.invalid') not in prox,
+                           'd2_still_in_its_list': 'd2.dead.invalid' in hosts(dead), 'd2_out_of_my': 'd2.dead.invalid' not in hosts(my)}
+        screenshot('r16-13-my-after')
+    ok = (r.get('row') == 'Remove 3 Unavailable Proxies' and r.get('bulletin_seen')
+          and r.get('after_undo', {}).get('members') == sorted(DEAD_HOSTS) and r.get('after_undo', {}).get('deleted') == 0
+          and r.get('removed', {}).get('members') == ['d1.dead.invalid'] and r['removed'].get('deleted') == 3
+          and r['removed'].get('d2_in_my_proxies') and r['removed'].get('d2_kept') and r['removed'].get('d3_left_app')
+          and r['removed'].get('d4_left_app') and r['removed'].get('d1_pinned_kept') and r.get('row_after_remove') is None
+          and r.get('restore_row') == 'Restore 3 Deleted Proxies' and r.get('after_restore', {}).get('members') == sorted(DEAD_HOSTS)
+          and r.get('my_row') == 'Remove 3 Unavailable Proxies'
+          and all(r.get('my_removed', {}).get(k) for k in ('m1_left_app', 'm2_left_app', 'd2_still_in_its_list', 'd2_out_of_my')))
+    step('round16', ok=bool(ok), **r)
+    return dump_state(read_prefs()[1], 'r16-end')
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -3605,6 +3828,8 @@ def main():
             state = scenario_perf(state, lc)
         if 'uiaudit' in SCENARIOS:
             state = scenario_uiaudit(state, lc)
+        if 'round16' in SCENARIOS:
+            state = scenario_round16(state, lc)
         if 'rtl' in SCENARIOS:
             state = scenario_rtl(state, lc)
         if 'usetoggle' in SCENARIOS:

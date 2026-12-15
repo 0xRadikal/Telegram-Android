@@ -30,7 +30,10 @@ public final class ProxyHealth {
         return meta != null && meta.failStreak > 0;
     }
 
-    /** "Remove unavailable": 3 failed checks in a row; never the current proxy and never a pinned one. */
+    /**
+     * "Remove unavailable" (§5.4): its last stored check failed ({@link Limits#UNAVAILABLE_AFTER_FAILURES}); never the
+     * current proxy and never a pinned one. A proxy that was never checked is unknown, not unavailable.
+     */
     public static boolean qualifiesForRemoval(ListsState.ProxyMeta meta, boolean isCurrent) {
         return meta != null && !isCurrent && !meta.pinned && meta.failStreak >= Limits.UNAVAILABLE_AFTER_FAILURES;
     }
