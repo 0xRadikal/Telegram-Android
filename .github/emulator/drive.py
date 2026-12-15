@@ -1017,6 +1017,16 @@ def scenario_ui(state, lc):
     return state
 
 
+def shows_address(shown, addr):
+    """Whether a row's second line shows this host:port: whole, or shortened in its middle (round 15, R168: the
+    status stays whole and the address gives way, "exp.proxy.digital…istance.dog:443")."""
+    shown = (shown or '').strip()
+    if shown == addr:
+        return True
+    head, sep, tail = shown.partition('\u2026')
+    return bool(sep and head and tail) and len(head) + len(tail) < len(addr) and addr.startswith(head) and addr.endswith(tail)
+
+
 def long_press(n):
     x, y = center(n)
     shell(f'input swipe {x} {y} {x} {y} 900')
@@ -1089,7 +1099,9 @@ def scenario_menu(state, lc):
             screenshot('34-renamed')
             t = texts_now()
             r['h7_renamed'] = any(x == 'My Fast One' for x in t)
-            r['h7_address_kept'] = any(x.startswith(row['text'] + ' · ') for x in t)
+            # Round 16: the line may shorten a long address in its middle (R168): "exp.proxy.digital…istance.dog:443"
+            # (run 49522081035 renamed such a row; the check wanted the whole address and failed).
+            r['h7_address_kept'] = any(shows_address(x.split(' · ')[0], row['text']) for x in t if ' · ' in x)
             nodes = ui_nodes()
             renamed = next((n for n in nodes if (n['text'] or '') == 'My Fast One'), None)
             if renamed is not None:
