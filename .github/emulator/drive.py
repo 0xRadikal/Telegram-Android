@@ -3694,6 +3694,88 @@ def scenario_m5curator(state, lc):
     return state
 
 
+def android_encode(s):
+    """Android's Uri.encode: letters, digits and _-!.~'()* stay; the rest is %XX."""
+    return urllib.parse.quote(s, safe="-_.!~*'()")
+
+
+def scenario_m5share(state, lc):
+    """M5 part 2a (SPEC §2, §5.7, §7.3), before login. (1) A proxy's link copied from the open top-100 list carries the
+    list's address (list=), before any name, and no channel= (its curator is not verified). (2) A proxy link with list=
+    opens a sheet that says "From a list at raw.githubusercontent.com" and offers "Add the Whole List" (a text button:
+    Connect Proxy stays the sheet's only Button); that opens the list's own sheet, and adding there adds the list."""
+    r = {}
+    top = the_list(state) or {}
+    enc = android_encode(top.get('sourceValue') or '')
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    swipe_up()
+    time.sleep(1)
+    cur = ':'.join(current_key().split(':')[:2])
+    rows = [n for n in visible_rows() if (n['text'] or '').strip() != cur]
+    r['row'] = rows[0]['text'] if rows else None
+    if rows:
+        long_press(rows[0])
+        if tap_label('Copy Link', attempts=2, exact=True) is not None:
+            time.sleep(0.5)
+            if tap_tab('New List') is not None and tap_label('Add Proxy List', attempts=2, exact=True) is not None:
+                time.sleep(1.5)
+                shell('input keyevent 279')  # paste
+                time.sleep(1)
+                pasted = [x for x in texts_now() if 'server=' in x]
+                link = pasted[0] if pasted else ''
+                r['copied'] = link
+                r['copied_has_list'] = bool(enc) and ('&list=' + enc) in link
+                r['list_before_name'] = '&name=' not in link or link.index('&list=') < link.index('&name=')
+                r['no_channel'] = 'channel=' not in link
+                screenshot('m5s-01-copied-link')
+                tap_label('Cancel', attempts=2, exact=True)
+                time.sleep(1)
+    curated = PERF_BASE + 'curated.txt'
+    proxy = ('tg://proxy?server=share1.invalid&port=443&secret=dd' + '0' * 30 + 'f1&list=' + android_encode(curated)
+             + '&name=' + android_encode('Shared One'))
+    before = len([l for l in dump_state(read_prefs()[1], 'm5s-before').get('lists', []) if l.get('sourceType') == 'url'])
+    view(proxy)
+    time.sleep(3)
+    nodes = ui_nodes()
+    screenshot('m5s-02-proxy-sheet')
+    texts = ui_texts(nodes)
+    r['sheet_title'] = 'Shared One' in texts
+    r['from_line'] = 'From a list at raw.githubusercontent.com' in texts
+    r['buttons'] = len([n for n in sized(nodes) if n['cls'] == 'android.widget.Button'])
+    whole = find(sized(nodes), 'Add the Whole List', exact=True)
+    r['whole_list_button'] = whole is not None
+    if whole is not None:
+        tap_timed(whole)
+        texts = []
+        for _ in range(20):
+            time.sleep(1.5)
+            texts = texts_now()
+            if any('proxies' in x and 'from' in x for x in texts) or any('already in your lists' in x for x in texts):
+                break
+        screenshot('m5s-03-list-sheet')
+        r['list_sheet'] = [x for x in texts if 'proxies' in x or 'Curated' in x or 'already' in x][:4]
+        b = sheet_button(ui_nodes())
+        if b is not None:
+            tap_timed(b)
+        st = {}
+        for _ in range(20):
+            time.sleep(1.5)
+            st = dump_state(read_prefs()[1], 'm5s-added')
+            if len([l for l in st.get('lists', []) if l.get('sourceType') == 'url']) > before:
+                break
+        l = list_titled(st, 'Curated test') or {}
+        r['added'] = bool(l)
+        r['added_channel'] = l.get('providerChannel')
+        time.sleep(2)
+        screenshot('m5s-04-added')
+    ok = (r.get('copied_has_list') and r.get('list_before_name') and r.get('no_channel') and r.get('sheet_title')
+          and r.get('from_line') and r.get('buttons') == 1 and r.get('whole_list_button') and r.get('added')
+          and r.get('added_channel') == 'Raydikalx')
+    step('m5share', ok=bool(ok), **r)
+    return dump_state(read_prefs()[1], 'm5s-end')
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -3884,6 +3966,8 @@ def main():
             state = scenario_round16(state, lc)
         if 'm5curator' in SCENARIOS:
             state = scenario_m5curator(state, lc)
+        if 'm5share' in SCENARIOS:
+            state = scenario_m5share(state, lc)
         if 'rtl' in SCENARIOS:
             state = scenario_rtl(state, lc)
         if 'usetoggle' in SCENARIOS:
