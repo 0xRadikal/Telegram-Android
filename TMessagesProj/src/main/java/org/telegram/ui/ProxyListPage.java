@@ -948,6 +948,7 @@ public class ProxyListPage extends FrameLayout {
             for (int i = 0; i < order.size(); i++) {
                 buttons.addView(order.get(i), LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 8, 0, 0, 0));
             }
+            scheduleAgeTick(); // by this list's age (the card may show another list now)
         }
 
         @Override
@@ -967,6 +968,48 @@ public class ProxyListPage extends FrameLayout {
                     lp.rightMargin = end;
                 }
                 titleView.setLayoutParams(lp);
+            }
+        }
+
+        /**
+         * Round 15: "updated 5 min ago" moves on while the screen stays open. It was set only when the card was bound
+         * or an update began or ended, so "updated just now" stayed for as long as one looked at it.
+         */
+        private final Runnable ageTick = () -> {
+            updateAge();
+            scheduleAgeTick();
+        };
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            scheduleAgeTick();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            AndroidUtilities.cancelRunOnUIThread(ageTick);
+        }
+
+        /** At the list's next whole minute of age, when the text may change ("5 min" to "6 min", "59 min" to "1 h"). */
+        private void scheduleAgeTick() {
+            AndroidUtilities.cancelRunOnUIThread(ageTick);
+            if (list == null || list.lastUpdatedAt <= 0 || !isAttachedToWindow()) {
+                return;
+            }
+            final long age = Math.max(0, System.currentTimeMillis() - list.lastUpdatedAt);
+            AndroidUtilities.runOnUIThread(ageTick, 60_000L - age % 60_000L + 250);
+        }
+
+        /** The source line's age, when it shows one (not "Updating..." or an error) and its text would change. */
+        private void updateAge() {
+            if (list == null || sourceView.host == null || list.lastUpdatedAt <= 0) {
+                return;
+            }
+            final String suffix = " \u00b7 " + updatedText(list);
+            if (!suffix.equals(sourceView.suffix)) {
+                sourceView.setSource(sourceView.host, suffix);
             }
         }
 
