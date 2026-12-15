@@ -3003,7 +3003,8 @@ UA_NAMES = [
     '\U0001F680\U0001F525 Fast Proxies \U0001F1EE\U0001F1F7\u2728',
 ]
 UA_FILES = ['one.txt', 'perf-1.txt', 'perf-2.txt', 'perf-3.txt']
-UA_PROXY_NAME = 'Amsterdam Premium #1 (fast, tested daily, do not share)'
+# 64 characters, as long as a name may be (Limits.MAX_NAME_CODE_POINTS): the Check Now bulletin's worst case.
+UA_PROXY_NAME = 'Amsterdam Premium #1 (fast, tested every day, do not share this)'
 UA_PROXY_NAME_FA = '\u067e\u0631\u0648\u06a9\u0633\u06cc \u0622\u0645\u0633\u062a\u0631\u062f\u0627\u0645'
 
 
@@ -3106,22 +3107,30 @@ def row_addr(nodes, title):
     return None
 
 
-def reveal_row(text, tries=5):
+def reveal_row(text, tries=6):
     """A row's title node where nothing covers it: below the tab strip (it sticks to the top once the page scrolls,
-    and rows pass under it: run 49447957839, a long press there opened no menu) and above the navigation bar."""
+    and rows pass under it: run 49447957839, a long press there opened no menu) and above the navigation bar. The page
+    is dragged slowly (no fling) by as much as the row is off; a row the dump leaves out (not visible yet) by a third
+    of the screen."""
     w, h = SCREEN
-    for _ in range(tries):
+    x = w // 2
+    for i in range(tries):
         nodes = ui_nodes()
-        n = next((x for x in nodes if (x['text'] or '').strip() == text), None)
+        n = next((x_ for x_ in nodes if (x_['text'] or '').strip() == text), None)
         tabs = tab_node(nodes, 'My Proxies')
         top = tabs['b'][3] if tabs is not None else 0
-        step_px = int(h * 0.15)
+        log('reveal_row %d: row %s, tab strip bottom %d, screen %dx%d' % (i, n['b'] if n else None, top, w, h))
         if n is not None and n['b'][1] > top + 30 and center(n)[1] < h * 0.85:  # the strip's glass: ~20 px more
             return n
-        if n is not None and n['b'][1] <= top + 30:  # under the tab strip: the page down a little
-            shell(f'input swipe {w // 2} {int(h * 0.5)} {w // 2} {int(h * 0.5) + step_px} 600')
-        else:  # below, or not laid out yet: the page up a little
-            shell(f'input swipe {w // 2} {int(h * 0.7)} {w // 2} {int(h * 0.7) - step_px} 600')
+        if n is None:
+            d = int(h * 0.33)  # not laid out or not visible yet: up a third
+            shell(f'input swipe {x} {int(h * 0.75)} {x} {int(h * 0.75) - d} 900')
+        elif n['b'][1] <= top + 30:  # under the tab strip: the page down until the row is a little below it
+            d = min(int(h * 0.4), top + 120 - n['b'][1] + 20)
+            shell(f'input swipe {x} {int(h * 0.45)} {x} {int(h * 0.45) + d} 900')
+        else:  # too low: up until its centre is at 60%
+            d = min(int(h * 0.4), center(n)[1] - int(h * 0.6) + 20)
+            shell(f'input swipe {x} {int(h * 0.8)} {x} {int(h * 0.8) - d} 900')
         time.sleep(1.2)
     return None
 
