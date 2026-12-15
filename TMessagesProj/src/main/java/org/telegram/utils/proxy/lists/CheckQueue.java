@@ -13,9 +13,12 @@ import java.util.Set;
  * SPEC §5.4: which proxy checks run, and when. Pure bookkeeping; the app starts the real checks
  * (ConnectionsManager.checkProxy) for the ids that {@link #dispatch} returns and reports back with {@link #finished}.
  * <ul>
- *   <li>Priorities: failover first, then rows the user can see, then background sweeps. FIFO inside a priority.</li>
+ *   <li>Priorities: failover first, then the user's own "Check Now", then rows the user can see, then background sweeps.
+ *   FIFO inside a priority.</li>
  *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
- *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session.</li>
+ *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session. With the
+ *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
+ *   checks to end (round 15).</li>
  *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
  *   <li>A result is reused while it is young enough for whoever asks: 2 minutes for failover ({@link #FRESH_MS}), 15
  *   minutes for the proxy screens ({@link #STALE_MS}, round 12), never when the user asked.</li>
@@ -24,7 +27,8 @@ import java.util.Set;
  */
 public final class CheckQueue {
 
-    public enum Priority { FAILOVER, VISIBLE, SWEEP }
+    /** USER: the user's "Check Now" on one proxy or a selection (round 15). Test All is a SWEEP: a list's worth. */
+    public enum Priority { FAILOVER, USER, VISIBLE, SWEEP }
 
     /** tgnet without the engine: Defines.h PROXY_CONNECTIONS_COUNT. More would wait in tgnet's own queue, ahead of failover. */
     public static final int MAX_IN_FLIGHT = 4;
@@ -33,6 +37,13 @@ public final class CheckQueue {
      * engineCheckProxy), so a whole failover batch (8, {@link ProxyHealth#failoverBatches}) runs at once.
      */
     public static final int MAX_IN_FLIGHT_ENGINE = 8;
+    /**
+     * Round 15: with the engine, failover and Check Now may run this many checks beyond {@link #MAX_IN_FLIGHT_ENGINE}.
+     * A dead proxy holds its check for the engine's whole 10 s; with eight of them running (a list full of dead
+     * proxies being swept), a Check Now waited about 7 s to start a check of half a second (emulator run 49443227539),
+     * and failover waited the same. Without the engine there is none: more checks would only wait in tgnet's own queue.
+     */
+    public static final int URGENT_EXTRA_ENGINE = 4;
     /** Failover and "Switch to the fastest" decide on results younger than this. */
     public static final long FRESH_MS = 2 * 60_000L;
     /**
@@ -54,6 +65,7 @@ public final class CheckQueue {
     }
 
     private final int maxInFlight;
+    private final int urgentExtra;
     private final Map<String, Item> queued = new LinkedHashMap<>();
     private final Set<String> inFlight = new HashSet<>();
     private final Map<String, Priority> runningPriority = new HashMap<>();
@@ -65,9 +77,21 @@ public final class CheckQueue {
 
     /** @param maxInFlight checks at once: {@link #MAX_IN_FLIGHT}, or {@link #MAX_IN_FLIGHT_ENGINE} with the engine */
     public CheckQueue(int maxInFlight) {
-        if (maxInFlight < 1) throw new IllegalArgumentException("maxInFlight < 1");
-        this.maxInFlight = maxInFlight;
+        this(maxInFlight, 0);
     }
+
+    /**
+     * @param urgentExtra how many more checks failover and Check Now may run beyond maxInFlight: 0, or
+     *                    {@link #URGENT_EXTRA_ENGINE} with the engine
+     */
+    public CheckQueue(int maxInFlight, int urgentExtra) {
+        if (maxInFlight < 1) throw new IllegalArgumentException("maxInFlight < 1");
+        if (urgentExtra < 0) throw new IllegalArgumentException("urgentExtra < 0");
+        this.maxInFlight = maxInFlight;
+        this.urgentExtra = urgentExtra;
+    }
+
+    public int urgentExtra() { return urgentExtra; }
 
     public int maxInFlight() { return maxInFlight; }
 
@@ -111,13 +135,15 @@ public final class CheckQueue {
     /** The ids to start now, best first. They count as in flight until {@link #finished}. */
     public List<String> dispatch() {
         List<String> start = new ArrayList<>();
-        while (inFlight.size() < maxInFlight) {
+        while (true) {
             Item next = null;
             for (Item item : queued.values()) {
                 if (item.web && !webInFlight.isEmpty()) continue;           // WEB: one at a time
                 if (next == null || better(item, next)) next = item;
             }
             if (next == null) break;
+            final boolean urgent = next.priority == Priority.FAILOVER || next.priority == Priority.USER;
+            if (inFlight.size() >= maxInFlight + (urgent ? urgentExtra : 0)) break; // the extra is theirs alone
             queued.remove(next.id);
             inFlight.add(next.id);
             runningPriority.put(next.id, next.priority);

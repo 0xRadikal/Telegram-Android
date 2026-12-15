@@ -164,7 +164,7 @@ def ui_nodes():
                 m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds', ''))
                 if not m:
                     continue
-                nodes.append({'text': n.get('text', ''), 'desc': n.get('content-desc', ''), 'cls': n.get('class', ''),
+                nodes.append({'text': BIDI_MARKS.sub('', n.get('text', '')), 'desc': BIDI_MARKS.sub('', n.get('content-desc', '')), 'cls': n.get('class', ''),
                               'clickable': n.get('clickable') == 'true', 'checked': n.get('checked') == 'true',
                               'enabled': n.get('enabled') != 'false',
                               'selected': n.get('selected') == 'true', 'b': tuple(int(v) for v in m.groups())})
@@ -172,6 +172,10 @@ def ui_nodes():
         log('ui dump failed, attempt', attempt + 1)
         time.sleep(2)
     return []
+
+
+# Direction marks the app puts around names (round 15: a tab's title), invisible on screen: not part of what is read.
+BIDI_MARKS = re.compile('[\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 
 
 def ui_texts(nodes):
@@ -495,8 +499,10 @@ def connect_link(link, name):
 def open_proxy_screen():
     nodes = ui_nodes()
     w, h = SCREEN
+    # Round 15: 22% of the height, not 15%: on a 720 x 1280 screen the button's centre is at about 17% (run
+    # 49443227539: "proxy button not found" on the small screen; the app showed it).
     cands = [n for n in nodes if n['clickable'] and n['cls'].endswith('ImageView')
-             and center(n)[0] > w * 0.75 and center(n)[1] < h * 0.15]
+             and center(n)[0] > w * 0.75 and center(n)[1] < h * 0.22]
     if not cands:
         log('proxy button not found; screen:', ui_texts(nodes)[:30])
         screenshot('05-no-proxy-button')
@@ -3041,6 +3047,86 @@ def back_to_proxy_screen():
         time.sleep(3)
 
 
+def wait_log(lc, pattern, since, seconds):
+    """(device ms, line) of the first log line at or after since that matches pattern, read as the log grows (not the
+    whole file again each time: a bulletin is gone 1.5 s after its line); None after seconds."""
+    rx = re.compile(pattern)
+    deadline = time.time() + seconds
+    pos = 0
+    with open(lc.path, 'rb') as f:
+        while True:
+            f.seek(pos)
+            chunk = f.read()
+            end = chunk.rfind(b'\n') + 1
+            for raw in chunk[:end].split(b'\n'):
+                line = raw.decode('utf-8', 'replace').rstrip('\r')
+                m = re.match(r'\s*(\d+)\.(\d{3})\s', line)
+                if m and int(m.group(1)) * 1000 + int(m.group(2)) >= since and rx.search(line):
+                    return int(m.group(1)) * 1000 + int(m.group(2)), line
+            pos += end
+            if time.time() > deadline:
+                return None
+            time.sleep(0.1)
+
+
+def check_answer_shots(lc, identity, since, prefix, seconds=25):
+    """After a Check Now: waits for the scheduler's final answer of that proxy's check in the log (ok, or failed for
+    good; a first failure is tried again), then pictures right away and twice more, while the bulletin shows (1.5 s
+    for no answer, 2.75 s for an answer). Returns (device ms, line) of the answer, or None."""
+    hit = wait_log(lc, r'proxy lists: check %s (ok, \d+ ms|failed( again)?\s*$)' % check_tag(identity), since, seconds)
+    if hit is None:
+        log(prefix + ': no answer in the log within %d s' % seconds)
+        screenshot(prefix + '-none')
+        return None
+    log(prefix + ': answered %.2f s after the tap: %s' % ((hit[0] - since) / 1000, hit[1].split('proxy lists: ')[-1]))
+    for i in range(3):
+        screenshot('%s-%d' % (prefix, i))
+        time.sleep(0.35)
+    return hit
+
+
+def identity_of_addr(addr):
+    """The identity of the proxy at host:port, from the app's saved state (any list)."""
+    st = dump_state(read_prefs()[1], 'identity-of-' + addr.replace(':', '-'))
+    for l in st.get('lists', []):
+        for m in l.get('members', []):
+            if addr_of_identity(m['id']) == addr:
+                return m['id']
+    return None
+
+
+def row_addr(nodes, title):
+    """host:port from a proxy row's second line ("host:port \u00b7 status"), under its title."""
+    y2 = title['b'][3]
+    for n in nodes:
+        if n is not title and n['b'][1] >= y2 - 5 and n['b'][3] <= y2 + 120:
+            first = (n['text'] or '').split(' \u00b7 ')[0].strip()
+            if re.match(r'^[^\s:]+:\d+$', first):
+                return first
+    return None
+
+
+def ua_check_now(lc, r, nodes, row, prefix, identity=None):
+    """Check Now from a named row's menu, and its bulletin when the check answers (r[prefix]: seconds after the tap,
+    and the answer)."""
+    if identity is None:
+        addr = row_addr(nodes, row)
+        identity = identity_of_addr(addr) if addr else None
+    long_press(row)
+    t_tap = device_ms()
+    if tap_label('Check Now', attempts=2, exact=True) is None:
+        r[prefix] = 'no Check Now in the menu'
+        return
+    if identity is None:
+        r[prefix] = 'proxy not found in the state'
+        shots_burst(prefix)
+        return
+    hit = check_answer_shots(lc, identity, t_tap, prefix)
+    r[prefix] = None if hit is None else {'after_s': round((hit[0] - t_tap) / 1000, 2),
+                                          'answer': hit[1].split('proxy lists: ')[-1]}
+    time.sleep(2.5)
+
+
 def shots_burst(prefix, count=6, every=0.45):
     """Pictures in quick succession (screencap does not wait for the app), for a bulletin that shows 1.5 s."""
     for i in range(count):
@@ -3114,12 +3200,10 @@ def scenario_uiaudit(state, lc):
             if tap_label('Pin', attempts=2, exact=True) is not None:
                 time.sleep(2.5)
                 screenshot('ua-08-long-name-pinned')
-            n = next((x for x in ui_nodes() if (x['text'] or '').strip() == UA_PROXY_NAME), None)
+            nodes = ui_nodes()
+            n = next((x for x in nodes if (x['text'] or '').strip() == UA_PROXY_NAME), None)
             if n is not None:
-                long_press(n)
-                if tap_label('Check Now', attempts=2, exact=True) is not None:
-                    shots_burst('ua-09-bulletin-long-name')
-                    time.sleep(2)
+                ua_check_now(lc, r, nodes, n, 'ua-09-bulletin-long-name')
     # A proxy named in Persian (a link's name: adb cannot type Persian), in My Proxies: its row, and the Check Now
     # bulletin that names it in an English sentence.
     good = best_working(state)
@@ -3132,10 +3216,7 @@ def scenario_uiaudit(state, lc):
         r['persian_row'] = n is not None
         if n is not None:
             screenshot('ua-09b-persian-name-row')
-            long_press(n)
-            if tap_label('Check Now', attempts=2, exact=True) is not None:
-                shots_burst('ua-09c-bulletin-persian-name')
-                time.sleep(2)
+            ua_check_now(lc, r, None, n, 'ua-09c-bulletin-persian-name', identity=good[0][2])
     # The sort pill's other value, and a selection of ten.
     page_to_top()
     pill = next((n for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None)
@@ -3203,6 +3284,14 @@ def scenario_uiaudit(state, lc):
     screenshot('ua-14-small-screen')
     tap_tab_scrolling('Raydikalx Top 100')
     ua_shots('ua-14-small')
+    # The long name's Check Now bulletin on a narrow screen: two lines of text for the name and the answer.
+    page_to_top()
+    swipe_up()
+    time.sleep(1)
+    nodes = ui_nodes()
+    n = next((x for x in nodes if (x['text'] or '').strip() == UA_PROXY_NAME), None)
+    if n is not None:
+        ua_check_now(lc, r, nodes, n, 'ua-14-small-bulletin-long-name')
     rows = visible_rows()
     if len(rows) >= 3:
         long_press(rows[0])
