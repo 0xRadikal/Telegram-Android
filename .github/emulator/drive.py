@@ -2145,14 +2145,23 @@ NEW_UI = [False]  # the build has round 12's screens (set by scenario round12 / 
 
 def undo_now(shot, title='Proxy deleted'):
     """Right after Delete: a picture of the bulletin, then its text and Undo from one screen read, and Undo at once.
-    The bulletin stays 5 s; run 49175320708 waited for the text first and tapped Undo 6 s after Delete, too late."""
-    screenshot(shot)
+    The bulletin stays 5 s; run 49175320708 waited for the text first and tapped Undo 6 s after Delete, too late.
+    Round 15: the picture is taken while the screen is read, not before it (run 49458158103 tapped Undo 5 and 6 s
+    after Delete), and an Undo with no size (a copy outside the screen, tapped at (0, 0) there) is not the one."""
+    pic = subprocess.Popen(['adb', 'exec-out', 'screencap', '-p'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     nodes = ui_nodes()
     seen = any((n['text'] or n['desc'] or '').strip() == title for n in nodes)
-    undo = find(nodes, 'Undo', exact=True)
+    undo = find([n for n in nodes if n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]], 'Undo', exact=True)
     if undo is not None:
         tap_timed(undo)
         log('tapped Undo at', center(undo))
+    try:
+        data, _ = pic.communicate(timeout=30)
+        if data[:4] == b'\x89PNG':
+            with open(os.path.join(OUT, shot + '.png'), 'wb') as f:
+                f.write(data)
+    except subprocess.TimeoutExpired:
+        pic.kill()
     return seen, undo is not None
 
 
