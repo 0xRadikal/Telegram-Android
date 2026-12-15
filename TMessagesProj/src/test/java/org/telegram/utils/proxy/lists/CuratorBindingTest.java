@@ -1,6 +1,8 @@
 package org.telegram.utils.proxy.lists;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -41,5 +43,15 @@ public class CuratorBindingTest {
         assertTrue(CuratorBinding.verified("Raydikalx", "Raydikalx", null, "raw.githubusercontent.com/0xRadikal", null, URL));
         // Posted by another channel and no confirmation.
         assertFalse(CuratorBinding.verified("Raydikalx", "Raydikalx", "Copycat", null, null, URL));
+    }
+
+    @Test public void theReasonSaysHowTheChannelConfirmed() {
+        final String about = "raw.githubusercontent.com/0xRadikal";
+        final String pinned = "Our list: " + URL;
+        assertEquals(CuratorBinding.BY_POST, CuratorBinding.reason("Raydikalx", "raydikalx", "RAYDIKALX", about, pinned, URL));
+        assertEquals(CuratorBinding.BY_ABOUT, CuratorBinding.reason("Raydikalx", "Raydikalx", null, about, pinned, URL));
+        assertEquals(CuratorBinding.BY_PINNED, CuratorBinding.reason("Raydikalx", "Raydikalx", "Copycat", "no link here", pinned, URL));
+        assertNull(CuratorBinding.reason("Raydikalx", "Raydikalx", null, "no link here", "nor here", URL));
+        assertNull(CuratorBinding.reason("Raydikalx", "Other", "Other", about, pinned, URL));   // not the declared channel
     }
 }

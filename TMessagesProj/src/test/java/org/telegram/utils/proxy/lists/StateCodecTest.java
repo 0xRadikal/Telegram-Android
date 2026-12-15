@@ -35,6 +35,13 @@ public class StateCodecTest {
         l.providerChannel = "Raydikalx";
         l.expireAtSec = -5;                                  // negative numbers survive too
         l.curatorVerified = true;
+        l.verifiedAt = 1796515100000L;
+        l.curatorChannel = "Raydikalx";
+        l.curatorUrl = l.sourceValue;
+        l.curatorVerifiedBy = "about";
+        l.curatorCheckedAt = 1796515150000L;
+        l.curatorCheckFailed = true;
+        l.curatorPostedBy = "raydikalx";
         l.mirrors.add("https://cdn.jsdelivr.net/gh/0xRadikal/Free-Telegram-Proxy@main/top100.txt");
         s.lists.add(l);
         ListsState.Membership m = new ListsState.Membership();
@@ -76,6 +83,18 @@ public class StateCodecTest {
         assertNull(l.lastError);
         assertEquals(-5, l.expireAtSec);
         assertTrue(l.curatorVerified);
+        assertEquals(1796515100000L, l.verifiedAt);
+        assertEquals("Raydikalx", l.curatorChannel);                // M5: the curator check (tags 32 to 37)
+        assertEquals(l.sourceValue, l.curatorUrl);
+        assertEquals("about", l.curatorVerifiedBy);
+        assertEquals(1796515150000L, l.curatorCheckedAt);
+        assertTrue(l.curatorCheckFailed);
+        assertEquals("raydikalx", l.curatorPostedBy);
+        ListsState.ListInfo my = d.lists.get(0);                    // a list never checked: all at their defaults
+        assertNull(my.curatorChannel);
+        assertNull(my.curatorPostedBy);
+        assertEquals(0, my.curatorCheckedAt);
+        assertFalse(my.curatorCheckFailed);
         assertEquals(1, l.mirrors.size());
         assertEquals("my", d.lists.get(0).id);
         assertEquals("OPEN", d.lists.get(0).gate);                // default kept

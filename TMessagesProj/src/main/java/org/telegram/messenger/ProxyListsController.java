@@ -196,6 +196,7 @@ public final class ProxyListsController {
         try {
             resumed = true;
             checkDue();
+            ProxyCuratorVerifier.getInstance().checkDue(); // M5: curators once a day (§7.2)
         } catch (Throwable t) {
             FileLog.e(t);
         }
@@ -890,6 +891,7 @@ public final class ProxyListsController {
         l.retryNotBefore = 0;
         SharedConfig.saveProxyList(); // "proxy_list" and "proxy_lists_v1" in one editor
         notifyUpdated(l.id);
+        ProxyCuratorVerifier.getInstance().checkIfDue(l.id); // M5: the channel it names (§7.2), when logged in
     }
 
     /** A proxy the list has (again): no longer "removed from list". */

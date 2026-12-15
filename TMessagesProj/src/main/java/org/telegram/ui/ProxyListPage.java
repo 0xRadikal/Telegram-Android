@@ -35,6 +35,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.ProxyCheckScheduler;
 import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.ProxyListsStore;
@@ -58,6 +59,7 @@ import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.CheckQueue;
+import org.telegram.utils.proxy.lists.CuratorCheck;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.MembershipGate;
 
@@ -819,6 +821,8 @@ public class ProxyListPage extends FrameLayout {
         private final TextView titleView;
         private final TextView statsView;
         private final SourceLine sourceView;
+        /** M5 (SPEC §7.2-§7.4): the list's channel, "Curated by @X" once verified, else "via @X"; gone without one. */
+        private final TextView curatorView;
         private final ProgressLine progressView;
         private final LinearLayout buttons;
         private final TextView updateButton;
@@ -868,10 +872,18 @@ public class ProxyListPage extends FrameLayout {
             sourceView.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(sourceView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
 
+            curatorView = new TextView(context);
+            curatorView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            curatorView.setSingleLine(true);
+            curatorView.setEllipsize(TextUtils.TruncateAt.END);
+            curatorView.setVisibility(GONE);
+            texts.addView(curatorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+
             final int textGravity = LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT;
             titleView.setGravity(textGravity);
             statsView.setGravity(textGravity);
             sourceView.setGravity(textGravity);
+            curatorView.setGravity(textGravity);
             shareIcon = new ImageView(context);
             shareIcon.setScaleType(ImageView.ScaleType.CENTER);
             shareIcon.setImageResource(R.drawable.msg_share);
@@ -978,6 +990,8 @@ public class ProxyListPage extends FrameLayout {
                 ThemeBind.textColor(sourceView, Theme.key_windowBackgroundWhiteGrayText2);
             }
 
+            updateCurator();
+
             final ArrayList<TextView> order = new ArrayList<>();
             if (url) {
                 setButton(updateButton, R.drawable.msg_retry, getString(R.string.ProxyListUpdateShort));
@@ -1012,6 +1026,40 @@ public class ProxyListPage extends FrameLayout {
         public void updateColors() {
             update(); // the buttons' tints and the avatar's colors come from the theme
             progressView.invalidate();
+        }
+
+        /**
+         * M5 (SPEC §7.2 to §7.4): the channel the list names. Once a check (with a logged-in account) found that the
+         * channel confirms the list, "Curated by @X" with a check, in blue, and a tap opens the channel. Until then, and
+         * always before login, a plain grey "via @X": a claim the list makes, with nothing to tap.
+         */
+        private void updateCurator() {
+            final CuratorCheck.Shown shown = CuratorCheck.shown(list);
+            if (shown == CuratorCheck.Shown.NONE) {
+                curatorView.setVisibility(GONE);
+                curatorView.setOnClickListener(null);
+                curatorView.setClickable(false);
+                return;
+            }
+            final String channel = list.providerChannel;
+            curatorView.setVisibility(VISIBLE);
+            if (shown == CuratorCheck.Shown.VERIFIED) {
+                final SpannableStringBuilder text = new SpannableStringBuilder(LocaleController.formatString(R.string.ProxyListCuratedBy, channel));
+                text.append(" v");
+                final ColoredImageSpan check = new ColoredImageSpan(R.drawable.msg_check_s);
+                check.translate(0, dp(1));
+                text.setSpan(check, text.length() - 1, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                curatorView.setText(text);
+                curatorView.setContentDescription(LocaleController.formatString(R.string.ProxyListCuratedByVerified, channel));
+                ThemeBind.textColor(curatorView, Theme.key_windowBackgroundWhiteBlueText4);
+                curatorView.setOnClickListener(v -> MessagesController.getInstance(UserConfig.selectedAccount).openByUserName(channel, fragment, 1));
+            } else {
+                curatorView.setText(LocaleController.formatString(R.string.ProxyListVia, channel));
+                curatorView.setContentDescription(null);
+                ThemeBind.textColor(curatorView, Theme.key_windowBackgroundWhiteGrayText2);
+                curatorView.setOnClickListener(null);
+                curatorView.setClickable(false);
+            }
         }
 
         /** The name ends before the Share icon while it shows (30dp: its 24dp glyph and a gap); else it takes the line. */

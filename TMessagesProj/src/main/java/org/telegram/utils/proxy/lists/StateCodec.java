@@ -48,6 +48,8 @@ public final class StateCodec {
             o.num(28, l.retryNotBefore);
             o.num(29, l.updateIntervalMinutes); o.bool(30, l.autoUpdate);
             for (String d : l.deleted) o.str(31, d);
+            o.str(32, l.curatorChannel); o.str(33, l.curatorUrl); o.str(34, l.curatorVerifiedBy);
+            o.num(35, l.curatorCheckedAt); o.bool(36, l.curatorCheckFailed); o.str(37, l.curatorPostedBy);
             o.end();
         }
         o.varint(s.memberships.size());
@@ -120,6 +122,12 @@ public final class StateCodec {
                         case 29: l.updateIntervalMinutes = in.int32(); break;
                         case 30: l.autoUpdate = in.bool(); break;
                         case 31: l.deleted.add(in.str()); break;
+                        case 32: l.curatorChannel = in.str(); break;
+                        case 33: l.curatorUrl = in.str(); break;
+                        case 34: l.curatorVerifiedBy = in.str(); break;
+                        case 35: l.curatorCheckedAt = in.num(); break;
+                        case 36: l.curatorCheckFailed = in.bool(); break;
+                        case 37: l.curatorPostedBy = in.str(); break;
                         default: in.skip(); break;
                     }
                 }

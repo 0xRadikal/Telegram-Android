@@ -21,10 +21,23 @@ public final class CuratorBinding {
      */
     public static boolean verified(String declaredChannel, String channel, String postedByChannel,
                                    String about, String pinnedText, String listUrl) {
-        if (declaredChannel == null || channel == null || !declaredChannel.equalsIgnoreCase(channel)) return false;
-        if (postedByChannel != null && postedByChannel.equalsIgnoreCase(channel)) return true;
-        return aboutConfirms(about, listUrl) || pinnedConfirms(pinnedText, listUrl);
+        return reason(declaredChannel, channel, postedByChannel, about, pinnedText, listUrl) != null;
     }
+
+    /**
+     * The same verdict, with how the channel confirmed the list: {@link #BY_POST}, {@link #BY_ABOUT} or
+     * {@link #BY_PINNED} (in that order); null when the curator is not verified.
+     */
+    public static String reason(String declaredChannel, String channel, String postedByChannel,
+                                String about, String pinnedText, String listUrl) {
+        if (declaredChannel == null || channel == null || !declaredChannel.equalsIgnoreCase(channel)) return null;
+        if (postedByChannel != null && postedByChannel.equalsIgnoreCase(channel)) return BY_POST;
+        if (aboutConfirms(about, listUrl)) return BY_ABOUT;
+        if (pinnedConfirms(pinnedText, listUrl)) return BY_PINNED;
+        return null;
+    }
+
+    public static final String BY_POST = "post", BY_ABOUT = "about", BY_PINNED = "pinned";
 
     public static boolean aboutConfirms(String about, String listUrl) {
         if (about == null || listUrl == null) return false;

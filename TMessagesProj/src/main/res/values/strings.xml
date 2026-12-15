@@ -12298,4 +12298,6 @@
     <string name="ProxyListUnavailableKeptOutInfo_one">The list won\'t add it back when it updates.</string>
     <string name="ProxyListUnavailableKeptOutInfo_other">The list won\'t add them back when it updates.</string>
     <string name="ProxyListNoUnavailable">No unavailable proxies right now</string>
+    <string name="ProxyListCuratedBy">Curated by @%1$s</string>
+    <string name="ProxyListCuratedByVerified">Curated by @%1$s, verified</string>
 </resources>
