@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
 import android.text.TextDirectionHeuristics;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -159,40 +161,71 @@ public final class ProxyRowMenu {
                 return;
             }
             if (ms != null && ms != -1) { // as the scheduler counts it: -1 is no answer, anything else a ping (0 too)
-                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check,
-                        LocaleController.formatString(R.string.ProxyListCheckedOk, nameInSentence(R.string.ProxyListCheckedOk, title), ms)).show();
+                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, sentence(R.string.ProxyListCheckedOk, title, ms)).show();
             } else {
                 // Round 15: shown as long as an answer (2.75 s). An error bulletin's own 1.5 s was short for its two
                 // lines, and the answer, the shorter news, stayed almost twice as long.
-                BulletinFactory.of(fragment).createErrorBulletin(
-                        LocaleController.formatString(R.string.ProxyListCheckedNoAnswer, nameInSentence(R.string.ProxyListCheckedNoAnswer, title)))
+                BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedNoAnswer, title))
                         .setDuration(Bulletin.DURATION_LONG).show();
             }
         });
     }
 
     /**
-     * Round 15: a proxy's name as it goes into a bulletin's sentence ({@code sentenceRes}, the name its %1$s).
+     * Round 15: a Check Now bulletin's sentence ({@code res}), the proxy's name its %1$s and {@code rest} what follows.
      * <ul>
-     *   <li>Isolated in the sentence's own direction (BidiFormatter: marks and an embedding). A Persian name first in
-     *   the English "%1$s answered in %2$d ms" made the whole sentence right to left: the answer read before the
-     *   name, a name's closing bracket at its other end.</li>
-     *   <li>At most a line long (the bulletin's text: 15dp sans-serif, two lines at most, cut with "…"), so the answer
-     *   after the name always shows. A long name filled both lines and cut the answer off.</li>
+     *   <li>The name is isolated in the sentence's own direction (BidiFormatter: marks, and an embedding when its
+     *   script runs the other way). A Persian name first in the English "%1$s answered in %2$d ms" made the whole
+     *   sentence right to left, the answer read before the name (emulator run 49449733849).</li>
+     *   <li>The bulletin shows two lines of text and cuts the rest, and the answer comes after the name: a name too
+     *   long for both lines gives way at its end, keeping as much of it as fits.</li>
      * </ul>
      */
-    static String nameInSentence(int sentenceRes, String name) {
+    static String sentence(int res, String name, Object... rest) {
         final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        paint.setTypeface(Typeface.SANS_SERIF);
+        paint.setTypeface(Typeface.SANS_SERIF); // Bulletin.LottieLayout's text: 15dp sans-serif
         paint.setTextSize(AndroidUtilities.dp(15));
-        // A bulletin's text on a phone: the screen's width less the bulletin's padding (2 x 16dp), its icon (56dp) and
-        // the text's end (16dp). Tablets and landscape show it as wide as its text: a line of the screen's short side.
-        final int line = Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y) - AndroidUtilities.dp(104);
-        final CharSequence cut = TextUtils.ellipsize(name, paint, Math.max(AndroidUtilities.dp(120), line), TextUtils.TruncateAt.END);
+        // Its width on a phone: the screen's less the bulletin's padding (2 x 16dp), its icon (56dp) and the text's end
+        // (16dp), and 4dp to spare. Tablets and landscape show it as wide as its text: the screen's short side then.
+        final int width = Math.max(AndroidUtilities.dp(120),
+                Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y) - AndroidUtilities.dp(108));
         // The sentence's direction: its own words' (a translation may be right to left), not the placeholders'.
-        final String words = getString(sentenceRes).replaceAll("%(\\d+\\$)?[a-z]", "");
-        final boolean rtl = TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(words, 0, words.length());
-        return BidiFormatter.getInstance(rtl).unicodeWrap(cut.toString());
+        final String words = getString(res).replaceAll("%(\\d+\\$)?[a-z]", "");
+        final BidiFormatter bidi = BidiFormatter.getInstance(TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(words, 0, words.length()));
+        final String whole = format(res, bidi.unicodeWrap(name), rest);
+        if (lineCount(whole, paint, width) <= 2) {
+            return whole;
+        }
+        float fits = 0, tooLong = paint.measureText(name);
+        for (int i = 0; i < 12 && tooLong - fits > 1; i++) { // the widest cut of the name that keeps two lines
+            final float mid = (fits + tooLong) / 2;
+            if (lineCount(format(res, bidi.unicodeWrap(cut(name, paint, mid)), rest), paint, width) <= 2) {
+                fits = mid;
+            } else {
+                tooLong = mid;
+            }
+        }
+        return format(res, bidi.unicodeWrap(cut(name, paint, fits)), rest);
+    }
+
+    private static String cut(String name, TextPaint paint, float width) {
+        return TextUtils.ellipsize(name, paint, width, TextUtils.TruncateAt.END).toString();
+    }
+
+    private static String format(int res, String name, Object... rest) {
+        final Object[] args = new Object[rest.length + 1];
+        args[0] = name;
+        System.arraycopy(rest, 0, args, 1, rest.length);
+        return LocaleController.formatString(res, args);
+    }
+
+    /** Lines of {@code text} at {@code width}, broken as a TextView breaks them; no hyphens (Android 10's default). */
+    private static int lineCount(CharSequence text, TextPaint paint, int width) {
+        return StaticLayout.Builder.obtain(text, 0, text.length(), paint, width)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+                .build()
+                .getLineCount();
     }
 
     /** Deletes the proxy (from every list; a list with a source keeps it out of its updates), with Undo. */

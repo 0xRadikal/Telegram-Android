@@ -28,6 +28,7 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
+import androidx.core.text.BidiFormatter;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -634,11 +635,12 @@ public class ProxyListPage extends FrameLayout {
         final CharSequence name = TextUtils.ellipsize(title == null ? "" : title, tabPaint, dp(TAB_TITLE_MAX_DP), TextUtils.TruncateAt.END);
         // Round 15: the count after the name on the tab's own side, whatever the name's script. A Persian name in an
         // English UI made the whole title right to left, the count before the name, and an English name in an Arabic UI
-        // the other way (emulator run 49401630211). A mark of the UI's direction leads, and another follows the name,
-        // so the count's digits do not join an Arabic or Persian name (Unicode bidi rule W2).
-        final char mark = LocaleController.isRTL ? '\u200F' : '\u200E';
+        // the other way (emulator run 49401630211). The name is isolated in the UI's direction (BidiFormatter: marks,
+        // and an embedding when its script runs the other way): the count's digits do not join an Arabic or Persian
+        // name (Unicode bidi rule W2), and a shortened name's "…" stays at its own end. With marks alone the "…" of a
+        // Persian name stood at its start, by the count (emulator run 49451960881).
         final SpannableStringBuilder sb = new SpannableStringBuilder();
-        sb.append(mark).append(name).append(mark);
+        sb.append(BidiFormatter.getInstance(LocaleController.isRTL).unicodeWrap(name));
         final int start = sb.length();
         sb.append(" ").append(String.valueOf(count));
         sb.setSpan(new CountSpan(count), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
