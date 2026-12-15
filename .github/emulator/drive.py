@@ -3116,7 +3116,9 @@ def reveal_row(text, tries=6):
     x = w // 2
     for i in range(tries):
         nodes = ui_nodes()
-        n = next((x_ for x_ in nodes if (x_['text'] or '').strip() == text), None)
+        # Not a copy with no size: a page next to the shown one is kept in the tree (run 49451960881: (0, 0, 0, 0)).
+        n = next((x_ for x_ in nodes if (x_['text'] or '').strip() == text
+                  and x_['b'][2] > x_['b'][0] and x_['b'][3] > x_['b'][1]), None)
         tabs = tab_node(nodes, 'My Proxies')
         top = tabs['b'][3] if tabs is not None else 0
         log('reveal_row %d: row %s, tab strip bottom %d, screen %dx%d' % (i, n['b'] if n else None, top, w, h))
@@ -3147,13 +3149,20 @@ def ua_check_now(lc, r, nodes, row, prefix, identity=None):
     if tap_label('Check Now', attempts=2, exact=True) is None:
         r[prefix] = 'no Check Now in the menu'
         return
+    t_after = device_ms()  # the tap was sent; reading the menu before it takes a dump's time (it waits for idle)
     if identity is None:
         r[prefix] = 'proxy not found in the state'
         shots_burst(prefix)
         return
     hit = check_answer_shots(lc, identity, t_tap, prefix)
-    r[prefix] = None if hit is None else {'after_s': round((hit[0] - t_tap) / 1000, 2),
-                                          'answer': hit[1].split('proxy lists: ')[-1]}
+    if hit is None:
+        r[prefix] = None
+    else:
+        started = wait_log(lc, r'proxy lists: check %s started' % check_tag(identity), t_tap, 1)
+        r[prefix] = {'answer': hit[1].split('proxy lists: ')[-1],
+                     'tap_to_start_s': round((started[0] - t_after) / 1000, 2) if started else None,
+                     'start_to_answer_s': round((hit[0] - started[0]) / 1000, 2) if started else None,
+                     'started': started[1].split('proxy lists: ')[-1] if started else None}
     time.sleep(2.5)
 
 
