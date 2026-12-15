@@ -184,11 +184,14 @@ public final class ProxyRowMenu {
     static String sentence(int res, String name, Object... rest) {
         final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         paint.setTypeface(Typeface.SANS_SERIF); // Bulletin.LottieLayout's text: 15dp sans-serif
-        paint.setTextSize(AndroidUtilities.dp(15));
+        // As TextView.setTextSize(COMPLEX_UNIT_DIP, 15) sizes it: not rounded up as dp() rounds (42 px for 41.25 at
+        // density 2.75 cut a name that fit: emulator run 49456206259).
+        paint.setTextSize(15 * AndroidUtilities.density);
         // Its width on a phone: the screen's less the bulletin's padding (2 x 16dp), its icon (56dp) and the text's end
-        // (16dp), and 4dp to spare. Tablets and landscape show it as wide as its text: the screen's short side then.
+        // (16dp), each rounded as LayoutHelper rounds it. Tablets and landscape show it as wide as its text: the
+        // screen's short side then.
         final int width = Math.max(AndroidUtilities.dp(120),
-                Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y) - AndroidUtilities.dp(108));
+                Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y) - 3 * AndroidUtilities.dp(16) - AndroidUtilities.dp(56));
         // The sentence's direction: its own words' (a translation may be right to left), not the placeholders'.
         final String words = getString(res).replaceAll("%(\\d+\\$)?[a-z]", "");
         final BidiFormatter bidi = BidiFormatter.getInstance(TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(words, 0, words.length()));
