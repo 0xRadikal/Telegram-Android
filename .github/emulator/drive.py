@@ -3106,12 +3106,33 @@ def row_addr(nodes, title):
     return None
 
 
+def reveal_row(text, tries=5):
+    """A row's title node where nothing covers it: below the tab strip (it sticks to the top once the page scrolls,
+    and rows pass under it: run 49447957839, a long press there opened no menu) and above the navigation bar."""
+    w, h = SCREEN
+    for _ in range(tries):
+        nodes = ui_nodes()
+        n = next((x for x in nodes if (x['text'] or '').strip() == text), None)
+        tabs = tab_node(nodes, 'My Proxies')
+        top = tabs['b'][3] if tabs is not None else 0
+        step_px = int(h * 0.15)
+        if n is not None and n['b'][1] > top + 30 and center(n)[1] < h * 0.85:  # the strip's glass: ~20 px more
+            return n
+        if n is not None and n['b'][1] <= top + 30:  # under the tab strip: the page down a little
+            shell(f'input swipe {w // 2} {int(h * 0.5)} {w // 2} {int(h * 0.5) + step_px} 600')
+        else:  # below, or not laid out yet: the page up a little
+            shell(f'input swipe {w // 2} {int(h * 0.7)} {w // 2} {int(h * 0.7) - step_px} 600')
+        time.sleep(1.2)
+    return None
+
+
 def ua_check_now(lc, r, nodes, row, prefix, identity=None):
     """Check Now from a named row's menu, and its bulletin when the check answers (r[prefix]: seconds after the tap,
     and the answer)."""
     if identity is None:
         addr = row_addr(nodes, row)
         identity = identity_of_addr(addr) if addr else None
+        r.setdefault('named_identity', identity)
     long_press(row)
     t_tap = device_ms()
     if tap_label('Check Now', attempts=2, exact=True) is None:
@@ -3141,6 +3162,39 @@ def ua_shots(prefix):
     screenshot(prefix + '-top')
     swipe_up()
     screenshot(prefix + '-rows')
+
+
+def scenario_cardage(state, lc):
+    """Round 15: a list's card says how long ago the list was updated ("updated 5 min ago"); does the text move on
+    while the screen stays open, untouched? Read from the screen twice, 150 s apart, against the age the app's saved
+    state gives (lastUpdatedAt)."""
+    r = {}
+    lst = the_list(state)
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    time.sleep(2)
+
+    def shown():
+        n = next((x for x in ui_nodes() if re.search(r'updated|just now', x['text'] or '')), None)
+        return n['text'] if n else None
+
+    st = dump_state(read_prefs()[1], 'cardage')
+    l = next((x for x in st.get('lists', []) if lst and x.get('id') == lst['id']), None)
+    updated_at = l.get('lastUpdatedAt') if l else None
+    r['t0_age_s'] = None
+    t0 = device_ms()
+    r['shown0'] = shown()
+    screenshot('ca-0-card')
+    time.sleep(150)
+    t1 = device_ms()
+    r['shown1'] = shown()
+    screenshot('ca-1-card-150s-later')
+    if updated_at:
+        r['t0_age_s'] = round((t0 - updated_at) / 1000)
+        r['t1_age_s'] = round((t1 - updated_at) / 1000)
+    r['moved_on'] = r['shown0'] != r['shown1']
+    step('cardage', **r)
+    return state
 
 
 def scenario_uiaudit(state, lc):
@@ -3206,7 +3260,8 @@ def scenario_uiaudit(state, lc):
                 ua_check_now(lc, r, nodes, n, 'ua-09-bulletin-long-name')
     # A proxy named in Persian (a link's name: adb cannot type Persian), in My Proxies: its row, and the Check Now
     # bulletin that names it in an English sentence.
-    good = best_working(state)
+    # Another proxy than the one named long: run 49447957839 linked that same one, and its row kept the long name.
+    good = best_working(state, exclude={r.get('named_identity')})
     if good:
         connect_link(link_of(good[0][2]) + '&name=' + urllib.parse.quote(UA_PROXY_NAME_FA, safe=''), 'ua-09a-persian-link')
         time.sleep(3)
@@ -3286,12 +3341,12 @@ def scenario_uiaudit(state, lc):
     ua_shots('ua-14-small')
     # The long name's Check Now bulletin on a narrow screen: two lines of text for the name and the answer.
     page_to_top()
-    swipe_up()
-    time.sleep(1)
-    nodes = ui_nodes()
-    n = next((x for x in nodes if (x['text'] or '').strip() == UA_PROXY_NAME), None)
+    n = reveal_row(UA_PROXY_NAME)
     if n is not None:
-        ua_check_now(lc, r, nodes, n, 'ua-14-small-bulletin-long-name')
+        ua_check_now(lc, r, ui_nodes(), n, 'ua-14-small-bulletin-long-name', identity=r.get('named_identity'))
+    else:
+        r['ua-14-small-bulletin-long-name'] = 'row not found'
+        screenshot('ua-14-small-no-row')
     rows = visible_rows()
     if len(rows) >= 3:
         long_press(rows[0])
@@ -3308,6 +3363,24 @@ def scenario_uiaudit(state, lc):
     if m:
         SCREEN[0], SCREEN[1] = int(m.group(1)), int(m.group(2))
     time.sleep(6)
+    back_to_proxy_screen()
+    # Landscape, a phone turned (Telegram turns its screens; the login screen under this one may not).
+    shell('settings put system accelerometer_rotation 0')
+    shell('settings put system user_rotation 1')
+    time.sleep(4)
+    nodes = ui_nodes()  # turned or not, as the screen's own nodes reach: wider than tall when turned
+    extent = [max((n['b'][2] for n in nodes), default=0), max((n['b'][3] for n in nodes), default=0)]
+    r['landscape_extent'] = extent
+    if extent[0] > extent[1]:
+        SCREEN[0], SCREEN[1] = SCREEN[1], SCREEN[0]
+        back_to_proxy_screen()
+        tap_tab_scrolling('Raydikalx Top 100')
+        ua_shots('ua-16-landscape')
+        SCREEN[0], SCREEN[1] = SCREEN[1], SCREEN[0]
+    else:
+        screenshot('ua-16-landscape-not-turned')
+    shell('settings put system user_rotation 0')
+    time.sleep(4)
     back_to_proxy_screen()
     # The add sheet of a list with a long name (not added).
     view(named_list_link('perf-4.txt', UA_NAMES[1]))
@@ -3491,6 +3564,8 @@ def main():
             raise RuntimeError('the list could not be added')
         if 'sweep' in SCENARIOS:
             state = scenario_sweep(state, lc)
+        if 'cardage' in SCENARIOS:
+            state = scenario_cardage(state, lc)
         if 'ui' in SCENARIOS:
             state = scenario_ui(state, lc)
         if 'menu' in SCENARIOS:
