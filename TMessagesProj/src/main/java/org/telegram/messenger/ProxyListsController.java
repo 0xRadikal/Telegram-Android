@@ -1473,6 +1473,112 @@ public final class ProxyListsController {
         notifyUpdated(listId);
     }
 
+    // ------------------------------------------------------------------ Remove unavailable (round 16, H4, R16, R169)
+
+    /**
+     * The proxies of a list (or My Proxies) that "Remove unavailable" takes, in the list's order: their last stored
+     * check failed (ProxyHealth.qualifiesForRemoval; since round 12 a stored failure is the second in a row, §5.4), and
+     * none is being checked now. Never the chosen proxy, never a pinned one. A row saying "Unavailable" is not enough:
+     * one never checked says so too, and so does a failure auto-switch saw, which is not stored (round 12).
+     */
+    public static List<SharedConfig.ProxyInfo> unavailableIn(String listId) {
+        final List<SharedConfig.ProxyInfo> out = new ArrayList<>();
+        if (listId == null) {
+            return out;
+        }
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        for (SharedConfig.ProxyInfo info : members(listId)) {
+            if (info.settings == null || info.available || info.checking || scheduler.isPending(info)) {
+                continue;
+            }
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+            if (ProxyHealth.qualifiesForRemoval(meta, info == SharedConfig.currentProxy)) {
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Unavailable as the rows show it, but kept by "Remove unavailable" because they are pinned or the chosen proxy (the
+     * dialog says so when there are any).
+     */
+    public static int unavailableKept(String listId) {
+        int kept = 0;
+        if (listId == null) {
+            return 0;
+        }
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        for (SharedConfig.ProxyInfo info : members(listId)) {
+            if (info.settings == null || info.available || info.checking || scheduler.isPending(info)) {
+                continue;
+            }
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+            if (ProxyHealth.lastCheckFailed(meta) && !ProxyHealth.qualifiesForRemoval(meta, info == SharedConfig.currentProxy)) {
+                kept++;
+            }
+        }
+        return kept;
+    }
+
+    /** Whether any of these proxies is also in another list, or in My Proxies (they stay there). */
+    public static boolean anyAlsoElsewhere(List<SharedConfig.ProxyInfo> infos, String listId) {
+        final Map<String, Set<String>> listsOf = ProxyListsStore.listsOfProxy();
+        for (SharedConfig.ProxyInfo info : infos) {
+            final Set<String> lists = listsOf.get(ProxyListsStore.identity(info.settings));
+            if (lists != null && lists.size() > 1 && lists.contains(listId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Round 16, "Remove unavailable" (H4; Telegram's own tracker asked for it, REVIEW R16): takes the list's
+     * unavailable proxies out of it, with one Undo ({@link #undoDeletes}). Which ones is decided again here, not when the
+     * dialog opened (a check may have answered since). A proxy that is only in this list leaves the app, as Delete does;
+     * one that is also in another list, or in My Proxies, stays there. A list with a link keeps them out of its updates
+     * (Edit List restores them).
+     * @return what Undo needs, one entry per proxy taken out
+     */
+    public static List<Deleted> removeUnavailable(String listId) {
+        final List<Deleted> out = new ArrayList<>();
+        if (listId == null || ProxyListsStore.get().list(listId) == null) {
+            return out;
+        }
+        final Map<String, Set<String>> listsOf = ProxyListsStore.listsOfProxy();
+        for (SharedConfig.ProxyInfo info : unavailableIn(listId)) {
+            // A member of this list: only here, it leaves the app; also elsewhere, it leaves this list only.
+            final String id = ProxyListsStore.identity(info.settings);
+            final Set<String> lists = listsOf.get(id);
+            final Deleted d = lists != null && lists.size() > 1 ? leaveList(info, id, listId) : deleteOne(info);
+            if (d != null) {
+                out.add(d);
+            }
+        }
+        if (!out.isEmpty()) {
+            SharedConfig.saveProxyList(); // reconcile() drops the memberships and metadata of those that left the app
+            notifyUpdated(null);
+        }
+        return out;
+    }
+
+    /** Out of one list only: the proxy stays in its other lists (or My Proxies); a list with a link keeps it out. */
+    private static Deleted leaveList(SharedConfig.ProxyInfo info, String id, String listId) {
+        final ListsState.Membership m = ProxyListsStore.membership(id, listId);
+        if (m == null) {
+            return null;
+        }
+        final Deleted d = new Deleted(info, SharedConfig.proxyList.indexOf(info), id);
+        d.memberships.add(m);
+        ProxyListsStore.removeMembership(id, listId);
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        if (l != null && "url".equals(l.sourceType) && l.deleted.add(id)) {
+            d.blockedIn.add(listId);
+        }
+        return d; // no meta: the proxy and what is known of it stay in the app
+    }
+
     /** The proxies of a list, in the list's order. */
     public static List<SharedConfig.ProxyInfo> members(String listId) {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();

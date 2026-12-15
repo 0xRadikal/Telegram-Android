@@ -12283,4 +12283,17 @@
     <string name="ProxyListRestoreDeleted_one">Restore %1$d Deleted Proxy</string>
     <string name="ProxyListRestoreDeleted_other">Restore %1$d Deleted Proxies</string>
     <string name="ProxyListDeletedRestored">They come back with the list\'s next update.</string>
+    <string name="ProxyListRemoveUnavailableRow_one">Remove %1$d Unavailable Proxy</string>
+    <string name="ProxyListRemoveUnavailableRow_other">Remove %1$d Unavailable Proxies</string>
+    <string name="ProxyListRemoveUnavailableTitle">Remove unavailable proxies?</string>
+    <string name="ProxyListRemoveUnavailableText_one">%1$d proxy didn\'t answer its last check. It will be removed from %2$s.</string>
+    <string name="ProxyListRemoveUnavailableText_other">%1$d proxies didn\'t answer their last check. They will be removed from %2$s.</string>
+    <string name="ProxyListRemoveUnavailableElsewhere_one">It is also in another list, and stays there.</string>
+    <string name="ProxyListRemoveUnavailableElsewhere_other">Those that are also in another list stay there.</string>
+    <string name="ProxyListRemoveUnavailableKeptOut_one">The list won\'t add it back when it updates. Edit List can restore it.</string>
+    <string name="ProxyListRemoveUnavailableKeptOut_other">The list won\'t add them back when it updates. Edit List can restore them.</string>
+    <string name="ProxyListRemoveUnavailablePinnedStay">Pinned proxies and the current one stay.</string>
+    <string name="ProxyListUnavailableRemoved_one">%1$d unavailable proxy removed</string>
+    <string name="ProxyListUnavailableRemoved_other">%1$d unavailable proxies removed</string>
+    <string name="ProxyListNoUnavailable">No unavailable proxies right now</string>
 </resources>

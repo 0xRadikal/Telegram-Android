@@ -37,16 +37,20 @@ public class ProxyHealthTest {
         assertTrue(ProxyHealth.lastCheckFailed(m));
     }
 
-    @Test public void removeUnavailableNeedsThreeFailuresAndSparesCurrentAndPinned() {
+    @Test public void removeUnavailableTakesAStoredFailureAndSparesCurrentAndPinned() {
         ListsState.ProxyMeta m = meta();
-        for (int i = 0; i < 2; i++) ProxyHealth.applyCheck(m, NOW + i, -1);
-        assertFalse(ProxyHealth.qualifiesForRemoval(m, false));
-        ProxyHealth.applyCheck(m, NOW + 3, -1);
-        assertTrue(ProxyHealth.qualifiesForRemoval(m, false));
+        assertFalse(ProxyHealth.qualifiesForRemoval(m, false));    // never checked: unknown, not unavailable
+        ProxyHealth.applyCheck(m, NOW, 120);
+        assertFalse(ProxyHealth.qualifiesForRemoval(m, false));    // it answered
+        ProxyHealth.applyCheck(m, NOW + 1, -1);
+        assertTrue(ProxyHealth.qualifiesForRemoval(m, false));     // its last stored check failed (the second in a row)
         assertFalse(ProxyHealth.qualifiesForRemoval(m, true));     // the current proxy
         m.pinned = true;
         assertFalse(ProxyHealth.qualifiesForRemoval(m, false));
-        assertFalse(ProxyHealth.qualifiesForRemoval(null, false)); // never checked: unknown, not unavailable
+        m.pinned = false;
+        ProxyHealth.applyCheck(m, NOW + 2, 300);
+        assertFalse(ProxyHealth.qualifiesForRemoval(m, false));    // it answered again
+        assertFalse(ProxyHealth.qualifiesForRemoval(null, false));
     }
 
     @Test public void candidatesFeedTheFailoverOrder() {

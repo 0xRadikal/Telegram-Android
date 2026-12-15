@@ -40,6 +40,11 @@ public final class Limits {
     /** §11.3 rule 5: sponsored tie-break band. */
     public static final double SPONSOR_BAND_RATIO = 1.25;
     public static final int SPONSOR_BAND_ABS_MS = 150;
-    /** §5.4: "Remove unavailable" threshold. */
-    public static final int UNAVAILABLE_AFTER_FAILURES = 3;
+    /**
+     * §5.4: "Remove unavailable" takes a proxy once this many of its checks in a row are stored as failed. Since round 12
+     * a failure is stored only after a second try (or when the proxy failed before), so one stored failure is already
+     * two failed checks in a row. It was 3 (REVIEW R169): after a list's first check its dead proxies had 1, and the
+     * action stayed empty for two more rounds of checks while their rows said "Unavailable".
+     */
+    public static final int UNAVAILABLE_AFTER_FAILURES = 1;
 }

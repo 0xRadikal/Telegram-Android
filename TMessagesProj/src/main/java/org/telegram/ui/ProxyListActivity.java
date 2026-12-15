@@ -137,6 +137,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int proxyShadowRow;
     private int rotationRow;           // Proxy Lists (round 12): one row, its timeout and "Prefer the fastest" in a menu
     private int deleteAllRow;
+    private int removeUnavailableRow;  // Proxy Lists (round 16, H4): "Remove N Unavailable Proxies", above Delete All
+    private int myUnavailableShown;
+    private boolean myUnavailableUpdatePending;
+    private final Runnable myUnavailableUpdate = () -> {
+        myUnavailableUpdatePending = false;
+        refreshMyUnavailable();
+    };
     private int addListShadowRow;
     private int addListRow;
     private int createListRow;
@@ -893,6 +900,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (button != null) {
                 ThemeBind.textColor(button, Theme.key_text_RedBold);
             }
+        } else if (position == removeUnavailableRow) {
+            ProxyRowMenu.confirmRemoveUnavailable(this, ListMerger.MY_PROXIES); // round 16 (H4)
         } else if (position == addListRow) {
             showAddListLinkDialog();
         } else if (position == createListRow) {
@@ -1297,13 +1306,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
         proxyAddRow = rowCount++;
         proxyShadowRow = rowCount++;
+        // Proxy Lists (round 16, H4): once no check of My Proxies runs, and some of them are unavailable.
+        myUnavailableShown = myUnavailableNow();
+        removeUnavailableRow = myUnavailableShown > 0 ? rowCount++ : -1;
         if (proxyList.size() >= 10) {
             deleteAllRow = rowCount++;
         } else {
             deleteAllRow = -1;
         }
         if (!hasLists) { // with lists, "+ New List" on the tabs has these
-            addListShadowRow = deleteAllRow != -1 ? rowCount++ : -1;
+            addListShadowRow = deleteAllRow != -1 || removeUnavailableRow != -1 ? rowCount++ : -1;
             addListRow = rowCount++;
             createListRow = rowCount++;
             addListInfoRow = rowCount++;
@@ -1319,6 +1331,49 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (listAdapter != null) {
                 listAdapter.notifyDataSetChanged();
             }
+        }
+    }
+
+    /**
+     * Round 16 (H4): how many of My Proxies "Remove unavailable" would take now (ProxyListsController.unavailableIn);
+     * 0 while any of them is being checked, as the row waits for the answers.
+     */
+    private int myUnavailableNow() {
+        if (proxyList.isEmpty()) {
+            return 0;
+        }
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        for (SharedConfig.ProxyInfo info : proxyList) {
+            if (info.checking || scheduler.isPending(info)) {
+                return 0;
+            }
+        }
+        return ProxyListsController.unavailableIn(ListMerger.MY_PROXIES).size();
+    }
+
+    /** Round 16: the row follows My Proxies' checks, at most four times a second. */
+    private void scheduleMyUnavailable() {
+        if (!myUnavailableUpdatePending) {
+            myUnavailableUpdatePending = true;
+            AndroidUtilities.runOnUIThread(myUnavailableUpdate, 250);
+        }
+    }
+
+    private void refreshMyUnavailable() {
+        if (listAdapter == null) {
+            return;
+        }
+        final int now = myUnavailableNow();
+        if ((now > 0) != (removeUnavailableRow != -1)) {
+            final int oldCommon = commonRowCount;
+            updateRows(false); // the row comes or goes; My Proxies keep their order
+            if (commonRowCount != oldCommon) {
+                commonRowsChanged();
+            }
+            listAdapter.notifyDataSetChanged();
+        } else if (removeUnavailableRow != -1 && now != myUnavailableShown) {
+            myUnavailableShown = now;
+            listAdapter.notifyItemChanged(removeUnavailableRow); // only its count changed
         }
     }
 
@@ -1545,6 +1600,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                         }
                     }
                     forEachListPage(ProxyListPage::updateProxyCells);
+                    scheduleMyUnavailable(); // round 16: the chosen proxy is never counted
 
                     if (currentConnectionState == ConnectionsManager.ConnectionStateConnected) {
                         updateRows(true);
@@ -1563,6 +1619,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 });
             }
             forEachListPage(ProxyListPage::onChecksStarted);
+            scheduleMyUnavailable(); // round 16: the row goes while My Proxies are checked
         } else if (id == NotificationCenter.proxyCheckDone) {
             if (viewPager != null) {
                 SharedConfig.ProxyInfo proxyInfo = (SharedConfig.ProxyInfo) args[0];
@@ -1576,6 +1633,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
                 forEachListPage(page -> page.onProxyChecked(proxyInfo));
+                scheduleMyUnavailable(); // round 16: and comes back with their answers
                 if (!ProxyCheckScheduler.getInstance().keepsOrder(proxyInfo)) {
                     myOrderStale = true; // round 13: a "Check Now" answer leaves the rows where they are
                 }
@@ -2005,6 +2063,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     } else if (position == deleteAllRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
                         textCell.setText(getString(R.string.DeleteAllProxies), false);
+                    } else if (position == removeUnavailableRow) {
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
+                        textCell.setText(LocaleController.formatPluralString("ProxyListRemoveUnavailableRow", myUnavailableShown), deleteAllRow != -1);
                     } else if (position == addListRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
                         textCell.setText(getString(R.string.ProxyListAddListRow), true);
@@ -2062,8 +2123,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == proxyAddRow || position == deleteAllRow || position == addListRow || position == createListRow
-                    || position >= proxyStartRow && position < proxyEndRow;
+            return position == proxyAddRow || position == deleteAllRow || position == removeUnavailableRow || position == addListRow
+                    || position == createListRow || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -2105,6 +2166,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -6;
             } else if (position == deleteAllRow) {
                 return -8;
+            } else if (position == removeUnavailableRow) {
+                return -17;
             } else if (position == addListShadowRow) {
                 return -13;
             } else if (position == addListRow) {
@@ -2124,7 +2187,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public int getItemViewType(int position) {
             if (position == proxyShadowRow || position == addListShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == proxyAddRow || position == deleteAllRow || position == addListRow || position == createListRow) {
+            } else if (position == proxyAddRow || position == deleteAllRow || position == removeUnavailableRow || position == addListRow
+                    || position == createListRow) {
                 return VIEW_TYPE_TEXT_SETTING;
             } else if (position == connectionsHeaderRow) {
                 return VIEW_TYPE_HEADER;

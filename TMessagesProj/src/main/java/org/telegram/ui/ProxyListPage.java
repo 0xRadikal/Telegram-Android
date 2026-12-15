@@ -97,11 +97,13 @@ public class ProxyListPage extends FrameLayout {
     }
 
     private static final int ROW_CARD = 0, ROW_SHADOW = 1, ROW_FASTEST = 2, ROW_PROXY = 3, ROW_EMPTY = 4, ROW_REMOVE = 5, ROW_ADD = 6,
-            ROW_HEADER = 7;
+            ROW_HEADER = 7, ROW_UNAVAILABLE = 8;
     /** A bind that only sets the rows' selection (round 13). */
     private static final Integer PAYLOAD_SELECTION = 1;
     /** The tag of the "Connect to the fastest" row's cell, which follows the checks in place (R142). */
     private static final String TAG_FASTEST = "fastest";
+    /** The tag of the "Remove N Unavailable Proxies" row's cell (round 16), whose count follows the checks in place. */
+    private static final String TAG_UNAVAILABLE = "unavailable";
 
     /** Sort order per list for as long as the app runs: by speed unless the user chose the list's own order. */
     private static final HashMap<String, Boolean> LIST_ORDER = new HashMap<>();
@@ -125,6 +127,11 @@ public class ProxyListPage extends FrameLayout {
      */
     private boolean orderStale;
     private boolean countsUpdatePending;
+    /**
+     * Round 16: how many proxies "Remove unavailable" would take now; its row shows only while it is above 0 and none
+     * of the list's proxies is being checked (the card shows the checks; the action waits for their answers).
+     */
+    private int unavailableShown;
     // The card's counts follow the checks at most four times a second: a sweep of a big list reports many results.
     // Every card view in the list is updated, not one kept in a field: a rebuild can give the row a new view (a change
     // animation) and reuse the old one later (emulator run 48173631476: the card stayed on "100 online" while rows
@@ -190,6 +197,9 @@ public class ProxyListPage extends FrameLayout {
                     if (list != null && fragment.getParentActivity() != null) {
                         ProxyListsController.confirmRemove(fragment.getParentActivity(), list, null); // the tab goes with it
                     }
+                    break;
+                case ROW_UNAVAILABLE:
+                    ProxyRowMenu.confirmRemoveUnavailable(fragment, listId); // round 16 (H4)
                     break;
             }
         });
@@ -298,10 +308,53 @@ public class ProxyListPage extends FrameLayout {
                 }
                 addRow(ordered.isEmpty() ? ROW_EMPTY : ROW_SHADOW, null);
             }
+            unavailableShown = unavailableNow();
+            if (unavailableShown > 0) {
+                addRow(ROW_UNAVAILABLE, null); // round 16: with Remove List, below the proxies, as Telegram's Delete All
+            }
             addRow(ROW_REMOVE, null);
             addRow(ROW_SHADOW, null);
+        } else {
+            unavailableShown = 0;
         }
         adapter.notifyDataSetChanged();
+    }
+
+    /** What the "Remove unavailable" row should say now: 0 (no row) while any of the list's proxies is being checked. */
+    private int unavailableNow() {
+        if (listId == null || members.isEmpty() || countPending() > 0) {
+            return 0;
+        }
+        return ProxyListsController.unavailableIn(listId).size();
+    }
+
+    /**
+     * Round 16: the "Remove unavailable" row follows the checks: it comes when they end with proxies to remove, goes when
+     * checks start, and its count changes in place.
+     */
+    private void refreshUnavailable() {
+        if (list == null) {
+            return;
+        }
+        final int now = unavailableNow();
+        if ((now > 0) != (unavailableShown > 0)) {
+            rebuild(false); // the row comes or goes; the other rows keep their places
+            return;
+        }
+        if (now != unavailableShown) {
+            unavailableShown = now;
+            listView.forAllChild(view -> {
+                if (view instanceof TextSettingsCell && TAG_UNAVAILABLE.equals(view.getTag())) {
+                    bindUnavailable((TextSettingsCell) view);
+                }
+            });
+        }
+    }
+
+    private void bindUnavailable(TextSettingsCell cell) {
+        cell.setTag(TAG_UNAVAILABLE);
+        ThemeBind.textColor(cell.getTextView(), Theme.key_text_RedRegular);
+        cell.setText(LocaleController.formatPluralString("ProxyListRemoveUnavailableRow", unavailableShown), true); // Remove List follows
     }
 
     /** Pinned proxies first, in the order they had (round 12: a pin keeps a proxy at the top of its list). */
@@ -371,6 +424,7 @@ public class ProxyListPage extends FrameLayout {
                 ((CardView) view).updateCounts();
             }
         });
+        refreshUnavailable(); // round 16: at most four times a second too
     }
 
     /** The card follows the list's state now, e.g. "Updating..." right after Update (R136). */
@@ -409,6 +463,7 @@ public class ProxyListPage extends FrameLayout {
             }
         });
         refreshFastest();
+        scheduleCountsUpdate(); // round 16: the chosen proxy is never counted by "Remove unavailable"
     }
 
     /**
@@ -1141,7 +1196,7 @@ public class ProxyListPage extends FrameLayout {
             if (kind == ROW_FASTEST) {
                 return ProxyListActivity.fastestOf(members) != null; // nothing to connect to before an answer
             }
-            return kind == ROW_PROXY || kind == ROW_REMOVE || kind == ROW_ADD; // the header's pill takes its own taps
+            return kind == ROW_PROXY || kind == ROW_REMOVE || kind == ROW_ADD || kind == ROW_UNAVAILABLE; // the header's pill takes its own taps
         }
 
         @Override
@@ -1180,6 +1235,7 @@ public class ProxyListPage extends FrameLayout {
                 case ROW_FASTEST:
                 case ROW_REMOVE:
                 case ROW_ADD:
+                case ROW_UNAVAILABLE:
                 default:
                     view = new ProxyRowMenu.MenuRowCell(context); // a menu lifts it as a rounded card
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
@@ -1257,6 +1313,9 @@ public class ProxyListPage extends FrameLayout {
                     cell.setText(getString(R.string.ProxyListRemoveButton), false);
                     break;
                 }
+                case ROW_UNAVAILABLE:
+                    bindUnavailable((TextSettingsCell) holder.itemView);
+                    break;
             }
         }
     }

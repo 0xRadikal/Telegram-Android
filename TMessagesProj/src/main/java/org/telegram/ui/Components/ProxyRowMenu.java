@@ -231,6 +231,59 @@ public final class ProxyRowMenu {
                 .getLineCount();
     }
 
+    /**
+     * Round 16, "Remove unavailable" (H4, REVIEW R169): asks first, as Telegram's own Delete All Proxies does, then
+     * takes the list's (or My Proxies') unavailable proxies out of it, with one Undo. The dialog says how many, from
+     * where, and what stays: pinned proxies and the one chosen, and those also in another list.
+     */
+    public static void confirmRemoveUnavailable(BaseFragment fragment, String listId) {
+        final ListsState.ListInfo l = listId == null ? null : ProxyListsStore.get().list(listId);
+        if (fragment == null || fragment.getParentActivity() == null || l == null) {
+            return;
+        }
+        final List<SharedConfig.ProxyInfo> now = ProxyListsController.unavailableIn(listId);
+        if (now.isEmpty()) {
+            BulletinFactory.of(fragment).createErrorBulletin(getString(R.string.ProxyListNoUnavailable)).show();
+            return;
+        }
+        final int n = now.size();
+        final String where = ListMerger.MY_PROXIES.equals(listId) ? getString(R.string.ProxyListMyProxies) : ProxyListsController.displayTitle(l);
+        final StringBuilder text = new StringBuilder(LocaleController.formatPluralString("ProxyListRemoveUnavailableText", n, where));
+        if (ProxyListsController.anyAlsoElsewhere(now, listId)) {
+            text.append("\n\n").append(LocaleController.formatPluralString("ProxyListRemoveUnavailableElsewhere", n));
+        }
+        if ("url".equals(l.sourceType)) {
+            text.append("\n\n").append(LocaleController.formatPluralString("ProxyListRemoveUnavailableKeptOut", n));
+        }
+        if (ProxyListsController.unavailableKept(listId) > 0) {
+            text.append("\n\n").append(getString(R.string.ProxyListRemoveUnavailablePinnedStay));
+        }
+        final AlertDialog dialog = new AlertDialog.Builder(fragment.getParentActivity())
+                .setTitle(getString(R.string.ProxyListRemoveUnavailableTitle))
+                .setMessage(text.toString())
+                .setPositiveButton(getString(R.string.Remove), (d, which) -> removeUnavailable(fragment, listId))
+                .setNegativeButton(getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create();
+        fragment.showDialog(dialog);
+    }
+
+    private static void removeUnavailable(BaseFragment fragment, String listId) {
+        final List<ProxyListsController.Deleted> removed = ProxyListsController.removeUnavailable(listId);
+        if (removed.isEmpty()) {
+            // They answered, or started being checked, while the dialog was open.
+            BulletinFactory.of(fragment).createErrorBulletin(getString(R.string.ProxyListNoUnavailable)).show();
+            return;
+        }
+        boolean keptOut = false;
+        for (ProxyListsController.Deleted d : removed) {
+            keptOut |= d.keptOutOfLists();
+        }
+        final String title = LocaleController.formatPluralString("ProxyListUnavailableRemoved", removed.size());
+        final String subtitle = keptOut ? getString(removed.size() == 1 ? R.string.ProxyListProxyDeletedInfo : R.string.ProxyListProxiesDeletedInfo) : null;
+        BulletinFactory.of(fragment).createUndoBulletin(title, subtitle, () -> ProxyListsController.undoDeletes(removed), null).show();
+    }
+
     /** Deletes the proxy (from every list; a list with a source keeps it out of its updates), with Undo. */
     private static void delete(BaseFragment fragment, SharedConfig.ProxyInfo info) {
         final ProxyListsController.Deleted d = ProxyListsController.deleteProxy(info);

@@ -71,7 +71,7 @@ public final class ListsState {
         public String customName;
         public boolean pinned;
         public boolean removedFromList;      // its list dropped it; kept (pinned: in that list, round 12; in use: My Proxies)
-        public int failStreak;               // consecutive failed checks (Remove unavailable at 3)
+        public int failStreak;               // consecutive failed checks stored (Remove unavailable from 1, R169)
         public long lastOkAt;
         public long lastCheckAt;
         public long lastGoodLatencyMs = -1;
