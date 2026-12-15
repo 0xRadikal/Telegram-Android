@@ -263,9 +263,11 @@ public final class ProxyRowMenu {
                 .setMessage(text.toString())
                 .setPositiveButton(getString(R.string.Remove), (d, which) -> removeUnavailable(fragment, listId))
                 .setNegativeButton(getString(R.string.Cancel), null)
-                .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .create();
-        fragment.showDialog(dialog);
+        fragment.showDialog(dialog); // the fragment's dialog: it goes when the screen does
+        // Red, as Telegram's own Delete All Proxies. Builder.makeRed acts only in Builder.show(), not on create(): the
+        // emulator showed this button blue (run 49517252374).
+        dialog.redPositive();
     }
 
     private static void removeUnavailable(BaseFragment fragment, String listId) {
@@ -280,7 +282,8 @@ public final class ProxyRowMenu {
             keptOut |= d.keptOutOfLists();
         }
         final String title = LocaleController.formatPluralString("ProxyListUnavailableRemoved", removed.size());
-        final String subtitle = keptOut ? getString(removed.size() == 1 ? R.string.ProxyListProxyDeletedInfo : R.string.ProxyListProxiesDeletedInfo) : null;
+        // One list: "the list" (Delete's "their lists" was wrong here; a proxy also in My Proxies stays there).
+        final String subtitle = keptOut ? LocaleController.formatPluralString("ProxyListUnavailableKeptOutInfo", removed.size()) : null;
         BulletinFactory.of(fragment).createUndoBulletin(title, subtitle, () -> ProxyListsController.undoDeletes(removed), null).show();
     }
 

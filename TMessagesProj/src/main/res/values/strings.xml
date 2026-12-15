@@ -12295,5 +12295,7 @@
     <string name="ProxyListRemoveUnavailablePinnedStay">Pinned proxies and the current one stay.</string>
     <string name="ProxyListUnavailableRemoved_one">%1$d unavailable proxy removed</string>
     <string name="ProxyListUnavailableRemoved_other">%1$d unavailable proxies removed</string>
+    <string name="ProxyListUnavailableKeptOutInfo_one">The list won\'t add it back when it updates.</string>
+    <string name="ProxyListUnavailableKeptOutInfo_other">The list won\'t add them back when it updates.</string>
     <string name="ProxyListNoUnavailable">No unavailable proxies right now</string>
 </resources>
