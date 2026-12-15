@@ -3499,6 +3499,7 @@ def remove_dialog(r, key, shot):
     b = find(sized(nodes), 'Remove', exact=True)
     if b is None:
         return None
+    r[key + '_remove_bounds'] = b['b']  # its colour is read from the picture afterwards (red, as Delete All Proxies)
     return tap_timed(b)
 
 
@@ -3559,6 +3560,7 @@ def scenario_round16(state, lc):
     t_rm = remove_dialog(r, 'second', 'r16-05-dialog-again')
     time.sleep(1.0)
     screenshot('r16-06-bulletin')
+    r['second_bulletin'] = [t for t in texts_now() if 'removed' in t or 'add them back' in t or 'add it back' in t]
     time.sleep(4.5)
     st = dump_state(read_prefs()[1], 'r16-removed')
     dead = list_titled(st, 'Dead list') or {}
