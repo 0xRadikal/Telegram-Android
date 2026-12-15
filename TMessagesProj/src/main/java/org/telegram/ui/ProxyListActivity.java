@@ -688,6 +688,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         // R142: tabs that do not fit fade out at the edges, rather than being cut off by the glass (owner's phone)
         tabsView.getTabsContainer().setHorizontalFadingEdgeEnabled(true);
         tabsView.getTabsContainer().setFadingEdgeLength(dp(24));
+        // Round 15 (the owner's phone: a long list name ran out of the strip's box). Telegram's tab list lets tabs draw
+        // into its 7dp end padding (clipToPadding false), where the fade does not reach, and the glass is drawn 9.66dp
+        // in from the container, whose padding is 4dp: so the last 5.66dp of the list were outside the glass, at full
+        // strength. Clipped at its padding, a tab ends 1.34dp inside the glass, where the fade is at its faintest; the
+        // selected tab's bubble (drawn by TabsView itself) is clipped to the glass as well.
+        tabsView.getTabsContainer().setClipToPadding(true);
+        tabsView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            final int inset = dp(9.66f) - dp(4);
+            final int width = right - left;
+            v.setClipBounds(width > 2 * inset ? new android.graphics.Rect(inset, 0, width - inset, bottom - top) : null);
+        });
         viewPager.fillTabs(false); // again: "+ New List" needs tabsView set
 
         scrollCoordinator.setPager(viewPager, ProxyListActivity::pageList);
