@@ -46,8 +46,15 @@ public final class ListsState {
         public String supportUrl;
         public long expireAtSec;             // subscription-userinfo expire=, 0 = none
         public boolean personal;
-        public boolean curatorVerified;
-        public long verifiedAt;
+        public boolean curatorVerified;      // the verdict of the last finished check (CuratorCheck), see below
+        public long verifiedAt;              // when a check last verified the curator (wall clock)
+        // M5, SPEC §7.2: the last check of the list's curator, the channel it names (profile-channel).
+        public String curatorChannel;        // the channel that check was about: its verdict is shown only for it
+        public String curatorUrl;            // and the list URL it was about (a changed link is checked again)
+        public String curatorVerifiedBy;     // "about", "pinned" or "post" when verified (CuratorBinding.reason)
+        public long curatorCheckedAt;        // when the last check ended, verified or not (wall clock)
+        public boolean curatorCheckFailed;   // that check could not finish (no network, a flood wait): sooner again
+        public String curatorPostedBy;       // the channel whose Proxy List post the list was added from (§12.3)
         public final List<String> mirrors = new ArrayList<>();
         /** Proxies the user deleted from this list (round 12): its updates do not bring them back (identities). */
         public final Set<String> deleted = new LinkedHashSet<>();

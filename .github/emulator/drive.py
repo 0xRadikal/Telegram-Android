@@ -3656,6 +3656,44 @@ def scenario_round16(state, lc):
     return dump_state(read_prefs()[1], 'r16-end')
 
 
+def scenario_m5curator(state, lc):
+    """M5 part 1 (SPEC §7.2 to §7.4), before login: a list that names a channel (profile-channel) shows it on its card
+    as a plain claim, grey "via @Raydikalx" with nothing to tap, not "Curated by"; and nothing is asked of Telegram (no
+    curator check in the app's log). The saved state names the channel and has no check."""
+    r = {}
+    t0 = device_ms()
+    r['added'] = add_via_sheet(named_list_link('curated.txt', 'Curated test'), 'm5-add')
+    time.sleep(2)
+    tap_tab_scrolling('Curated test')
+    page_to_top()
+    time.sleep(2)
+    nodes = ui_nodes()
+    screenshot('m5-01-card-via')
+    via = next((n for n in sized(nodes) if (n['text'] or '').strip() == 'via @Raydikalx'), None)
+    r['via_line'] = via is not None
+    r['via_bounds'] = via['b'] if via else None
+    r['via_clickable'] = via['clickable'] if via else None
+    r['curated_line'] = any('Curated by' in (n['text'] or n['desc'] or '') for n in nodes)
+    source = next((n for n in sized(nodes) if 'githubusercontent.com' in (n['text'] or '')), None)
+    r['under_the_source'] = bool(via and source and via['b'][1] >= source['b'][3] - 2)
+    st = dump_state(read_prefs()[1], 'm5-state')
+    l = list_titled(st, 'Curated test') or {}
+    r['saved'] = {k: l.get(k) for k in ('providerChannel', 'curatorVerified', 'curatorChannel', 'curatorCheckedAt')}
+    time.sleep(3)
+    r['curator_checks_in_log'] = len(lc.lines_since(t0, r'proxy lists: (checking the curator|curator check)'))
+    # The other tabs keep their cards as they were: the top 100 list names no channel, so no line there.
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    time.sleep(1.5)
+    r['no_line_without_channel'] = not any((n['text'] or '').startswith('via @') or 'Curated by' in (n['text'] or '') for n in sized(ui_nodes()))
+    screenshot('m5-02-card-without-channel')
+    ok = (r['via_line'] and not r['curated_line'] and r['under_the_source'] and r['curator_checks_in_log'] == 0
+          and r['saved'].get('providerChannel') == 'Raydikalx' and not r['saved'].get('curatorVerified')
+          and not r['saved'].get('curatorCheckedAt') and r['no_line_without_channel'])
+    step('m5curator', ok=bool(ok), **r)
+    return state
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -3844,6 +3882,8 @@ def main():
             state = scenario_uiaudit(state, lc)
         if 'round16' in SCENARIOS:
             state = scenario_round16(state, lc)
+        if 'm5curator' in SCENARIOS:
+            state = scenario_m5curator(state, lc)
         if 'rtl' in SCENARIOS:
             state = scenario_rtl(state, lc)
         if 'usetoggle' in SCENARIOS:

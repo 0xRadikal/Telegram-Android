@@ -1,0 +1,4 @@
+#profile-title: Curated test
+#profile-channel: Raydikalx
+tg://proxy?server=c1.dead.invalid&port=443&secret=dd000000000000000000000000000000c1
+tg://proxy?server=c2.dead.invalid&port=443&secret=dd000000000000000000000000000000c2

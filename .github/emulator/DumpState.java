@@ -31,6 +31,16 @@ public final class DumpState {
         }
     }
 
+    /** A string field only newer cores have (M5: the curator check), quoted; JSON null otherwise. */
+    private static String optionalStr(Object o, String field) {
+        try {
+            Object v = o.getClass().getField(field).get(o);
+            return v == null ? "null" : q(String.valueOf(v));
+        } catch (ReflectiveOperationException e) {
+            return "null";
+        }
+    }
+
     /** The size of a collection field only newer cores have (round 12: a list's deleted proxies); JSON null otherwise. */
     private static String optionalSize(Object o, String field) {
         try {
@@ -64,7 +74,14 @@ public final class DumpState {
                     .append(",\"autoUpdate\":").append(optional(l, "autoUpdate"))
                     .append(",\"updateIntervalMinutes\":").append(optional(l, "updateIntervalMinutes"))
                     .append(",\"autoSwitch\":").append(optional(l, "autoSwitch"))
-                    .append(",\"deleted\":").append(optionalSize(l, "deleted"));
+                    .append(",\"deleted\":").append(optionalSize(l, "deleted"))
+                    .append(",\"providerChannel\":").append(q(l.providerChannel))
+                    .append(",\"curatorVerified\":").append(l.curatorVerified)
+                    .append(",\"curatorChannel\":").append(optionalStr(l, "curatorChannel"))
+                    .append(",\"curatorVerifiedBy\":").append(optionalStr(l, "curatorVerifiedBy"))
+                    .append(",\"curatorCheckedAt\":").append(optional(l, "curatorCheckedAt"))
+                    .append(",\"curatorCheckFailed\":").append(optional(l, "curatorCheckFailed"))
+                    .append(",\"curatorPostedBy\":").append(optionalStr(l, "curatorPostedBy"));
             List<ListsState.Membership> ms = new ArrayList<>();
             for (ListsState.Membership x : s.memberships) {
                 if (x.listId.equals(l.id)) ms.add(x);
