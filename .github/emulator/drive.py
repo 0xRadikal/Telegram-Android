@@ -2998,6 +2998,7 @@ UA_NAMES = [
 ]
 UA_FILES = ['one.txt', 'perf-1.txt', 'perf-2.txt', 'perf-3.txt']
 UA_PROXY_NAME = 'Amsterdam Premium #1 (fast, tested daily, do not share)'
+UA_PROXY_NAME_FA = '\u067e\u0631\u0648\u06a9\u0633\u06cc \u0622\u0645\u0633\u062a\u0631\u062f\u0627\u0645'
 
 
 def named_list_link(file, name):
@@ -3005,23 +3006,46 @@ def named_list_link(file, name):
             + urllib.parse.quote(name, safe=''))
 
 
-def tap_tab_scrolling(label, tries=5):
-    """A tab that may be off the strip: the strip is swiped toward its end until the tab shows, then tapped."""
-    for i in range(tries):
-        n = tab_node(ui_nodes(), label)
+def tap_tab_scrolling(label, tries=6):
+    """A tab that may be off the strip: the strip is moved a little at a time, toward its start first, then toward its
+    end, until the tab shows, then tapped (run 49401630211: one fast swipe jumped over the tabs in between)."""
+    for i in range(tries * 2):
+        nodes = ui_nodes()
+        n = tab_node(nodes, label)
         if n is not None:
             tap_timed(n)
             time.sleep(1.8)
             return n
-        anchor = tab_node(ui_nodes(), 'My Proxies') or tab_node(ui_nodes(), 'Raydikalx Top 100')
-        y = center(anchor)[1] if anchor else int(SCREEN[1] * 0.16)
+        tabs = [x for x in nodes if x['desc'] and not x['text'] and x['b'][3] - x['b'][1] < 260
+                and x['b'][1] < SCREEN[1] * 0.4 and re.search(r'\d$', x['desc'].strip())]
+        y = center(tabs[0])[1] if tabs else int(SCREEN[1] * 0.16)
         w = SCREEN[0]
-        if RTL[0]:
-            shell(f'input swipe {int(w * 0.2)} {y} {int(w * 0.8)} {y} 300')
+        to_start = i < tries
+        if to_start != RTL[0]:
+            shell(f'input swipe {int(w * 0.35)} {y} {int(w * 0.65)} {y} 400')
         else:
-            shell(f'input swipe {int(w * 0.8)} {y} {int(w * 0.2)} {y} 300')
+            shell(f'input swipe {int(w * 0.65)} {y} {int(w * 0.35)} {y} 400')
         time.sleep(1)
     return None
+
+
+def back_to_proxy_screen():
+    """After a change of font size or screen size the app starts again on its intro (before login, Telegram does not
+    keep its screens): Start Messaging, then the proxy screen from the login screen's button."""
+    time.sleep(3)
+    if find(ui_nodes(), 'Start Messaging', exact=True) is not None:
+        tap_label('Start Messaging', attempts=2, exact=True)
+        time.sleep(4)
+    if find(ui_nodes(), 'Proxy Settings', exact=True) is None:
+        open_proxy_screen()
+        time.sleep(3)
+
+
+def shots_burst(prefix, count=6, every=0.45):
+    """Pictures in quick succession (screencap does not wait for the app), for a bulletin that shows 1.5 s."""
+    for i in range(count):
+        screenshot('%s-%d' % (prefix, i))
+        time.sleep(every)
 
 
 def ua_shots(prefix):
@@ -3067,7 +3091,7 @@ def scenario_uiaudit(state, lc):
                         time.sleep(1)
     screenshot('ua-01b-tabs-end')
     # A proxy named long, pinned (the pin after its name), and checked (the bulletin names it).
-    tap_tab('Raydikalx Top 100')
+    tap_tab_scrolling('Raydikalx Top 100')
     page_to_top()
     swipe_up()
     time.sleep(1)
@@ -3094,9 +3118,24 @@ def scenario_uiaudit(state, lc):
             if n is not None:
                 long_press(n)
                 if tap_label('Check Now', attempts=2, exact=True) is not None:
-                    time.sleep(0.6)
-                    screenshot('ua-09-bulletin-long-name')
-                    time.sleep(3)
+                    shots_burst('ua-09-bulletin-long-name')
+                    time.sleep(2)
+    # A proxy named in Persian (a link's name: adb cannot type Persian), in My Proxies: its row, and the Check Now
+    # bulletin that names it in an English sentence.
+    good = best_working(state)
+    if good:
+        connect_link(link_of(good[0][2]) + '&name=' + urllib.parse.quote(UA_PROXY_NAME_FA, safe=''), 'ua-09a-persian-link')
+        time.sleep(3)
+        tap_tab_scrolling('My Proxies')
+        page_to_top()
+        n = next((x for x in ui_nodes() if (x['text'] or '').strip() == UA_PROXY_NAME_FA), None)
+        r['persian_row'] = n is not None
+        if n is not None:
+            screenshot('ua-09b-persian-name-row')
+            long_press(n)
+            if tap_label('Check Now', attempts=2, exact=True) is not None:
+                shots_burst('ua-09c-bulletin-persian-name')
+                time.sleep(2)
     # The sort pill's other value, and a selection of ten.
     page_to_top()
     pill = next((n for n in ui_nodes() if (n['desc'] or '').startswith('Sort: ')), None)
@@ -3140,7 +3179,9 @@ def scenario_uiaudit(state, lc):
     # Large text (Android's font size 1.3).
     shell('settings put system font_scale 1.3')
     time.sleep(5)
-    tap_tab('Raydikalx Top 100')
+    back_to_proxy_screen()
+    screenshot('ua-13-font13-screen')
+    tap_tab_scrolling('Raydikalx Top 100')
     ua_shots('ua-13-font13')
     nodes = ui_nodes()
     rows = visible_rows(nodes)
@@ -3152,12 +3193,15 @@ def scenario_uiaudit(state, lc):
         time.sleep(1)
     shell('settings put system font_scale 1.0')
     time.sleep(5)
+    back_to_proxy_screen()
     # A small screen: 360 x 640 dp.
     shell('wm size 720x1280')
     shell('wm density 320')
     SCREEN[0], SCREEN[1] = 720, 1280
     time.sleep(6)
-    tap_tab('Raydikalx Top 100')
+    back_to_proxy_screen()
+    screenshot('ua-14-small-screen')
+    tap_tab_scrolling('Raydikalx Top 100')
     ua_shots('ua-14-small')
     rows = visible_rows()
     if len(rows) >= 3:
@@ -3175,6 +3219,7 @@ def scenario_uiaudit(state, lc):
     if m:
         SCREEN[0], SCREEN[1] = int(m.group(1)), int(m.group(2))
     time.sleep(6)
+    back_to_proxy_screen()
     # The add sheet of a list with a long name (not added).
     view(named_list_link('perf-4.txt', UA_NAMES[1]))
     time.sleep(6)
