@@ -138,9 +138,9 @@ public final class ProxyRowMenu {
                 .addIf(ProxyListsController.isManual(ProxyListsStore.get().list(listId)), R.drawable.msg_remove, getString(R.string.ProxyListRemoveFromList),
                         () -> ProxyListsController.removeFromList(info, listId))
                 .addGap()
-                .add(R.drawable.msg_share, getString(R.string.ShareLink), () -> share(fragment, info, name))
+                .add(R.drawable.msg_share, getString(R.string.ShareLink), () -> share(fragment, info, listId))
                 .add(R.drawable.msg_copy, getString(R.string.CopyLink), () -> {
-                    if (AndroidUtilities.addToClipboard(ProxyListsController.linkWithName(info, name))) {
+                    if (AndroidUtilities.addToClipboard(ProxyListsController.shareLink(info, listId))) { // M5: with list=
                         BulletinFactory.of(fragment).createCopyLinkBulletin().show();
                     }
                 })
@@ -502,10 +502,10 @@ public final class ProxyRowMenu {
         return editText;
     }
 
-    private static void share(BaseFragment fragment, SharedConfig.ProxyInfo info, String name) {
+    private static void share(BaseFragment fragment, SharedConfig.ProxyInfo info, String listId) {
         final Intent shareIntent = new Intent(Intent.ACTION_SEND);
         shareIntent.setType("text/plain");
-        shareIntent.putExtra(Intent.EXTRA_TEXT, ProxyListsController.linkWithName(info, name));
+        shareIntent.putExtra(Intent.EXTRA_TEXT, ProxyListsController.shareLink(info, listId));
         final Intent chooser = Intent.createChooser(shareIntent, getString(R.string.ShareLink));
         chooser.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         fragment.getParentActivity().startActivity(chooser);

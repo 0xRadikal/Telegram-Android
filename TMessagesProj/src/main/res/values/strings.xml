@@ -12300,4 +12300,6 @@
     <string name="ProxyListNoUnavailable">No unavailable proxies right now</string>
     <string name="ProxyListCuratedBy">Curated by @%1$s</string>
     <string name="ProxyListCuratedByVerified">Curated by @%1$s, verified</string>
+    <string name="ProxyListAddWholeList">Add the Whole List</string>
+    <string name="ProxyListFromListAt">From a list at %1$s</string>
 </resources>

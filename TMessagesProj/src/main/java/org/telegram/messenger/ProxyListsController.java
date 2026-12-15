@@ -7,6 +7,7 @@ import android.text.TextUtils;
 
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.CheckQueue;
+import org.telegram.utils.proxy.lists.CuratorCheck;
 import org.telegram.utils.proxy.lists.FailoverPlanner;
 import org.telegram.utils.proxy.lists.FetchPolicy;
 import org.telegram.utils.proxy.lists.Limits;
@@ -15,6 +16,7 @@ import org.telegram.utils.proxy.lists.ListDocumentParser;
 import org.telegram.utils.proxy.lists.ListFetcher;
 import org.telegram.utils.proxy.lists.ListMerger;
 import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.MembershipGate;
 import org.telegram.utils.proxy.lists.NameSanitizer;
 import org.telegram.utils.proxy.lists.ProxyHealth;
 import org.telegram.utils.proxy.lists.ProxyLink;
@@ -1011,6 +1013,44 @@ public final class ProxyListsController {
         return TextUtils.isEmpty(name) ? link : link + (link.indexOf('?') >= 0 ? "&" : "?") + "name=" + Uri.encode(name);
     }
 
+    /** SPEC §5.7: only an open list with a public URL is shared by reference; never a personal or private one. */
+    public static boolean canShareListReference(ListsState.ListInfo l) {
+        if (l == null || !"url".equals(l.sourceType) || TextUtils.isEmpty(l.sourceValue)) {
+            return false;
+        }
+        try {
+            return MembershipGate.mayShareListReference(MembershipGate.Gate.valueOf(l.gate), l.personal);
+        } catch (IllegalArgumentException e) {
+            return false; // a gate this version doesn't know: not shared
+        }
+    }
+
+    /**
+     * M5 (SPEC §2, §5.7, §7.3): a proxy's link as shared from a list's tab. Its name, and the list's own address
+     * (`list=`) when the list may be shared by reference, so the one who gets it can add the whole list; `channel=` only
+     * when the list's curator is verified (a claim otherwise, which a link must not spread). name and channel come last
+     * (SPEC §2, sender rule 2). From My Proxies (listId null or "my"): the name only, as before.
+     */
+    public static String shareLink(SharedConfig.ProxyInfo info, String listId) {
+        final ListsState.ListInfo l = listId == null || ListMerger.MY_PROXIES.equals(listId) ? null : ProxyListsStore.get().list(listId);
+        final StringBuilder b = new StringBuilder(info.settings.getLink());
+        String channel = null;
+        if (canShareListReference(l)) {
+            b.append(b.indexOf("?") >= 0 ? '&' : '?').append("list=").append(Uri.encode(l.sourceValue));
+            if (CuratorCheck.shown(l) == CuratorCheck.Shown.VERIFIED) {
+                channel = l.providerChannel;
+            }
+        }
+        final String name = displayName(info, listId);
+        if (!TextUtils.isEmpty(name)) {
+            b.append(b.indexOf("?") >= 0 ? '&' : '?').append("name=").append(Uri.encode(name));
+        }
+        if (channel != null) {
+            b.append('&').append("channel=").append(channel);
+        }
+        return b.toString();
+    }
+
     // ------------------------------------------------------------------ lists of one's own (H8, PLAN §3.6)
 
     /** A list without a source, filled by hand. Never downloaded (checkDue, updateList: url only). @return null at the limit */
@@ -1450,7 +1490,7 @@ public final class ProxyListsController {
             if (links.length() > 0) {
                 links.append("\n\n");
             }
-            links.append(linkWithName(info, displayName(info, listId)));
+            links.append(shareLink(info, listId));
         }
         return links.toString();
     }

@@ -61,7 +61,6 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.CuratorCheck;
 import org.telegram.utils.proxy.lists.ListsState;
-import org.telegram.utils.proxy.lists.MembershipGate;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -557,14 +556,7 @@ public class ProxyListPage extends FrameLayout {
 
     /** SPEC §5.7: only an open list with a public URL is shared by its link; never a personal or private one. */
     public static boolean canShareLink(ListsState.ListInfo l) {
-        if (l == null || !"url".equals(l.sourceType) || TextUtils.isEmpty(l.sourceValue)) {
-            return false;
-        }
-        try {
-            return MembershipGate.mayShareListReference(MembershipGate.Gate.valueOf(l.gate), l.personal);
-        } catch (IllegalArgumentException e) {
-            return false; // a gate this version doesn't know: not shared
-        }
+        return ProxyListsController.canShareListReference(l);
     }
 
     /** The list's link (SPEC §3), with its name, for others to add the same list. */
@@ -607,7 +599,7 @@ public class ProxyListPage extends FrameLayout {
             if (links.length() > 0) {
                 links.append("\n\n");
             }
-            links.append(ProxyListsController.linkWithName(info, ProxyListsController.displayName(info, l.id)));
+            links.append(ProxyListsController.shareLink(info, l.id)); // M5: with list= when the list may be shared
         }
         shareText(fragment, links.toString(), getString(R.string.ShareLinks));
     }

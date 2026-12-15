@@ -155,6 +155,7 @@ import org.telegram.messenger.browser.Browser;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.ProxyListLink;
+import org.telegram.utils.proxy.lists.QueryParams;
 import org.telegram.messenger.utils.CustomHtml;
 import org.telegram.messenger.utils.DebugRecordingCanvas;
 import org.telegram.tgnet.ConnectionsManager;
@@ -4721,7 +4722,8 @@ public class AndroidUtilities {
                 if (proxySettings != null && proxySettings.isValid()) {
                     // SPEC §2 (H1): the link's name and channel, sanitized and checked by the proxy-lists parser.
                     final ProxyLink named = ProxyLink.parse(link);
-                    if (invoked) showProxyAlert(activity, proxySettings, named != null ? named.name : null, named != null ? named.channel : null);
+                    if (invoked) showProxyAlert(activity, proxySettings, named != null ? named.name : null, named != null ? named.channel : null,
+                            named != null ? named.list : null); // M5: the list it came from (SPEC §2)
                     return true;
                 }
             }
@@ -4767,6 +4769,15 @@ public class AndroidUtilities {
      * @param channel the link's `channel`, shown as "via @channel": a claim only, no avatar or Join (PLAN §3.5); or null
      */
     public static void showProxyAlert(Activity activity, final ProxySettings settings, final String name, final String channel) {
+        showProxyAlert(activity, settings, name, channel, null);
+    }
+
+    /**
+     * @param list the link's `list` (SPEC §2, M5), a checked https address, or null: the sheet says it came from a list
+     *             there and offers "Add the Whole List", which opens the list's own sheet (its preview and consent).
+     *             Nothing is fetched before that tap (SPEC §12.1).
+     */
+    public static void showProxyAlert(Activity activity, final ProxySettings settings, final String name, final String channel, final String list) {
         if (settings == null || !settings.isValid()) {
             return;
         }
@@ -4793,6 +4804,12 @@ public class AndroidUtilities {
             final TextView viaView = TextHelper.makeTextView(activity, 14, Theme.key_dialogTextGray3, false);
             viaView.setText(LocaleController.formatString(R.string.ProxyListVia, channel));
             linearLayout.addView(viaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 22, 4, 22, 0));
+        }
+        final String listHost = list != null ? ProxyListsController.hostOf(list) : null;
+        if (!TextUtils.isEmpty(listHost)) {
+            final TextView fromView = TextHelper.makeTextView(activity, 14, Theme.key_dialogTextGray3, false);
+            fromView.setText(LocaleController.formatString(R.string.ProxyListFromListAt, listHost));
+            linearLayout.addView(fromView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 22, 4, 22, 0));
         }
 
         final TableView tableView = new TableView(activity, null);
@@ -4902,7 +4919,24 @@ public class AndroidUtilities {
             }
             dismiss.run();
         });
-        linearLayout.addView(buttonView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP | Gravity.FILL_HORIZONTAL, 14, 18, 14, 14));
+        linearLayout.addView(buttonView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP | Gravity.FILL_HORIZONTAL, 14, 18, 14, TextUtils.isEmpty(listHost) ? 14 : 6));
+        if (!TextUtils.isEmpty(listHost)) {
+            // M5 (SPEC §2, §7.3): the whole list this proxy came from, through the list's own sheet. A text button, so
+            // the sheet's only Button stays Connect Proxy.
+            final TextView wholeList = new TextView(activity);
+            wholeList.setText(getString(R.string.ProxyListAddWholeList));
+            wholeList.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            wholeList.setTypeface(AndroidUtilities.bold());
+            wholeList.setGravity(Gravity.CENTER);
+            wholeList.setTextColor(Theme.getColor(Theme.key_featuredStickers_addButton));
+            final int blue = Theme.getColor(Theme.key_featuredStickers_addButton);
+            wholeList.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(blue, .06f), Theme.multAlpha(blue, .15f), 8, 8));
+            wholeList.setOnClickListener(v -> {
+                dismiss.run();
+                ProxyListsController.showAddListAlert(activity, ProxyListLink.parse("tg://proxylist?url=" + QueryParams.encode(list)));
+            });
+            linearLayout.addView(wholeList, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44, Gravity.TOP | Gravity.FILL_HORIZONTAL, 14, 0, 14, 12));
+        }
 
         builder.show();
     }
