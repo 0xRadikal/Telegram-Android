@@ -917,6 +917,12 @@ def scenario_ui(state, lc):
     screenshot('27-list-end')
     expect_texts(found, ['Remove List'])
     swipe_page(to_next=False)
+    t_settle = time.time()
+    for _ in range(8):  # a busy screen may still be paging: read My Proxies once its tab is the selected one
+        if (selected_tab(ui_nodes()) or '').startswith('My Proxies'):
+            break
+        time.sleep(0.5)
+    r['my_proxies_settle_s'] = round(time.time() - t_settle, 1)
     screenshot('28-my-proxies-tab')
     expect_texts(found, ['Add Proxy'])
     r['selected_after_swipe'] = selected_tab(ui_nodes())
@@ -3797,10 +3803,11 @@ def save_ui(name):
         f.write(out[i:] if i >= 0 else out)
 
 
-def card_cells(nodes):
+def card_cells(nodes, at_end=False):
     """The made-up posts whose bubble is wholly on screen: {post: (card button text or None, button node)}. A bubble is
     the smallest node whose text has the post's words; the bubble's accessibility exposes the card's button as a
-    virtual Button inside it. A bubble cut by the edge of the list is left for another screen."""
+    virtual Button inside it. A bubble cut by the edge of the list is left for another screen; at the end of the list
+    (at_end: a swipe moved nothing) the last bubble ends at the bottom edge and is whole."""
     nodes = sized(nodes)
     if not nodes:
         return {}
@@ -3818,7 +3825,7 @@ def card_cells(nodes):
         if not found:
             continue
         cell = min(found, key=area)
-        if cell['b'][1] <= top + 2 or cell['b'][3] >= bottom - 2:
+        if cell['b'][1] <= top + 2 or (cell['b'][3] >= bottom - 2 and not at_end):
             continue  # cut by the action bar or the bottom: its button may be out of view
         b = next((x for x in buttons if inside(x['b'], cell['b'])), None)
         out[post] = (b['text'].strip() if b else None, b)
@@ -3848,15 +3855,22 @@ def scenario_m5cards(state, lc):
     r['nodes_top'] = [(n['cls'].split('.')[-1], (n['text'] or '')[:40], (n['desc'] or '')[:60], n['b']) for n in sized(nodes)
                       if n['b'][1] < 1100][:25]
     seen = {}
-    for i in range(5):
-        for post, (text, _) in card_cells(nodes).items():
+    at_end = False
+    def places(ns):
+        return sorted(n['b'] for n in sized(ns) if n['cls'] != 'android.widget.Button'
+                      and any(w in (n['desc'] or n['text'] or '') for _, w in CARD_POSTS))
+    for i in range(6):
+        for post, (text, _) in card_cells(nodes, at_end).items():
             seen.setdefault(post, text)
         if len(seen) == len(CARD_POSTS):
             break
+        before = places(nodes)
         swipe_up()
         nodes = ui_nodes()
+        at_end = places(nodes) == before  # the list did not move: its end is on screen
         if i == 0:
             screenshot('m5c-02-cards-lower')
+    r['list_end_reached'] = at_end
     r['cards'] = seen
     # Back to the top, then the channel post's card.
     for _ in range(5):
