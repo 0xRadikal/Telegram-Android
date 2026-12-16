@@ -54,6 +54,22 @@ public final class CuratorCheck {
     }
 
     /**
+     * SPEC §12.3: the user tapped a Proxy List card for this list that a channel posted (or a forward of one), with
+     * this username (see {@link ProxyListCard.Poster#evidenceFor}). The evidence is kept, and when it is new the list
+     * is checked again at once: its verdict may become "verified by post". Evidence from the channel the list names
+     * stays; another channel's card does not replace it.
+     *
+     * @return true if the evidence changed (the list must be saved and checked)
+     */
+    public static boolean notePostedBy(ListsState.ListInfo l, String username) {
+        if (l == null || username == null || username.equalsIgnoreCase(l.curatorPostedBy)) return false;
+        if (l.providerChannel != null && l.providerChannel.equalsIgnoreCase(l.curatorPostedBy)) return false;
+        l.curatorPostedBy = username;
+        l.curatorCheckedAt = 0; // due now (isDue)
+        return true;
+    }
+
+    /**
      * A check that could not finish. A verdict for the same channel and URL stays: a network problem revokes nothing.
      * For another channel or URL there is no verdict yet.
      */

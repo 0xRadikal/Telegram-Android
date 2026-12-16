@@ -3776,6 +3776,143 @@ def scenario_m5share(state, lc):
     return dump_state(read_prefs()[1], 'm5s-end')
 
 
+CARD_BUTTONS = ('ADD PROXY LIST', 'OPEN LIST')
+# The made-up posts of the debug preview (ProxyListCardsPreview.buildPosts), each by the words it starts with.
+CARD_POSTS = (('channel', 'New list, tested every hour'), ('bot', 'Raydikalx Fast'), ('forward', 'From the channel'),
+              ('group', 'In a group'), ('yours', 'Already yours'), ('channel-source', 'Channel source'),
+              ('other-link', 'Read more'))
+
+
+def swipe_down():
+    w, h = SCREEN
+    shell(f'input swipe {w // 2} {int(h * 0.3)} {w // 2} {int(h * 0.85)} 400')
+    time.sleep(1.5)
+
+
+def card_cells(nodes):
+    """The made-up posts whose bubble is wholly on screen: {post: (card button text or None, button node)}. A bubble is
+    the smallest node whose text has the post's words; the bubble's accessibility exposes the card's button as a
+    virtual Button inside it. A bubble cut by the edge of the list is left for another screen."""
+    nodes = sized(nodes)
+    if not nodes:
+        return {}
+    def inside(a, b):
+        return a[0] >= b[0] and a[1] >= b[1] and a[2] <= b[2] and a[3] <= b[3]
+    def area(n):
+        return (n['b'][2] - n['b'][0]) * (n['b'][3] - n['b'][1])
+    bar = next((n for n in nodes if (n['text'] or '').strip() == 'Proxy List cards (debug)'), None)
+    top = bar['b'][3] if bar else 0
+    bottom = max(n['b'][3] for n in nodes)
+    buttons = [n for n in nodes if n['cls'] == 'android.widget.Button' and (n['text'] or '').strip() in CARD_BUTTONS]
+    out = {}
+    for post, words in CARD_POSTS:
+        found = [n for n in nodes if n['cls'] != 'android.widget.Button' and words in (n['desc'] or n['text'] or '')]
+        if not found:
+            continue
+        cell = min(found, key=area)
+        if cell['b'][1] <= top + 2 or cell['b'][3] >= bottom - 2:
+            continue  # cut by the action bar or the bottom: its button may be out of view
+        b = next((x for x in buttons if inside(x['b'], cell['b'])), None)
+        out[post] = (b['text'].strip() if b else None, b)
+    return out
+
+
+def scenario_m5cards(state, lc):
+    """M5 part 2 (H11, SPEC §12.1 to §12.3), before login, on the debug build's preview of Proxy List cards: the real
+    chat bubble (ChatMessageCell) draws made-up posts, since chats need an account (test accounts are disabled).
+    (1) Cards: a channel post, a bot's tg://proxylist button, a forward and a group message get ADD PROXY LIST; a list
+    the user has says OPEN LIST; a channel source and another link get no card. (2) A tap on the channel post's card
+    opens the add sheet: "Posted by @Raydikalx", then, once the list is downloaded and names that channel, "Curated by
+    @Raydikalx" with a check. (3) Add: the list keeps the post as evidence (curatorPostedBy); before login there is no
+    curator check, so it is saved unverified. (4) The card says OPEN LIST now and opens the list's tab; so does the bot's
+    button. The card text itself (title, "Posted by") is drawn on a canvas: the screenshots show it."""
+    r = {}
+    curated = PERF_BASE + 'curated.txt'
+    st0 = dump_state(read_prefs()[1], 'm5c-before')
+    r['curated_before'] = bool(list_titled(st0, 'Curated test'))
+    view('tg://proxylist_debug_cards?url=' + android_encode(curated))
+    time.sleep(3)
+    nodes = ui_nodes()
+    screenshot('m5c-01-cards')
+    r['screen'] = 'Proxy List cards (debug)' in ui_texts(nodes)
+    seen = {}
+    for i in range(5):
+        for post, (text, _) in card_cells(nodes).items():
+            seen.setdefault(post, text)
+        if len(seen) == len(CARD_POSTS):
+            break
+        swipe_up()
+        nodes = ui_nodes()
+        if i == 0:
+            screenshot('m5c-02-cards-lower')
+    r['cards'] = seen
+    # Back to the top, then the channel post's card.
+    for _ in range(5):
+        swipe_down()
+    time.sleep(1)
+    post = card_cells(ui_nodes()).get('channel')
+    if post and post[1] is not None:
+        tap_timed(post[1])
+        time.sleep(1)
+        r['sheet_posted_by_early'] = 'Posted by @Raydikalx' in texts_now()
+        for _ in range(20):
+            time.sleep(1.5)
+            if any('proxies' in x and 'from' in x for x in texts_now()):
+                break
+        time.sleep(1)
+        nodes = ui_nodes()
+        texts = ui_texts(nodes)
+        screenshot('m5c-03-sheet')
+        r['sheet_title'] = 'Curated test' in texts
+        r['sheet_curated'] = any(x.startswith('Curated by @Raydikalx') for x in texts)
+        r['sheet_lines'] = [x for x in texts if 'Raydikalx' in x or 'proxies' in x][:4]
+        b = sheet_button(nodes)
+        if b is not None:
+            tap_timed(b)
+        st = {}
+        for _ in range(20):
+            time.sleep(1.5)
+            st = dump_state(read_prefs()[1], 'm5c-added')
+            if list_titled(st, 'Curated test'):
+                break
+        l = list_titled(st, 'Curated test') or {}
+        r['saved'] = {k: l.get(k) for k in ('providerChannel', 'curatorPostedBy', 'curatorVerified', 'curatorCheckedAt')}
+        time.sleep(2.5)
+        screenshot('m5c-04-open-list')
+        post = card_cells(ui_nodes()).get('channel')
+        r['after_add'] = post[0] if post else 'missing'
+        if post and post[1] is not None:
+            tap_timed(post[1])
+            time.sleep(2.5)
+            texts = texts_now()
+            screenshot('m5c-05-list-tab')
+            r['opened_list'] = 'via @Raydikalx' in texts
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(2)
+        # The bot's button (an inline button under its post) opens the list as well, now that it is added.
+        bot = next((n for n in sized(ui_nodes()) if (n['text'] or '').strip() == 'Add the list'), None)
+        r['bot_button_seen'] = bot is not None
+        if bot is not None:
+            tap_timed(bot)
+            time.sleep(2.5)
+            r['bot_opened_list'] = 'via @Raydikalx' in texts_now()
+            screenshot('m5c-06-bot-button')
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(2)
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(1.5)
+    saved = r.get('saved') or {}
+    c = r['cards']
+    ok = (not r['curated_before'] and r['screen'] and len(c) == len(CARD_POSTS)
+          and all(c.get(p) == 'ADD PROXY LIST' for p in ('channel', 'bot', 'forward', 'group')) and c.get('yours') == 'OPEN LIST'
+          and c.get('channel-source') is None and c.get('other-link') is None
+          and r.get('sheet_title') and r.get('sheet_curated') and saved.get('curatorPostedBy') == 'Raydikalx'
+          and saved.get('providerChannel') == 'Raydikalx' and not saved.get('curatorVerified') and not saved.get('curatorCheckedAt')
+          and r.get('after_add') == 'OPEN LIST' and r.get('opened_list') and r.get('bot_opened_list'))
+    step('m5cards', ok=bool(ok), **r)
+    return dump_state(read_prefs()[1], 'm5c-end')
+
+
 def scenario_slownet(state, lc):
     """Round 12, "it keeps disconnecting and reconnecting on some networks": Auto-switch at 5 s on a slow network
     (the emulator's own network delay), after a short loss. Counts the switches the app makes in 3 minutes."""
@@ -3964,6 +4101,8 @@ def main():
             state = scenario_uiaudit(state, lc)
         if 'round16' in SCENARIOS:
             state = scenario_round16(state, lc)
+        if 'm5cards' in SCENARIOS:
+            state = scenario_m5cards(state, lc)  # before m5curator and m5share: those add the curated list too
         if 'm5curator' in SCENARIOS:
             state = scenario_m5curator(state, lc)
         if 'm5share' in SCENARIOS:
