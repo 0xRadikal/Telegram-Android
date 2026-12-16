@@ -3910,9 +3910,12 @@ def scenario_m5cards(state, lc):
         if post and post[1] is not None:
             tap_timed(post[1])
             time.sleep(2.5)
-            texts = texts_now()
+            nodes = ui_nodes()
+            texts = ui_texts(nodes)
             screenshot('m5c-05-list-tab')
             r['opened_list'] = 'via @Raydikalx' in texts
+            # Its tab is the selected one, on screen (only tabs on screen are in the dump).
+            r['opened_tab'] = selected_tab(nodes)
             shell('input keyevent KEYCODE_BACK')
             time.sleep(2)
         # The bot's button (an inline button under its post) opens the list as well, now that it is added.
@@ -3934,7 +3937,8 @@ def scenario_m5cards(state, lc):
           and c.get('channel-source') is None and c.get('other-link') is None
           and r.get('sheet_title') and r.get('sheet_curated') and saved.get('curatorPostedBy') == 'Raydikalx'
           and saved.get('providerChannel') == 'Raydikalx' and not saved.get('curatorVerified') and not saved.get('curatorCheckedAt')
-          and r.get('after_add') == 'OPEN LIST' and r.get('opened_list') and r.get('bot_opened_list'))
+          and r.get('after_add') == 'OPEN LIST' and r.get('opened_list') and (r.get('opened_tab') or '').startswith('Curated test')
+          and r.get('bot_opened_list'))
     step('m5cards', ok=bool(ok), **r)
     return dump_state(read_prefs()[1], 'm5c-end')
 
