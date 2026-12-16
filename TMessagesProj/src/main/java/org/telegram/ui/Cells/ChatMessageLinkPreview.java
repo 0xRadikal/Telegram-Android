@@ -713,6 +713,14 @@ class ChatMessageLinkPreview {
             }
             if (drawInstantButtonInside) {
                 int instantY = startY + linkPreviewHeight + dp(14);
+                // Proxy Lists (M5): the Proxy List card's button gets its place, so that a screen reader can reach and
+                // press "Add Proxy List" (ChatMessageAccessibilityNodeProvider adds the button when this is set). For a
+                // text message nothing else reads it; every other preview drawn here keeps none, as before.
+                if (cell.drawInstantViewType == ChatMessageCell.INSTANT_BUTTON_TYPE_PROXY_LIST) {
+                    cell.instantButtonRect.set(linkX, startY + linkPreviewHeight + dp(2), linkX + width, startY + linkPreviewHeight + dp(42));
+                } else {
+                    cell.instantButtonRect.setEmpty();
+                }
                 int wasAlpha = Theme.chat_instantViewPaint.getAlpha();
                 Theme.chat_instantViewPaint.setAlpha((int) (wasAlpha * .18f));
                 canvas.drawRect(linkX + dp(3 + 7), startY + linkPreviewHeight + dp(2), linkX + width - dp(7), startY + linkPreviewHeight + dp(2) + Math.max(1, dp(0.66f)), Theme.chat_instantViewPaint);
