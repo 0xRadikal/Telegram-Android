@@ -186,6 +186,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.NotificationsController;
+import org.telegram.messenger.ProxyListCards;
 import org.telegram.messenger.R;
 import org.telegram.messenger.RichMessageLayout;
 import org.telegram.messenger.RichQuote;
@@ -3020,7 +3021,8 @@ public class ChatActivity extends BaseFragment implements
             .addGlobal(NotificationCenter.invalidateMotionBackground)
             .addGlobal(NotificationCenter.didSetNewWallpapper)
             .addGlobal(NotificationCenter.didApplyNewTheme)
-            .addGlobal(NotificationCenter.goingToPreviewTheme);
+            .addGlobal(NotificationCenter.goingToPreviewTheme)
+            .addGlobal(NotificationCenter.proxyListsUpdated); // Proxy Lists (M5): a card's Add or Open List
 
         if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             observersGroup.add(NotificationCenter.businessLinksUpdated);
@@ -23185,6 +23187,8 @@ public class ChatActivity extends BaseFragment implements
                 });
                 showDialog(alert);
             }
+        } else if (id == NotificationCenter.proxyListsUpdated) {
+            updateProxyListCards();
         } else if (id == NotificationCenter.emojiLoaded) {
             if (chatListView != null) {
                 chatListView.invalidateViews();
@@ -36670,6 +36674,25 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
+    /** Proxy Lists (M5): a list was added or removed, so a Proxy List card's button may change (Add or Open List). */
+    private void updateProxyListCards() {
+        if (chatListView == null || chatAdapter == null) {
+            return;
+        }
+        for (int a = 0, count = chatListView.getChildCount(); a < count; a++) {
+            final View view = chatListView.getChildAt(a);
+            if (view instanceof ChatMessageCell) {
+                final ChatMessageCell cell = (ChatMessageCell) view;
+                final MessageObject messageObject = cell.getMessageObject();
+                if (ProxyListCards.linkOf(messageObject) != null) {
+                    messageObject.forceUpdate = true;
+                    cell.setMessageObject(messageObject, cell.getCurrentMessagesGroup(), cell.isPinnedBottom(), cell.isPinnedTop(), cell.isFirstInChat(), cell.isLastInChatList());
+                    chatAdapter.updateRowAtPosition(chatListView.getChildAdapterPosition(cell));
+                }
+            }
+        }
+    }
+
     private void checkEditTimer() {
         if (chatActivityEnterView == null) {
             return;
@@ -38370,6 +38393,9 @@ public class ChatActivity extends BaseFragment implements
                     cell.resetPressedLink(-1);
                 }
             } else {
+                if (ProxyListCards.openFromMessage(ChatActivity.this, urlFinal, messageObject)) {
+                    return; // Proxy Lists (M5, SPEC §12.3): the list's sheet, with the channel that posted the link
+                }
                 logSponsoredClicked(messageObject, false, false);
                 if (Browser.isGetPremiumUrl(urlFinal)) {
                     Browser.openUrl(getParentActivity(), urlFinal.contains("://") ? urlFinal : "https://" + urlFinal);
@@ -41741,6 +41767,9 @@ public class ChatActivity extends BaseFragment implements
                     !(TLKeyboardHelper.isType(button, TL_keyboard.TL_inlineButtonTypeCopy.class))) {
                 return;
             }
+            if (buttonTypeUrl != null && ProxyListCards.openFromMessage(ChatActivity.this, buttonTypeUrl.url, cell.getMessageObject())) {
+                return; // Proxy Lists (M5, SPEC §12.3): a bot's Proxy List button, with the channel that posted it
+            }
             chatActivityEnterView.didPressedBotButton(button, cell.getMessageObject(), cell.getMessageObject(), makeProgressForBotButton(cell, buttonTypeUrl != null ? buttonTypeUrl.url : null));
         }
 
@@ -43425,7 +43454,9 @@ public class ChatActivity extends BaseFragment implements
         @Override
         public void didPressInstantButton(ChatMessageCell cell, int type) {
             MessageObject messageObject = cell.getMessageObject();
-            if (type == 19) {
+            if (type == ChatMessageCell.INSTANT_BUTTON_TYPE_PROXY_LIST) {
+                ProxyListCards.open(ChatActivity.this, messageObject); // Proxy Lists (M5): the add sheet, or the list
+            } else if (type == 19) {
                 if (progressDialogCurrent != null) {
                     progressDialogCurrent.cancel(true);
                 }

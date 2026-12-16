@@ -20,6 +20,7 @@ import org.telegram.utils.proxy.lists.MembershipGate;
 import org.telegram.utils.proxy.lists.NameSanitizer;
 import org.telegram.utils.proxy.lists.ProxyHealth;
 import org.telegram.utils.proxy.lists.ProxyLink;
+import org.telegram.utils.proxy.lists.ProxyListCard;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.Bulletin;
@@ -373,6 +374,11 @@ public final class ProxyListsController {
             return hostOf(link.value);
         }
 
+        /** The channel the list names (profile-channel), as the list will keep it; null if it names none (§5.1). */
+        public String declaredChannel() {
+            return result.document != null && !result.viaMirror ? result.document.meta.channel : null;
+        }
+
         public int count() {
             return result.ids.size();
         }
@@ -431,7 +437,38 @@ public final class ProxyListsController {
 
     /** Adds a list the user saw in the add sheet, from that same download (UI thread). */
     public void addPreviewed(Preview preview, AddCallback callback) {
-        finishAdd(preview.link, preview.list, preview.result, callback);
+        addPreviewed(preview, null, callback);
+    }
+
+    /**
+     * The same, from a Proxy List card (M5, SPEC §12.3): poster is the channel that posted it, or null. Its username
+     * is kept before the list's first update, so the curator check after that update can verify the list by its post.
+     */
+    public void addPreviewed(Preview preview, ProxyListCard.Poster poster, AddCallback callback) {
+        if (poster != null) {
+            preview.list.curatorPostedBy = poster.evidenceFor(preview.declaredChannel());
+        }
+        finishAdd(preview.link, preview.list, preview.result, (list, existed, problem, proxies) -> {
+            if (existed && list != null) {
+                notePostedBy(list.id, poster); // added meanwhile (another tap): the evidence still counts
+            }
+            callback.onResult(list, existed, problem, proxies);
+        });
+    }
+
+    /**
+     * SPEC §12.3: a card for a list the user has was tapped, and this channel posted it. Its evidence is kept and,
+     * when new, the curator is checked at once (CuratorCheck.notePostedBy).
+     */
+    public void notePostedBy(String listId, ProxyListCard.Poster poster) {
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        if (l == null || poster == null) {
+            return;
+        }
+        if (CuratorCheck.notePostedBy(l, poster.evidenceFor(l.providerChannel))) {
+            ProxyListsStore.save();
+            ProxyCuratorVerifier.getInstance().checkIfDue(listId);
+        }
     }
 
     /** Refreshes one URL list (UI thread). A manual "Update now" is debounced (§5.1). */

@@ -12302,4 +12302,7 @@
     <string name="ProxyListCuratedByVerified">Curated by @%1$s, verified</string>
     <string name="ProxyListAddWholeList">Add the Whole List</string>
     <string name="ProxyListFromListAt">From a list at %1$s</string>
+    <string name="ProxyListCardSite">Proxy List</string>
+    <string name="ProxyListCardAdd">Add Proxy List</string>
+    <string name="ProxyListPostedBy">Posted by %1$s</string>
 </resources>

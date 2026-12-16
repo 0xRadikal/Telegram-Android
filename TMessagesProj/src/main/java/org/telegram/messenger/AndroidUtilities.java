@@ -4714,6 +4714,10 @@ public class AndroidUtilities {
             if (data != null) {
                 // A list link must be matched exactly and first: "proxylist" starts with "proxy" (SPEC §3).
                 final String link = data.toString();
+                if (org.telegram.ui.ProxyListCardsPreview.isLink(link)) { // debug builds only: cards before login (M5)
+                    if (invoked) org.telegram.ui.ProxyListCardsPreview.open(link);
+                    return true;
+                }
                 if (ProxyListLink.isListLink(link)) {
                     if (invoked) ProxyListsController.showAddListAlert(activity, ProxyListLink.parse(link));
                     return true;

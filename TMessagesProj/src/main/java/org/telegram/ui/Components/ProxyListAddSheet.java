@@ -4,6 +4,8 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.content.Context;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -18,6 +20,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.ProxyListCards;
 import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -30,6 +33,7 @@ import org.telegram.ui.ProxyListActivity;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.telegram.utils.proxy.lists.FetchPolicy;
 import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.ProxyListCard;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 
 import java.util.ArrayList;
@@ -46,6 +50,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
     private static final int ROW_HEADER = 0, ROW_PROXY = 1, ROW_MORE = 2, ROW_INFO = 3, ROW_SHADOW = 4;
 
     private final ProxyListLink link;
+    private final ProxyListCard.Poster poster; // M5: the channel that posted the card tapped, or null
     private final ButtonWithCounterView button;
     private final ArrayList<Integer> rows = new ArrayList<>();
     private final ArrayList<String> rowTexts = new ArrayList<>();
@@ -58,17 +63,25 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
 
     /** Opens the sheet over the current screen; false if there is none to open it from. */
     public static boolean show(ProxyListLink link) {
-        final BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        return show(LaunchActivity.getSafeLastFragment(), link, null);
+    }
+
+    /**
+     * M5 (SPEC §12.1, §12.3): from a Proxy List card or a list link in a post. The sheet says who posted it, and, once
+     * the list is downloaded and names that channel, that its curator is verified by the post.
+     */
+    public static boolean show(BaseFragment fragment, ProxyListLink link, ProxyListCard.Poster poster) {
         if (fragment == null || fragment.getParentActivity() == null) {
             return false;
         }
-        new ProxyListAddSheet(fragment, link).show();
+        new ProxyListAddSheet(fragment, link, poster).show();
         return true;
     }
 
-    private ProxyListAddSheet(BaseFragment fragment, ProxyListLink link) {
+    private ProxyListAddSheet(BaseFragment fragment, ProxyListLink link, ProxyListCard.Poster poster) {
         super(fragment, false, false);
         this.link = link;
+        this.poster = poster;
 
         button = new ButtonWithCounterView(getContext(), resourcesProvider).setRound();
         button.setOnClickListener(v -> onButton());
@@ -102,7 +115,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
         if (preview != null) {
             busy = true;
             updateButton();
-            ProxyListsController.getInstance().addPreviewed(preview, (list, existed, pr, proxies) -> {
+            ProxyListsController.getInstance().addPreviewed(preview, poster, (list, existed, pr, proxies) -> {
                 busy = false;
                 if (pr != null) {
                     preview = null;
@@ -279,6 +292,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
                 switch (rows.get(position)) {
                     case ROW_HEADER:
                         ((HeaderView) holder.itemView).set(headerTitle(), headerSubtitle());
+                        ((HeaderView) holder.itemView).setPoster();
                         break;
                     case ROW_PROXY: {
                         final TextSettingsCell cell = (TextSettingsCell) holder.itemView;
@@ -306,6 +320,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
     private class HeaderView extends LinearLayout {
         private final TextView title;
         private final TextView subtitle;
+        private final TextView by; // M5: "Posted by @channel", or "Curated by @channel" with a check
 
         HeaderView(Context context) {
             super(context);
@@ -324,11 +339,45 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
             subtitle.setGravity(Gravity.CENTER);
             subtitle.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, resourcesProvider));
             addView(subtitle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+
+            by = new TextView(context);
+            by.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            by.setGravity(Gravity.CENTER);
+            by.setSingleLine(true);
+            by.setEllipsize(TextUtils.TruncateAt.END);
+            by.setVisibility(GONE);
+            addView(by, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
         }
 
         void set(String titleText, String subtitleText) {
             title.setText(titleText);
             subtitle.setText(subtitleText);
+        }
+
+        /**
+         * Who posted the card. Once the list is downloaded and names that channel (one of its usernames), the curator
+         * is verified by the post (§12.3): "Curated by @channel" with a check, as on the list's own card. Before that,
+         * and for another channel, only "Posted by" (§12.1).
+         */
+        void setPoster() {
+            final String declared = preview != null ? preview.declaredChannel() : null;
+            if (poster != null && poster.confirms(declared)) {
+                final SpannableStringBuilder text = new SpannableStringBuilder(LocaleController.formatString(R.string.ProxyListCuratedBy, declared));
+                text.append(" v");
+                final ColoredImageSpan check = new ColoredImageSpan(R.drawable.msg_check_s);
+                check.translate(0, dp(1));
+                text.setSpan(check, text.length() - 1, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                by.setText(text);
+                by.setContentDescription(LocaleController.formatString(R.string.ProxyListCuratedByVerified, declared));
+                by.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider));
+                by.setVisibility(VISIBLE);
+                return;
+            }
+            final String postedBy = ProxyListCards.postedBy(poster);
+            by.setText(postedBy);
+            by.setContentDescription(null);
+            by.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, resourcesProvider));
+            by.setVisibility(postedBy != null ? VISIBLE : GONE);
         }
     }
 }

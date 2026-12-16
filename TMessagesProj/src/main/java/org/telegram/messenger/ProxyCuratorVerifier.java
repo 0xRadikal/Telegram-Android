@@ -9,9 +9,11 @@ import org.telegram.tgnet.tl.TL_keyboard;
 import org.telegram.utils.proxy.lists.CuratorBinding;
 import org.telegram.utils.proxy.lists.CuratorCheck;
 import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.ProxyListCard;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -86,9 +88,9 @@ public final class ProxyCuratorVerifier {
                 finish(listId, channel, url, null, true); // a user or a group, not a channel: not a curator
                 return;
             }
-            // The username as the channel has it now (the list's spelling may differ in case).
-            final String username = ChatObject.getPublicUsername(chat);
-            final String actual = username != null ? username : channel;
+            // A channel may have several usernames, and the list may name any of them: the list's own spelling when the
+            // channel has it, else the channel's main username (which then does not match: not this channel).
+            final String actual = new ProxyListCard.Poster(chat.title, ProxyListCards.usernames(chat)).evidenceFor(channel);
             final TLRPC.TL_channels_getFullChannel req = new TLRPC.TL_channels_getFullChannel();
             req.channel = MessagesController.getInputChannel(chat);
             ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
@@ -133,11 +135,13 @@ public final class ProxyCuratorVerifier {
      */
     private static void resolve(int account, String username, Resolved done) {
         final TLObject known = MessagesController.getInstance(account).getUserOrChat(username);
-        if (known instanceof TLRPC.Chat && !((TLRPC.Chat) known).min) { // a "min" chat has no access hash to ask with
+        // The cache is trusted only while what it holds still has that username (a channel can give one up).
+        if (known instanceof TLRPC.Chat && !((TLRPC.Chat) known).min // a "min" chat has no access hash to ask with
+                && has(ProxyListCards.usernames((TLRPC.Chat) known), username)) {
             done.run((TLRPC.Chat) known, true);
             return;
         }
-        if (known instanceof TLRPC.User) {
+        if (known instanceof TLRPC.User && has(usernames((TLRPC.User) known), username)) {
             done.run(null, true); // a person or a bot
             return;
         }
@@ -163,6 +167,31 @@ public final class ProxyCuratorVerifier {
             }
             done.run(chat, true);
         }), ConnectionsManager.RequestFlagFailOnServerErrors);
+    }
+
+    private static boolean has(List<String> usernames, String username) {
+        for (String u : usernames) {
+            if (u.equalsIgnoreCase(username)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> usernames(TLRPC.User user) {
+        final ArrayList<String> out = new ArrayList<>();
+        if (!TextUtils.isEmpty(user.username)) {
+            out.add(user.username);
+        }
+        if (user.usernames != null) {
+            for (int i = 0; i < user.usernames.size(); i++) {
+                final TLRPC.TL_username u = user.usernames.get(i);
+                if (u != null && u.active && !TextUtils.isEmpty(u.username)) {
+                    out.add(u.username);
+                }
+            }
+        }
+        return out;
     }
 
     /**

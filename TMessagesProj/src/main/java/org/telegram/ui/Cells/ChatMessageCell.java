@@ -133,6 +133,7 @@ import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.ProxyListCards;
 import org.telegram.messenger.R;
 import org.telegram.messenger.RichMessageLayout;
 import org.telegram.messenger.RichQuote;
@@ -1028,6 +1029,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     public static final int INSTANT_BUTTON_TYPE_VOTE_MULTISELECT = 83;
     public static final int INSTANT_BUTTON_TYPE_ADD_OPTION = 84;
     public static final int INSTANT_BUTTON_TYPE_AI_STYLE = 85;
+    public static final int INSTANT_BUTTON_TYPE_PROXY_LIST = 90; // Proxy Lists (M5): a Proxy List card, ProxyListCards
 
     static class InstantViewButton {
         int type;
@@ -6969,6 +6971,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     hasLinkPreview = true;
                     webpage = messageObject.getStoryMentionWebpage();
                 }
+                // Proxy Lists (M5, SPEC §12.2 tier A): a list link gets a Proxy List card, made from the link alone.
+                final TLRPC.WebPage proxyListCard = ProxyListCards.webpage(messageObject);
+                if (proxyListCard != null) {
+                    hasLinkPreview = true;
+                    webpage = proxyListCard;
+                }
 
                 drawInstantView = hasLinkPreview && webpage.cached_page != null;
                 String siteName = hasLinkPreview ? webpage.site_name : null;
@@ -7000,6 +7008,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     } else if (messageObject.isGiveawayOrGiveawayResults()) {
                         drawInstantView = true;
                         drawInstantViewType = 19;
+                    } else if (ProxyListCards.WEBPAGE_TYPE.equals(webpageType)) {
+                        drawInstantView = true;
+                        drawInstantViewType = INSTANT_BUTTON_TYPE_PROXY_LIST;
+                        instantViewButtonText = ProxyListCards.buttonText(messageObject); // Add Proxy List, or Open List
                     } else if ("telegram_channel_boost".equals(webpageType)) {
                         drawInstantView = true;
                         drawInstantViewType = 18;
@@ -7438,6 +7450,21 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         smallImage = false;
                         isSmallImage = false;
                         linkPreviewAbove = currentMessageObject.messageOwner != null && currentMessageObject.messageOwner.invert_media;
+                    } else if (drawInstantViewType == INSTANT_BUTTON_TYPE_PROXY_LIST) {
+                        // Proxy Lists (M5): the card's own text (ProxyListCards); no image, so nothing to download
+                        site_name = webpage.site_name;
+                        title = webpage.title;
+                        description = webpage.description;
+                        overrideDescrption = description;
+                        author = null;
+                        photo = null;
+                        document = null;
+                        webDocument = null;
+                        duration = 0;
+                        type = null;
+                        smallImage = false;
+                        isSmallImage = false;
+                        linkPreviewAbove = false;
                     } else if (hasLinkPreview) {
                         TLRPC.TL_webPage webPage = (TLRPC.TL_webPage) webpage;
                         site_name = webPage.site_name;
