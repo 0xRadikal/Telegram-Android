@@ -3789,6 +3789,14 @@ def swipe_down():
     time.sleep(1.5)
 
 
+def save_ui(name):
+    """The raw uiautomator dump of the screen, kept with the run's files (what the tests read, as the device gave it)."""
+    out = shell('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml', timeout=60)
+    i = out.find('<?xml')
+    with open(os.path.join(OUT, name + '.xml'), 'w', encoding='utf-8') as f:
+        f.write(out[i:] if i >= 0 else out)
+
+
 def card_cells(nodes):
     """The made-up posts whose bubble is wholly on screen: {post: (card button text or None, button node)}. A bubble is
     the smallest node whose text has the post's words; the bubble's accessibility exposes the card's button as a
@@ -3834,7 +3842,11 @@ def scenario_m5cards(state, lc):
     time.sleep(3)
     nodes = ui_nodes()
     screenshot('m5c-01-cards')
+    save_ui('m5c-01-cards')
     r['screen'] = 'Proxy List cards (debug)' in ui_texts(nodes)
+    # What the dump has in and around the first bubble (to read the card's button the way a screen reader does).
+    r['nodes_top'] = [(n['cls'].split('.')[-1], (n['text'] or '')[:40], (n['desc'] or '')[:60], n['b']) for n in sized(nodes)
+                      if n['b'][1] < 1100][:25]
     seen = {}
     for i in range(5):
         for post, (text, _) in card_cells(nodes).items():
