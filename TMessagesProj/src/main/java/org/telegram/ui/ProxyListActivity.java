@@ -737,6 +737,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         final int initial = initialPage();
         if (initial > 0) {
             viewPager.setPosition(initial);
+            // M5: ViewPagerFixed.setPosition scrolls the tab strip to its first tab (TabsView.selectTab(0, initial, 1)),
+            // so a list opened from outside (a chat's Proxy List card, a list link) had its tab out of view when the
+            // tabs did not all fit. The strip starts at the page shown, as selectList does (R130).
+            tabsView.selectTab(initial, initial, 0f);
         }
 
         SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
