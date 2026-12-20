@@ -1748,8 +1748,12 @@ def scenario_listedit(state, lc):
         if len(fields) >= 2:
             tap_timed(fields[1])
             time.sleep(0.8)
-            shell("input text '" + PERF_BASE + "one.txt'")
+            # In pieces: one long `input text` was cut by the keyboard's word composing (run 50677082642: the field
+            # held ".../.github/e", the app saved that and got HTTP 404).
+            type_text(PERF_BASE + 'one.txt')
             time.sleep(1)
+            r['link_field'] = next((n['text'] for n in ui_nodes() if n['cls'].endswith('EditText') and 'githubusercontent' in (n['text'] or '')), None)
+            r['link_typed_whole'] = r['link_field'] == PERF_BASE + 'one.txt'
             screenshot('93-edit-link')
             tap_label('Save', attempts=2, exact=True)
             time.sleep(1)
@@ -3729,7 +3733,8 @@ def scenario_m5share(state, lc):
         long_press(rows[0])
         if tap_label('Copy Link', attempts=2, exact=True) is not None:
             time.sleep(0.5)
-            if tap_tab('New List') is not None and tap_label('Add Proxy List', attempts=2, exact=True) is not None:
+            # Scrolling: other scenarios (listedit's "Mine") may have pushed "+ New List" off the strip (run 50677082642).
+            if tap_tab_scrolling('New List') is not None and tap_label('Add Proxy List', attempts=2, exact=True) is not None:
                 time.sleep(1.5)
                 shell('input keyevent 279')  # paste
                 time.sleep(1)
@@ -3875,6 +3880,8 @@ def scenario_m5cards(state, lc):
         at_end = places(nodes) == before  # the list did not move: its end is on screen
         if i == 0:
             screenshot('m5c-02-cards-lower')
+        if at_end:
+            screenshot('m5c-02b-cards-end')  # the withdrawn t.me/proxylist form and a proxy with its list: no card
     r['list_end_reached'] = at_end
     r['cards'] = seen
     # Back to the top, then the channel post's card.
