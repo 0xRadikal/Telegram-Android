@@ -14,7 +14,8 @@ public final class ProxyListCard {
     /**
      * The link a card is drawn for: the first list link, in the order the post carries them, whose source is a URL.
      * H11 covers open lists; a channel or invite source (E1, E13) stays a plain link. A link the server found in the
-     * text may have no scheme ("t.me/proxylist?…"); it is read as https.
+     * text may have no scheme ("t.me/proxy?list=…"); it is read as https. A proxy link that names its list (it has a
+     * server) is a proxy, not a list: it gets no card.
      */
     public static ProxyListLink cardLink(Iterable<String> urls) {
         if (urls == null) return null;
@@ -28,11 +29,11 @@ public final class ProxyListCard {
         return null;
     }
 
-    /** True if the text may hold a list link: a cheap test before parsing, for every message drawn. */
+    /** True if the text may hold a list link (it has "list="): a cheap test before parsing, for every message drawn. */
     public static boolean mayBeListLink(String url) {
         if (url == null) return false;
-        for (int i = url.length() - 9; i >= 0; i--) {
-            if (url.regionMatches(true, i, "proxylist", 0, 9)) return true;
+        for (int i = url.length() - 5; i >= 0; i--) {
+            if (url.regionMatches(true, i, "list=", 0, 5)) return true;
         }
         return false;
     }

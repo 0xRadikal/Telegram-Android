@@ -7,7 +7,7 @@ Everything is read from the app itself: its saved state (shared_prefs via run-as
 own core code) and its debug log (logcat). Writes out/: results.json, summary.md, driver.log, logcat, screenshots,
 screen recordings, state copies. Pre-login only: no Telegram account is used.
 
-Environment: LIST_LINK (tg://proxylist?... link), SCENARIOS (comma list), APK_DIR, DUMP_CP (DumpState classpath)."""
+Environment: LIST_LINK (a list link, tg://proxy?list=...), SCENARIOS (comma list), APK_DIR, DUMP_CP (DumpState classpath)."""
 import asyncio
 import glob
 import gzip
@@ -27,6 +27,11 @@ PKG = 'org.telegram.messenger.beta'
 ACTIVITY = 'org.telegram.ui.LaunchActivity'
 OUT = os.path.abspath(os.environ.get('OUT_DIR', 'out'))
 LIST_LINK = os.environ.get('LIST_LINK', '')
+
+
+def list_url(link=None):
+    """The list's address that a list link carries (SPEC §3: tg://proxy?list=<url>)."""
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(link or LIST_LINK).query)['list'][0]
 SCENARIOS = [s.strip() for s in os.environ.get('SCENARIOS', 'sweep,failover,blip,sticky').split(',') if s.strip()]
 APK_DIR = os.environ.get('APK_DIR', 'apk')
 DUMP_CP = os.environ.get('DUMP_CP', 'build/dump')
@@ -889,8 +894,8 @@ def scenario_ui(state, lc):
         if tap_label('Share List Link', attempts=2, exact=True) is not None:
             time.sleep(2.5)
             screenshot('24b-share-chooser')
-            r['shared_link'] = next((x for x in texts_now() if 'proxylist?url=' in x), None)
-            found['shared list link'] = bool(r['shared_link']) and r['shared_link'].startswith('https://t.me/proxylist?url=https%3A%2F%2F')
+            r['shared_link'] = next((x for x in texts_now() if 'proxy?list=' in x), None)
+            found['shared list link'] = bool(r['shared_link']) and r['shared_link'].startswith('https://t.me/proxy?list=https%3A%2F%2F')
             shell('input keyevent KEYCODE_BACK')
             time.sleep(1.5)
     if tap_label('Update', attempts=2, exact=True) is not None:
@@ -984,7 +989,7 @@ def scenario_ui(state, lc):
     tap_tab('My Proxies')
     if tap_tab('New List') is not None and tap_label('Add Proxy List', attempts=2, exact=True) is not None:
         time.sleep(1.5)
-        url = urllib.parse.parse_qs(urllib.parse.urlsplit(LIST_LINK).query)['url'][0]
+        url = list_url()
         shell("input text '" + url.replace("'", "") + "'")
         time.sleep(1)
         if tap_label('Next', attempts=2) is not None:
@@ -1144,7 +1149,7 @@ PERF_BASE = 'https://raw.githubusercontent.com/0xRadikal/Telegram-Android/proxy-
 
 
 def perf_link(i):
-    return 'tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + 'perf-%d.txt' % i, safe='')
+    return 'tg://proxy?list=' + urllib.parse.quote(PERF_BASE + 'perf-%d.txt' % i, safe='')
 
 
 def add_via_sheet(link, name):
@@ -1421,7 +1426,7 @@ def scenario_usetoggle(state, lc):
     R135: a list of one proxy says "1 proxy"."""
     r = {}
     fresh_app(lc, '70-fresh')
-    view('tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + 'one.txt', safe=''))
+    view('tg://proxy?list=' + urllib.parse.quote(PERF_BASE + 'one.txt', safe=''))
     sub = None
     for _ in range(12):
         time.sleep(1.5)
@@ -1507,7 +1512,7 @@ def scenario_usetoggle(state, lc):
                           and r['current_after_delete_all'] == r['current_list_proxy'])
     # R139: a long list name is shortened on its tab; R130 again: the added list's tab is the highlighted one.
     long_name = 'A list with a very long name that goes on and on for quite a while'
-    r['long_list_added'] = add_via_sheet('tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + 'one.txt', safe='')
+    r['long_list_added'] = add_via_sheet('tg://proxy?list=' + urllib.parse.quote(PERF_BASE + 'one.txt', safe='')
                                          + '&name=' + urllib.parse.quote(long_name, safe=''), 'use-long')
     time.sleep(2)
     nodes = ui_nodes()
@@ -3036,7 +3041,7 @@ UA_PROXY_NAME_FA = '\u067e\u0631\u0648\u06a9\u0633\u06cc \u0622\u0645\u0633\u062
 
 
 def named_list_link(file, name):
-    return ('tg://proxylist?url=' + urllib.parse.quote(PERF_BASE + file, safe='') + '&name='
+    return ('tg://proxy?list=' + urllib.parse.quote(PERF_BASE + file, safe='') + '&name='
             + urllib.parse.quote(name, safe=''))
 
 
@@ -3786,7 +3791,7 @@ CARD_BUTTONS = ('ADD PROXY LIST', 'OPEN LIST')
 # The made-up posts of the debug preview (ProxyListCardsPreview.buildPosts), each by the words it starts with.
 CARD_POSTS = (('channel', 'New list, tested every hour'), ('bot', 'Raydikalx Fast'), ('forward', 'From the channel'),
               ('group', 'In a group'), ('yours', 'Already yours'), ('channel-source', 'Channel source'),
-              ('other-link', 'Read more'))
+              ('other-link', 'Read more'), ('old-form', 'Old form'), ('proxy-with-list', 'One proxy'))
 
 
 def swipe_down():
@@ -3835,7 +3840,7 @@ def card_cells(nodes, at_end=False):
 def scenario_m5cards(state, lc):
     """M5 part 2 (H11, SPEC §12.1 to §12.3), before login, on the debug build's preview of Proxy List cards: the real
     chat bubble (ChatMessageCell) draws made-up posts, since chats need an account (test accounts are disabled).
-    (1) Cards: a channel post, a bot's tg://proxylist button, a forward and a group message get ADD PROXY LIST; a list
+    (1) Cards: a channel post, a bot's tg://proxy?list= button, a forward and a group message get ADD PROXY LIST; a list
     the user has says OPEN LIST; a channel source and another link get no card. (2) A tap on the channel post's card
     opens the add sheet: "Posted by @Raydikalx", then, once the list is downloaded and names that channel, "Curated by
     @Raydikalx" with a check. (3) Add: the list keeps the post as evidence (curatorPostedBy); before login there is no
@@ -3845,7 +3850,7 @@ def scenario_m5cards(state, lc):
     curated = PERF_BASE + 'curated.txt'
     st0 = dump_state(read_prefs()[1], 'm5c-before')
     r['curated_before'] = bool(list_titled(st0, 'Curated test'))
-    view('tg://proxylist_debug_cards?url=' + android_encode(curated))
+    view('tg://debug_proxy_cards?list=' + android_encode(curated))
     time.sleep(3)
     nodes = ui_nodes()
     screenshot('m5c-01-cards')
@@ -3935,6 +3940,7 @@ def scenario_m5cards(state, lc):
     ok = (not r['curated_before'] and r['screen'] and len(c) == len(CARD_POSTS)
           and all(c.get(p) == 'ADD PROXY LIST' for p in ('channel', 'bot', 'forward', 'group')) and c.get('yours') == 'OPEN LIST'
           and c.get('channel-source') is None and c.get('other-link') is None
+          and c.get('old-form') is None and c.get('proxy-with-list') is None  # R176: @proxylist's link; a proxy
           and r.get('sheet_title') and r.get('sheet_curated') and saved.get('curatorPostedBy') == 'Raydikalx'
           and saved.get('providerChannel') == 'Raydikalx' and not saved.get('curatorVerified') and not saved.get('curatorCheckedAt')
           and r.get('after_add') == 'OPEN LIST' and r.get('opened_list') and (r.get('opened_tab') or '').startswith('Curated test')
@@ -3994,8 +4000,7 @@ def uptime_s():
 
 def r24_links(n):
     """MTProto links of the list (the build under test may not know list links): rebuilt from server, port, secret."""
-    q = urllib.parse.parse_qs(urllib.parse.urlsplit(LIST_LINK).query)
-    url = q['url'][0]
+    url = list_url()
     body = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'emulator-test'}), timeout=30).read().decode()
     out = []
     for m in re.finditer(r'server=([A-Za-z0-9.\-]+)&port=(\d+)&secret=([0-9a-fA-F]+)', body):
