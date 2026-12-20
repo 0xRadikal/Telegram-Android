@@ -12,7 +12,8 @@ import java.util.regex.Pattern;
 /**
  * A proxy link (SPEC §2): tg://proxy | tg://socks | tg://webproxy, the tg: short forms, and
  * https://t.me | telegram.me | telegram.dog /proxy | /socks | /webproxy.
- * Paths are matched EXACTLY (R29: the current client matches by prefix, so "proxylist" would look like "proxy").
+ * Paths are matched EXACTLY (the current client matches by prefix). A proxy link with {@code list} and no server is
+ * a list link (ProxyListLink, SPEC §3); with a server, {@code list} names the list the proxy comes from (SPEC §2).
  * On Android the adapter still builds the real ProxySettings with ProxySettings.fromUri; this class only
  * classifies the link, reads the new metadata (name, channel, list) and gives the identity used in tests.
  */
@@ -34,7 +35,7 @@ public final class ProxyLink {
     public final String secret;     // "" for SOCKS5
     public final String name;       // sanitized, or null
     public final String channel;    // syntax-checked username, or null
-    public final String list;       // https list URL, or null
+    public final String list;       // the https URL of the list it comes from, or null (SPEC §2, §3)
 
     private ProxyLink(Type type, String server, int port, String user, String pass, String secret,
                       String name, String channel, String list) {
@@ -138,7 +139,10 @@ public final class ProxyLink {
         }
         String name = NameSanitizer.sanitize(p.get("name"), Limits.MAX_NAME_CODE_POINTS);
         String channel = validUsername(p.get("channel"));
-        String list = validHttpsUrl(p.get("list"));
+        // §2/§3: the list this proxy comes from. Lists at an https address only: a t.me reference names a channel
+        // source (E1), which this version does not add.
+        ProxyListLink fromList = ProxyListLink.fromReference(p.get("list"), null, null);
+        String list = fromList != null && fromList.source == ProxyListLink.Source.URL ? fromList.value : null;
         return new ProxyLink(type, server, port, user, pass, secret, name, channel, list);
     }
 

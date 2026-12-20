@@ -155,7 +155,6 @@ import org.telegram.messenger.browser.Browser;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.ProxyListLink;
-import org.telegram.utils.proxy.lists.QueryParams;
 import org.telegram.messenger.utils.CustomHtml;
 import org.telegram.messenger.utils.DebugRecordingCanvas;
 import org.telegram.tgnet.ConnectionsManager;
@@ -4712,7 +4711,8 @@ public class AndroidUtilities {
             }
             Uri data = intent.getData();
             if (data != null) {
-                // A list link must be matched exactly and first: "proxylist" starts with "proxy" (SPEC §3).
+                // A list link is a proxy link with a list and no server (SPEC §3): matched first, so that a link
+                // whose list is invalid says so instead of being taken for a broken proxy.
                 final String link = data.toString();
                 if (org.telegram.ui.ProxyListCardsPreview.isLink(link)) { // debug builds only: cards before login (M5)
                     if (invoked) org.telegram.ui.ProxyListCardsPreview.open(link);
@@ -4937,7 +4937,7 @@ public class AndroidUtilities {
             wholeList.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(blue, .06f), Theme.multAlpha(blue, .15f), 8, 8));
             wholeList.setOnClickListener(v -> {
                 dismiss.run();
-                ProxyListsController.showAddListAlert(activity, ProxyListLink.parse("tg://proxylist?url=" + QueryParams.encode(list)));
+                ProxyListsController.showAddListAlert(activity, ProxyListLink.ofUrl(list, null));
             });
             linearLayout.addView(wholeList, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44, Gravity.TOP | Gravity.FILL_HORIZONTAL, 14, 0, 14, 12));
         }

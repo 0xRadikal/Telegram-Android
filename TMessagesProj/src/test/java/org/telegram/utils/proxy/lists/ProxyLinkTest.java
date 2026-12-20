@@ -34,10 +34,13 @@ public class ProxyLinkTest {
     }
 
     @Test public void exactPathNotPrefix() {
-        // R29: "proxylist" must never be read as an MTProto proxy link.
+        // The path is matched exactly: "proxylist" (a username, R176) or "proxyfoo" is no proxy link.
         assertNull(ProxyLink.parse("tg://proxylist?url=https%3A%2F%2Fexample.com%2Fl.txt"));
         assertNull(ProxyLink.parse("https://t.me/proxylist?server=h&port=1&secret=00"));
         assertNull(ProxyLink.parse("https://t.me/proxyfoo?server=h&port=1&secret=00"));
+        // A list link (a list and no server, SPEC §3) is no proxy.
+        assertNull(ProxyLink.parse("tg://proxy?list=https%3A%2F%2Fexample.com%2Fl.txt"));
+        assertNull(ProxyLink.parse("https://t.me/proxy?server=&list=https%3A%2F%2Fexample.com%2Fl.txt"));
     }
 
     @Test public void requiredFieldsAndPortRange() {
@@ -116,6 +119,8 @@ public class ProxyLinkTest {
         assertEquals("https://raw.githubusercontent.com/o/r/main/l.txt",
                 ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&list=https%3A%2F%2Fraw.githubusercontent.com%2Fo%2Fr%2Fmain%2Fl.txt").list);
         assertNull(ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&list=http%3A%2F%2Fexample.com%2Fl").list);
+        // A t.me reference names a channel source (E1): this version does not keep it as the proxy's list.
+        assertNull(ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&list=https%3A%2F%2Ft.me%2FRaydikalx").list);
         assertNull(ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&list=https%3A%2F%2Fu%3Ap%40example.com%2Fl").list);
     }
 

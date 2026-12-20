@@ -39,7 +39,7 @@ public final class ProxyListCards {
                 && !ProxyListLink.isListLink(media.webpage.url)) {
             return null; // the post's own preview, of another link, stays
         }
-        // A server preview of the list link itself is replaced: t.me shows a generic page for /proxylist (§12.2).
+        // A server preview of the list link itself is replaced: t.me/proxy without a server shows a generic page (§12.2).
         return ProxyListCard.cardLink(urlsOf(mo.messageOwner));
     }
 
@@ -124,7 +124,7 @@ public final class ProxyListCards {
         }
         final TLRPC.TL_webPage w = new TLRPC.TL_webPage();
         w.type = WEBPAGE_TYPE;
-        w.url = w.display_url = "tg://proxylist?url=" + org.telegram.utils.proxy.lists.QueryParams.encode(link.value);
+        w.url = w.display_url = link.link(false);
         w.site_name = LocaleController.getString(R.string.ProxyListCardSite);
         w.title = ProxyListCard.title(link);
         w.description = description(link, posterOf(mo));

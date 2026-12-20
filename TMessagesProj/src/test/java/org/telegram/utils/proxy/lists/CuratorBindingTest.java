@@ -27,7 +27,10 @@ public class CuratorBindingTest {
     }
 
     @Test public void pinnedPostWithListLinkOrUrl() {
-        assertTrue(CuratorBinding.pinnedConfirms("Add our list: tg://proxylist?url=" + QueryParams.encode(URL) + "&name=Fast", URL));
+        assertTrue(CuratorBinding.pinnedConfirms("Add our list: tg://proxy?list=" + QueryParams.encode(URL) + "&name=Fast", URL));
+        assertTrue(CuratorBinding.pinnedConfirms("Add our list: https://t.me/proxy?list=" + QueryParams.encode(URL), URL));
+        // R176: the withdrawn form is the link of a username someone owns, not a list link.
+        assertFalse(CuratorBinding.pinnedConfirms("Add our list: https://t.me/proxylist?url=" + QueryParams.encode(URL), URL));
         assertTrue(CuratorBinding.pinnedConfirms("Raw list: " + URL, URL));
         assertFalse(CuratorBinding.pinnedConfirms("Raw list: https://raw.githubusercontent.com/0xRadikal/other.txt", URL));
     }

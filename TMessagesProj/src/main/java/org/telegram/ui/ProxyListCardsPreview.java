@@ -38,12 +38,12 @@ import java.util.Collections;
 /**
  * Debug builds only (BuildVars.DEBUG_PRIVATE_VERSION): Proxy List cards (M5 part 2) drawn by the real ChatMessageCell
  * from made-up posts, before login. Chats need an account, and Telegram's test accounts are disabled, so the emulator
- * tests see the cards here. Opened by tg://proxylist_debug_cards?url=<an https list URL>. The posts and channels live
+ * tests see the cards here. Opened by tg://debug_proxy_cards?list=<an https list URL>. The posts and channels live
  * in memory only; nothing is sent. A tap does what it does in a chat (ProxyListCards).
  */
 public class ProxyListCardsPreview extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
 
-    public static final String LINK = "tg://proxylist_debug_cards";
+    public static final String LINK = "tg://debug_proxy_cards";
     private static final long CHANNEL_ID = 0x7f000001L, GROUP_ID = 0x7f000002L, USER_ID = 0x7f000003L;
 
     private final String listUrl;
@@ -61,8 +61,8 @@ public class ProxyListCardsPreview extends BaseFragment implements NotificationC
         if (!isLink(link)) {
             return;
         }
-        // The same query as a list link's: its url, checked by the list-link parser.
-        final ProxyListLink list = ProxyListCard.cardLink(Collections.singletonList("tg://proxylist?" + link.substring(LINK.length() + 1)));
+        // The same query as a list link's: its list, checked by the list-link parser.
+        final ProxyListLink list = ProxyListCard.cardLink(Collections.singletonList("tg://proxy?" + link.substring(LINK.length() + 1)));
         final BaseFragment last = LaunchActivity.getSafeLastFragment();
         if (list != null && last != null) {
             last.presentFragment(new ProxyListCardsPreview(list.value));
@@ -177,15 +177,15 @@ public class ProxyListCardsPreview extends BaseFragment implements NotificationC
         final MessagesController mc = getMessagesController();
         mc.putChat(channel(CHANNEL_ID, "Raydikalx", "Raydikalx", true), true);
         mc.putChat(channel(GROUP_ID, "Proxy chat", "ProxyChatGroup", false), true);
-        final String enc = QueryParams.encode(listUrl);
-        final String named = "https://t.me/proxylist?url=" + enc + "&name=" + QueryParams.encode("Curated test");
+        final ProxyListLink curated = ProxyListLink.ofUrl(listUrl, null);
+        final String named = ProxyListLink.ofUrl(listUrl, "Curated test").link(true);
         messages.clear();
         // 1. A channel post with the link in its text: a card, posted by @Raydikalx.
         messages.add(post(1, channelPeer(CHANNEL_ID), "New list, tested every hour: " + named, null));
-        // 2. A bot's post with a tg://proxylist URL button: a card and the button.
-        messages.add(post(2, channelPeer(CHANNEL_ID), "📡 Raydikalx Fast", "tg://proxylist?url=" + enc));
+        // 2. A bot's post with a tg://proxy?list= URL button: a card and the button.
+        messages.add(post(2, channelPeer(CHANNEL_ID), "📡 Raydikalx Fast", curated.link(false)));
         // 3. A forward from the channel in a private chat, link without a name: titled by the host, posted by @Raydikalx.
-        final TLRPC.Message fwd = message(3, userPeer(), "From the channel: https://t.me/proxylist?url=" + enc, null);
+        final TLRPC.Message fwd = message(3, userPeer(), "From the channel: " + curated.link(true), null);
         fwd.fwd_from = new TLRPC.TL_messageFwdHeader();
         fwd.fwd_from.from_id = channelPeer(CHANNEL_ID);
         fwd.fwd_from.date = fwd.date;
@@ -197,15 +197,23 @@ public class ProxyListCardsPreview extends BaseFragment implements NotificationC
         // 5. A list the user has (the first URL list): Open List.
         for (ListsState.ListInfo l : new ArrayList<>(ProxyListsStore.get().lists)) {
             if ("url".equals(l.sourceType) && !listUrl.equals(l.sourceValue)) {
-                messages.add(post(5, channelPeer(CHANNEL_ID), "Already yours: https://t.me/proxylist?url=" + QueryParams.encode(l.sourceValue)
-                        + "&name=" + QueryParams.encode(ProxyListsController.displayTitle(l)), null));
+                final ProxyListLink yours = ProxyListLink.ofUrl(l.sourceValue, ProxyListsController.displayTitle(l));
+                if (yours != null) {
+                    messages.add(post(5, channelPeer(CHANNEL_ID), "Already yours: " + yours.link(true), null));
+                }
                 break;
             }
         }
         // 6. A channel source (E1, not yet): a plain link, no card.
-        messages.add(post(6, channelPeer(CHANNEL_ID), "Channel source: https://t.me/proxylist?channel=Raydikalx", null));
+        messages.add(post(6, channelPeer(CHANNEL_ID), "Channel source: https://t.me/proxy?list="
+                + QueryParams.encode("https://t.me/Raydikalx"), null));
         // 7. Another link: no card.
         messages.add(post(7, channelPeer(CHANNEL_ID), "Read more: https://example.com/about", null));
+        // 8. REVIEW R176: the withdrawn form is the link of @proxylist, a username someone bought: no card.
+        messages.add(post(8, channelPeer(CHANNEL_ID), "Old form: https://t.me/proxylist?url=" + QueryParams.encode(listUrl), null));
+        // 9. One proxy that names its list: a proxy, not a list, so no card (its sheet offers the whole list).
+        messages.add(post(9, channelPeer(CHANNEL_ID), "One proxy: https://t.me/proxy?server=c1.dead.invalid&port=443"
+                + "&secret=dd000000000000000000000000000000c1&list=" + QueryParams.encode(listUrl), null));
     }
 
     private MessageObject post(int id, TLRPC.Peer peer, String text, String buttonUrl) {

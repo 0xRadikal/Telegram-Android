@@ -1,6 +1,6 @@
-# Proxy List post links (SPEC v2.3 §3, §12). Tier A: a client renders each as a card. The invite hash is FAKE.
-https://t.me/proxylist?url=https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt&name=Raydikalx%20Top%20100&join=Raydikalx
-https://t.me/proxylist?channel=Raydikalx&name=Raydikalx%20channel%20proxies
-https://t.me/proxylist?invite=AAAAExampleFakeHash0&name=Raydikalx%20Premium
-# invalid on purpose (two sources):
-https://t.me/proxylist?url=https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt&channel=Raydikalx
+# Proxy List post links (SPEC v2.5 §3, §12): Telegram's own proxy link, carrying a list instead of a proxy. Tier A: a client renders each as a card. The invite hash is FAKE.
+https://t.me/proxy?list=https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt&join=Raydikalx&name=Raydikalx%20Top%20100
+https://t.me/proxy?list=https%3A%2F%2Ft.me%2FRaydikalx&name=Raydikalx%20channel%20proxies
+https://t.me/proxy?list=https%3A%2F%2Ft.me%2F%2BAAAAExampleFakeHash0&name=Raydikalx%20Premium
+# invalid on purpose (the list's address is http, not https):
+https://t.me/proxy?list=http%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt

@@ -61,6 +61,7 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.CuratorCheck;
 import org.telegram.utils.proxy.lists.ListsState;
+import org.telegram.utils.proxy.lists.ProxyListLink;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -559,11 +560,14 @@ public class ProxyListPage extends FrameLayout {
         return ProxyListsController.canShareListReference(l);
     }
 
-    /** The list's link (SPEC §3), with its name, for others to add the same list. */
+    /**
+     * The list's link (SPEC §3), with its name, for others to add the same list: Telegram's proxy link carrying the
+     * list, https://t.me/proxy?list=… (REVIEW R176: not a t.me path of its own, which would be someone's username).
+     */
     public static String listLink(ListsState.ListInfo l) {
         final String title = ProxyListsController.displayTitle(l);
-        return "https://t.me/proxylist?url=" + Uri.encode(l.sourceValue)
-                + (TextUtils.isEmpty(title) ? "" : "&name=" + Uri.encode(title));
+        final ProxyListLink link = ProxyListLink.ofUrl(l.sourceValue, TextUtils.isEmpty(title) ? null : title);
+        return link != null ? link.link(true) : "https://t.me/proxy?list=" + Uri.encode(l.sourceValue);
     }
 
     /** Share: the list's link when it may be shared, and the proxies that answered their last check. */

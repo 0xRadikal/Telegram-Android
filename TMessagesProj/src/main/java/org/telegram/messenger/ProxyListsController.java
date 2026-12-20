@@ -1135,19 +1135,12 @@ public final class ProxyListsController {
 
     public enum SaveResult { OK, NAME_EMPTY, LINK_INVALID, LINK_IN_USE }
 
-    /** A list link as it is, or an https address turned into one (SPEC §3); null if the text is neither. */
+    /**
+     * What was typed or pasted as a list's address: a list link as it is, the list of a proxy link that names one, or
+     * an address (SPEC §3; ProxyListLink.fromText). Null if none of these.
+     */
     public static ProxyListLink parseListLinkText(String text) {
-        if (text == null) {
-            return null;
-        }
-        final String t = text.trim();
-        if (ProxyListLink.isListLink(t)) {
-            return ProxyListLink.parse(t);
-        }
-        if (t.regionMatches(true, 0, "https://", 0, 8)) {
-            return ProxyListLink.parse("tg://proxylist?url=" + Uri.encode(t));
-        }
-        return null;
+        return ProxyListLink.fromText(text);
     }
 
     /**

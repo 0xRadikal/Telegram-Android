@@ -1520,19 +1520,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }, 200);
     }
 
-    /** A list link as it is, or an https address turned into one (SPEC §3). */
+    /** What was typed as a list's address: a list link, a proxy link that names its list, or an address (SPEC §3). */
     static ProxyListLink toListLink(String text) {
-        if (text == null) {
-            return null;
-        }
-        text = text.trim();
-        if (ProxyListLink.isListLink(text)) {
-            return ProxyListLink.parse(text);
-        }
-        if (text.regionMatches(true, 0, "https://", 0, 8)) {
-            return ProxyListLink.parse("tg://proxylist?url=" + android.net.Uri.encode(text));
-        }
-        return null;
+        return ProxyListLink.fromText(text);
     }
 
     @Override

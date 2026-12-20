@@ -16,37 +16,43 @@ public class ProxyListCardTest {
     private static final String ENC = "https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Fsubscription%2Ffast.txt";
 
     @Test public void theCardIsForTheFirstListLinkWithAUrlSource() {
+        String secret = "dd000000000000000000000000000000a1";
         ProxyListLink l = ProxyListCard.cardLink(Arrays.asList(
-                "https://example.com/page",                                  // not a list link
-                "tg://proxy?server=1.2.3.4&port=443&secret=dd00",              // a proxy, not a list
-                "https://t.me/proxylist?channel=Raydikalx",                    // a channel source: E1, stays a link
-                "tg://proxylist?invite=AbC_1",                                 // an invite source: E13
-                "https://t.me/proxylist?url=" + ENC + "&channel=Raydikalx",    // two sources: invalid
-                "t.me/proxylist?url=" + ENC + "&name=Raydikalx%20Fast",        // found in the text, without a scheme
-                "tg://proxylist?url=https%3A%2F%2Fexample.org%2Fother.txt"));
+                "https://example.com/page",                                         // not a list link
+                "tg://proxy?server=1.2.3.4&port=443&secret=" + secret,              // a proxy, not a list
+                "tg://proxy?server=1.2.3.4&port=443&secret=" + secret + "&list=" + ENC, // a proxy that names its list
+                "https://t.me/proxy?list=https%3A%2F%2Ft.me%2FRaydikalx",           // a channel source: E1, stays a link
+                "tg://proxy?list=https%3A%2F%2Ft.me%2F%2BAbC_1",                    // an invite source: E13
+                "https://t.me/proxylist?url=" + ENC,                                // R176: @proxylist's link, not a list
+                "t.me/proxy?list=" + ENC + "&name=Raydikalx%20Fast",                // found in the text, without a scheme
+                "tg://proxy?list=https%3A%2F%2Fexample.org%2Fother.txt"));
         assertEquals(URL, l.value);
         assertEquals("Raydikalx Fast", l.name);
         assertEquals(ProxyListLink.Source.URL, l.source);
         assertEquals("https://example.org/other.txt",
-                ProxyListCard.cardLink(Collections.singletonList("tg://proxylist?url=https%3A%2F%2Fexample.org%2Fother.txt")).value);
-        assertEquals(URL, ProxyListCard.cardLink(Collections.singletonList("TG:PROXYLIST?url=" + ENC)).value);
-        assertNull(ProxyListCard.cardLink(Arrays.asList("tg://proxylist?url=http%3A%2F%2Fexample.org%2Fa.txt", null)));
+                ProxyListCard.cardLink(Collections.singletonList("tg://proxy?list=https%3A%2F%2Fexample.org%2Fother.txt")).value);
+        assertEquals(URL, ProxyListCard.cardLink(Collections.singletonList("TG:PROXY?list=" + ENC)).value);
+        assertNull("parameter names are case-sensitive, as Android reads them",
+                ProxyListCard.cardLink(Collections.singletonList("tg://proxy?LIST=" + ENC)));
+        assertNull(ProxyListCard.cardLink(Arrays.asList("tg://proxy?list=http%3A%2F%2Fexample.org%2Fa.txt", null)));
         assertNull(ProxyListCard.cardLink(null));
-        assertNull(ProxyListCard.cardLink(Collections.singletonList("https://t.me/proxylists?url=" + ENC)));
+        assertNull(ProxyListCard.cardLink(Collections.singletonList("https://t.me/proxys?list=" + ENC)));
+        assertNull(ProxyListCard.cardLink(Collections.singletonList("https://t.me/proxylist?url=" + ENC)));
     }
 
-    @Test public void onlyTextWithProxylistInItIsParsed() {
-        assertTrue(ProxyListCard.mayBeListLink("https://t.me/PROXYLIST?url=x"));
-        assertTrue(ProxyListCard.mayBeListLink("proxylist"));
+    @Test public void onlyTextWithListInItIsParsed() {
+        assertTrue(ProxyListCard.mayBeListLink("https://t.me/proxy?LIST=x"));
+        assertTrue(ProxyListCard.mayBeListLink("list="));
         assertFalse(ProxyListCard.mayBeListLink("https://t.me/proxy?server=1.2.3.4"));
-        assertFalse(ProxyListCard.mayBeListLink("proxylis"));
+        assertFalse(ProxyListCard.mayBeListLink("https://t.me/proxylist?url=x"));
+        assertFalse(ProxyListCard.mayBeListLink("list"));
         assertFalse(ProxyListCard.mayBeListLink(null));
     }
 
     @Test public void theTitleIsTheLinksNameElseTheHost() {
-        assertEquals("Raydikalx Fast", ProxyListCard.title(ProxyListLink.parse("tg://proxylist?url=" + ENC + "&name=Raydikalx%20Fast")));
-        assertEquals("raw.githubusercontent.com", ProxyListCard.title(ProxyListLink.parse("tg://proxylist?url=" + ENC)));
-        assertEquals("raw.githubusercontent.com", ProxyListCard.title(ProxyListLink.parse("tg://proxylist?url=" + ENC + "&name=%E2%80%AE%20")));
+        assertEquals("Raydikalx Fast", ProxyListCard.title(ProxyListLink.parse("tg://proxy?list=" + ENC + "&name=Raydikalx%20Fast")));
+        assertEquals("raw.githubusercontent.com", ProxyListCard.title(ProxyListLink.parse("tg://proxy?list=" + ENC)));
+        assertEquals("raw.githubusercontent.com", ProxyListCard.title(ProxyListLink.parse("tg://proxy?list=" + ENC + "&name=%E2%80%AE%20")));
         assertNull(ProxyListCard.title(null));
         assertEquals("example.org", ProxyListCard.host("https://EXAMPLE.org:8443/a?b=c"));
         assertEquals("[2001:db8::1]", ProxyListCard.host("https://[2001:DB8::1]:8443/list.txt"));
