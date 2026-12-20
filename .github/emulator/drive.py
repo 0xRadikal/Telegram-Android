@@ -3813,11 +3813,12 @@ def save_ui(name):
         f.write(out[i:] if i >= 0 else out)
 
 
-def card_cells(nodes, at_end=False):
+def card_cells(nodes, at_end=False, at_start=False):
     """The made-up posts whose bubble is wholly on screen: {post: (card button text or None, button node)}. A bubble is
     the smallest node whose text has the post's words; the bubble's accessibility exposes the card's button as a
-    virtual Button inside it. A bubble cut by the edge of the list is left for another screen; at the end of the list
-    (at_end: a swipe moved nothing) the last bubble ends at the bottom edge and is whole."""
+    virtual Button inside it. A bubble cut by the edge of the list is left for another screen; at the start of the list
+    (at_start) the first bubble begins at the top edge, and at its end (at_end) the last one ends at the bottom edge,
+    and those are whole."""
     nodes = sized(nodes)
     if not nodes:
         return {}
@@ -3838,7 +3839,7 @@ def card_cells(nodes, at_end=False):
         if not found:
             continue
         cell = min(found, key=area)
-        if cell['b'][1] <= top + 2 or (cell['b'][3] >= bottom - 2 and not at_end):
+        if (cell['b'][1] <= top + 2 and not at_start) or (cell['b'][3] >= bottom - 2 and not at_end):
             continue  # cut by the action bar or the bottom: its button may be out of view
         b = next((x for x in buttons if inside(x['b'], cell['b'])), None)
         out[post] = (b['text'].strip() if b else None, b)
@@ -3873,7 +3874,7 @@ def scenario_m5cards(state, lc):
         return sorted(n['b'] for n in sized(ns) if n['cls'] != 'android.widget.Button'
                       and any(w in (n['desc'] or n['text'] or '') for _, w in CARD_POSTS))
     for i in range(6):
-        for post, (text, _) in card_cells(nodes, at_end).items():
+        for post, (text, _) in card_cells(nodes, at_end, at_start=(i == 0)).items():  # it opens at its start
             seen.setdefault(post, text)
         if len(seen) == len(CARD_POSTS):
             break
@@ -3887,11 +3888,15 @@ def scenario_m5cards(state, lc):
             screenshot('m5c-02b-cards-end')  # the withdrawn t.me/proxylist form and a proxy with its list: no card
     r['list_end_reached'] = at_end
     r['cards'] = seen
-    # Back to the top, then the channel post's card.
-    for _ in range(5):
+    # Back to the top (until a swipe moves nothing), then the channel post's card.
+    nodes = ui_nodes()
+    for _ in range(8):
+        before = places(nodes)
         swipe_down()
-    time.sleep(1)
-    post = card_cells(ui_nodes()).get('channel')
+        nodes = ui_nodes()
+        if places(nodes) == before:
+            break
+    post = card_cells(nodes, at_start=True).get('channel')
     if post and post[1] is not None:
         tap_timed(post[1])
         time.sleep(1)
@@ -3920,7 +3925,7 @@ def scenario_m5cards(state, lc):
         r['saved'] = {k: l.get(k) for k in ('providerChannel', 'curatorPostedBy', 'curatorVerified', 'curatorCheckedAt')}
         time.sleep(2.5)
         screenshot('m5c-04-open-list')
-        post = card_cells(ui_nodes()).get('channel')
+        post = card_cells(ui_nodes(), at_start=True).get('channel')  # the sheet closed over the list's start
         r['after_add'] = post[0] if post else 'missing'
         if post and post[1] is not None:
             tap_timed(post[1])
