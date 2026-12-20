@@ -3825,9 +3825,12 @@ def card_cells(nodes, at_end=False):
         return a[0] >= b[0] and a[1] >= b[1] and a[2] <= b[2] and a[3] <= b[3]
     def area(n):
         return (n['b'][2] - n['b'][0]) * (n['b'][3] - n['b'][1])
+    # The list's own edges: a bubble that reaches one is cut. (Run 50679633114: the title's bottom, 254, was taken
+    # for the top, and a bubble cut under the action bar, which ends at 299, counted as whole, without its button.)
+    lst = next((n for n in nodes if n['cls'].endswith('RecyclerView')), None)
     bar = next((n for n in nodes if (n['text'] or '').strip() == 'Proxy List cards (debug)'), None)
-    top = bar['b'][3] if bar else 0
-    bottom = max(n['b'][3] for n in nodes)
+    top = lst['b'][1] if lst else (bar['b'][3] if bar else 0)
+    bottom = lst['b'][3] if lst else max(n['b'][3] for n in nodes)
     buttons = [n for n in nodes if n['cls'] == 'android.widget.Button' and (n['text'] or '').strip() in CARD_BUTTONS]
     out = {}
     for post, words in CARD_POSTS:
