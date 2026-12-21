@@ -37,7 +37,7 @@ jobs:
 
       - name: Read the request
         run: |
-          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS|API_LEVEL|ANIMATIONS|NETLAB|NETLAB_COUNTRIES)=' .github/emulator/request.env >> "$GITHUB_ENV"
+          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS|API_LEVEL|ANIMATIONS|NETLAB|NETLAB_COUNTRIES|IRAN_VARIANT)=' .github/emulator/request.env >> "$GITHUB_ENV"
           cat .github/emulator/request.env
 
       - name: Download the APK of the build run

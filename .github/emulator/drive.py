@@ -4602,6 +4602,29 @@ TRICKLE_PROFILE = {'name': 'github-trickle', 'rules': [
      'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]}
 
 
+# The same list as PERF_BASE's perf-1.txt, served by jsDelivr: a host the trickle profile leaves fast.
+JSD_PERF1 = 'https://cdn.jsdelivr.net/gh/0xRadikal/Telegram-Android@proxy-lists-emulator/.github/emulator/lists/perf-1.txt'
+
+
+def age_list(part, ms):
+    """The list whose link contains `part` was last updated (and tried) `ms` earlier: the app is stopped and its saved
+    state rewritten by the app's own codec (DumpState --age), so the app's next start refreshes that list in the
+    background. Returns the list's lastUpdatedAt as the app then has it, or None."""
+    shell(f'am force-stop {PKG}')
+    time.sleep(1)
+    f = 'shared_prefs/mainconfig.xml'
+    src = os.path.join(OUT, 'mainconfig-before-age.xml')
+    with open(src, 'wb') as fh:
+        fh.write(adb('exec-out', f'run-as {PKG} cat {f}').stdout)  # exec-out: the bytes as they are
+    r = subprocess.run(['java', '-cp', DUMP_CP, 'DumpState', '--age', src, part, str(ms)], capture_output=True, timeout=120)
+    if r.returncode != 0 or b'proxy_lists_v1' not in r.stdout:
+        log('age_list failed:', r.stderr.decode('utf-8', 'replace')[-300:])
+        return None
+    subprocess.run(['adb', 'exec-in', f"run-as {PKG} sh -c 'cat > {f}'"], input=r.stdout, capture_output=True, timeout=60)
+    lst = next((l for l in dump_state(read_prefs()[1], 'aged').get('lists', []) if part in (l.get('sourceValue') or '')), None)
+    return lst.get('lastUpdatedAt') if lst else None
+
+
 def failed_downloads(lc, since):
     """The app's log lines for failed list downloads at or after `since` (device ms): (seconds after since, reason)."""
     out = []
@@ -4630,8 +4653,10 @@ def scenario_trickle(state, lc):
     until it says it can't, and what ended each attempt (the app's log). (2) The sheet opened again and closed after 15 s,
     the link then fast again: the closed sheet's connection must end at once (the lab notes when the app closed it), and
     Update on the other list must not wait behind it (all list downloads share one thread). (3) Update on the throttled
-    link: how long until it says it can't; a second tap meanwhile says it is running. (4) The link fast again: Update
-    works."""
+    link: how long until it says it can't (R183: its attempts share one minute); its Update button stays disabled
+    meanwhile. (4) The link fast again: Update works. (5) R184: the list made due, the app restarted on the throttled
+    link: its background refresh starts, and a list link from a fast host (jsDelivr) is opened meanwhile: how long its
+    sheet waits behind the background download."""
     r = {}
     if not NETLAB:
         step('trickle', ok=False, error='NETLAB is not 1')
@@ -4722,6 +4747,40 @@ def scenario_trickle(state, lc):
     lst = the_list(dump_state(read_prefs()[1], 'trickle-end')) or {}
     r['recovered'] = {'waited_s': waited, 'still_updating': still, 'lastError': lst.get('lastError')}
     screenshot('tr-04-recovered')
+    # (5) REVIEW R184: a background refresh ahead of what the user waits for. Every list download ran on one thread.
+    # The list of 100 is made due (last updated 7 h ago) and GitHub raw throttled again; the app's start refreshes it in
+    # the background, and a list link the user opens meanwhile comes from jsDelivr, which the lab leaves fast.
+    netlab('/profile', TRICKLE_PROFILE)
+    d_age = device_ms()
+    aged = age_list('top100.txt', 7 * 3600 * 1000)
+    r['aged_by_h'] = round((d_age - aged) / 3600000.0, 1) if aged else None
+    netlab('/kill', {})
+    _, since5 = lab_since(10 ** 9)
+    d5 = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    bg = None
+    for _ in range(25):
+        time.sleep(1)
+        gh = [c for c in lab_since(since5)[0] if c.get('rule') == 'github-raw']
+        if gh:
+            bg = round((gh[0]['t0'] - d5) / 1000.0, 1)
+            break
+    r['background_download_started_s'] = bg
+    t5 = time.time()
+    view('tg://proxy?list=' + rfc3986_encode(JSD_PERF1) + '&name=' + rfc3986_encode('Queue test'))
+    said5 = None
+    while time.time() - t5 < 150:
+        time.sleep(2)
+        hit = sheet_said(texts_now())
+        if hit:
+            said5 = (round(time.time() - t5), hit)
+            break
+    r['sheet_behind_background'] = said5
+    r['background_failed'] = failed_downloads(lc, d5)
+    screenshot('tr-05-sheet-behind-background')
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    netlab('/profile', {'name': 'pass'})
     r['anr'] = len(APP_ANRS)
     closed = [c['closed_after_back_ms'] for c in r['sheet2_conns'] if c['closed_after_back_ms'] is not None]
     r['checks'] = {
@@ -4733,6 +4792,8 @@ def scenario_trickle(state, lc):
                                           and r['update_after_cancel']['waited_s'] <= 60,
         'throttled_update_ended_within_75s': not r['update_throttled']['still_updating'] and r['update_throttled']['waited_s'] <= 75,
         'recovered': not r['recovered']['still_updating'] and not r['recovered']['lastError'],
+        # REVIEW R184: the sheet's list comes from a fast host; only a queue behind the background download slows it.
+        'sheet_not_behind_background_within_15s': bg is not None and said5 is not None and said5[0] <= 15,
     }
     step('trickle', ok=r['anr'] == 0 and all(r['checks'].values()), **r)
     return dump_state(read_prefs()[1], 'trickle-end2')
@@ -4855,6 +4916,90 @@ def scenario_weaknet(state, lc):
     return dump_state(read_prefs()[1], 'weaknet-end')
 
 
+MIRRORED = PERF_BASE + 'mirrored.txt'   # two mirrors: one.txt on cdn.jsdelivr.net and on fastly.jsdelivr.net
+SNI_GITHUB = r'raw\.githubusercontent\.com'
+SNI_JSDELIVR = r'(cdn|fastly)\.jsdelivr\.net'
+
+
+def mirrored_list(state):
+    return next((l for l in state.get('lists', []) if 'mirrored.txt' in (l.get('sourceValue') or '')), None)
+
+
+def scenario_mirrors(state, lc):
+    """SPEC §5.1 mirrors when GitHub raw is blocked, as filtering may do (REVIEW R183). A list with two mirrors (one.txt
+    on cdn. and on fastly.jsdelivr.net) is added while every host works. Then Update on its card: (a) GitHub raw cut
+    right after its first bytes (a DPI reset): the update must come from a mirror, at once; (b) GitHub raw throttled:
+    from a mirror after the primary's minute; (c) every host throttled: how long the card says Updating (with a minute
+    for each mirror it was three). A mirror's update shows as the list's proxies becoming one.txt's one proxy; an
+    update with every host working must bring the primary's two back (R185: its 304 kept the mirror's copy)."""
+    r = {}
+    if not NETLAB:
+        step('mirrors', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Mirrored'
+    netlab('/profile', {'name': 'pass'})
+    ensure_proxy_screen()
+    r['added'] = add_via_sheet('tg://proxy?list=' + rfc3986_encode(MIRRORED) + '&name=' + rfc3986_encode(label), 'mir-add')
+    lst = mirrored_list(dump_state(read_prefs()[1], 'mir-added')) or {}
+    r['mirrors_learned'] = len(lst.get('mirrors') or [])
+    cases = [
+        ('github-reset', [{'id': 'github-raw', 'sni': [SNI_GITHUB], 'action': 'direct', 'reset_after': 1}]),
+        ('github-throttled', [{'id': 'github-raw', 'sni': [SNI_GITHUB], 'action': 'direct',
+                               'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]),
+        ('all-throttled', [{'id': 'github-raw', 'sni': [SNI_GITHUB], 'action': 'direct',
+                            'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}},
+                           {'id': 'jsdelivr', 'sni': [SNI_JSDELIVR], 'action': 'direct',
+                            'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]),
+    ]
+    out = {}
+    for name, rules in cases:
+        # Back to the list's own two proxies, from GitHub raw while it works: each case starts from the primary's content.
+        netlab('/profile', {'name': 'pass'})
+        netlab('/kill', {})
+        time.sleep(11)   # Update Now is debounced for 10 s
+        ensure_proxy_screen()
+        tap_tab_scrolling(label)
+        page_to_top()
+        tap_label('Update', attempts=2, exact=True)
+        wait_not_updating(60, every=2)
+        before = mirrored_list(dump_state(read_prefs()[1], 'mir-before-' + name)) or {}
+        netlab('/profile', {'name': 'mir-' + name, 'rules': rules})
+        netlab('/kill', {})
+        time.sleep(11)
+        ensure_proxy_screen()
+        tap_tab_scrolling(label)
+        page_to_top()
+        d0 = device_ms()
+        t0 = time.time()
+        tap_label('Update', attempts=2, exact=True)
+        waited, still, texts = wait_not_updating(330, every=2)
+        after = mirrored_list(dump_state(read_prefs()[1], 'mir-after-' + name)) or {}
+        members = [m['id'] for m in after.get('members', [])]
+        out[name] = {'s': round(time.time() - t0), 'still_updating': still,
+                     'members_before': len(before.get('members', [])),
+                     # From the primary's two proxies to one.txt's one: only a mirror makes that change.
+                     'from_mirror': len(before.get('members', [])) == 2 and len(members) == 1 and '|one.invalid|' in members[0],
+                     'lastError': after.get('lastError'),
+                     'failed': failed_downloads(lc, d0)[:8]}
+        screenshot('mir-' + name)
+        log('mirrors', name, out[name])
+    r['cases'] = out
+    netlab('/profile', {'name': 'pass'})
+    netlab('/kill', {})
+    r['anr'] = len(APP_ANRS)
+    r['checks'] = {
+        'added_with_two_mirrors': bool(r['added']) and r['mirrors_learned'] == 2,
+        # R185: after a mirror's update, the update with every host working brings the primary's own content back.
+        'primary_content_back_before_each_case': all(c['members_before'] == 2 for c in out.values()),
+        'reset_github_saved_by_a_mirror_within_20s': out['github-reset']['from_mirror'] and out['github-reset']['s'] <= 20,
+        'throttled_github_saved_by_a_mirror_within_75s': out['github-throttled']['from_mirror'] and out['github-throttled']['s'] <= 75,
+        # R183: the primary's minute, then the mirrors' minute.
+        'all_throttled_ends_within_135s': not out['all-throttled']['still_updating'] and out['all-throttled']['s'] <= 135,
+    }
+    step('mirrors', ok=r['anr'] == 0 and all(r['checks'].values()), **r)
+    return dump_state(read_prefs()[1], 'mirrors-end')
+
+
 def scenario_dnsfail(state, lc):
     """DNS that lies or fails, as in Iran (OONI: NXDOMAIN and timeouts for raw.githubusercontent.com; the censor's DNS
     answers 10.10.34.36 for blocked names): the list's update for each case, and how the app says what went wrong.
@@ -4938,13 +5083,16 @@ def scenario_countries(state, lc):
     r['usable_exits'] = usable
     per_country = {}
     out = {}
+    # One exit per country where the traffic really leaves (labcheck, run 50790395766: 22 configs of 9 countries left
+    # in only 5: NL, DE, TR, FI, SG), so the run fits the job's 80 minutes. The configs keep the order of
+    # NETLAB_COUNTRIES, so Iran's come first.
     for name, cc, tg_ok in usable:
-        if per_country.get(cc, 0) >= 2:
+        if per_country.get(cc, 0) >= 1:
             continue
         per_country[cc] = per_country.get(cc, 0) + 1
         netlab('/profile', {'name': 'via-' + name, 'default': {'action': 'egress', 'egress': name}})
         netlab('/kill', {})
-        st, secs, checked, total = test_all_and_wait(label, seconds=360, tag='cc-' + name)
+        st, secs, checked, total = test_all_and_wait(label, seconds=300, tag='cc-' + name)
         counts = verdict_counts(st)
         tap_label('Update', attempts=2, exact=True)
         said = None
@@ -5053,6 +5201,8 @@ def main():
             state = scenario_iranlike(state, lc)
         if 'weaknet' in SCENARIOS:
             state = scenario_weaknet(state, lc)
+        if 'mirrors' in SCENARIOS:
+            state = scenario_mirrors(state, lc)
         if 'dnsfail' in SCENARIOS:
             state = scenario_dnsfail(state, lc)
         if 'countries' in SCENARIOS:

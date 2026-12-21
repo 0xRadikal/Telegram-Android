@@ -1,0 +1,5 @@
+#profile-title: Mirrored test
+#profile-mirror: https://cdn.jsdelivr.net/gh/0xRadikal/Telegram-Android@proxy-lists-emulator/.github/emulator/lists/one.txt
+#profile-mirror: https://fastly.jsdelivr.net/gh/0xRadikal/Telegram-Android@proxy-lists-emulator/.github/emulator/lists/one.txt
+tg://proxy?server=m1.mirrored.invalid&port=443&secret=dd00000000000000000000000000000001
+tg://proxy?server=m2.mirrored.invalid&port=443&secret=dd00000000000000000000000000000002

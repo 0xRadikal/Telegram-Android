@@ -50,7 +50,35 @@ public final class DumpState {
         }
     }
 
+    /**
+     * --age mainconfig.xml PART MS: the one list whose link contains PART was last updated, and last tried, MS earlier.
+     * Prints the whole file with that state, encoded by the app's own codec: written back while the app is stopped, the
+     * app's next start finds the list due and refreshes it in the background (REVIEW R184, the network lab).
+     */
+    private static void age(String file, String part, long ms) throws Exception {
+        String xml = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.UTF_8);
+        Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
+        if (!m.find()) throw new IllegalStateException("no proxy_lists_v1 in " + file);
+        ListsState s = StateCodec.decode(Base64.getDecoder().decode(m.group(1).trim()));
+        if (s == null) throw new IllegalStateException("proxy_lists_v1 is not readable");
+        int n = 0;
+        for (ListsState.ListInfo l : s.lists) {
+            if (l.sourceValue != null && l.sourceValue.contains(part)) {
+                l.lastUpdatedAt -= ms;
+                l.lastAttemptAt -= ms;
+                n++;
+            }
+        }
+        if (n != 1) throw new IllegalStateException(n + " lists have " + part + " in their link");
+        String encoded = Base64.getEncoder().encodeToString(StateCodec.encode(s));
+        System.out.print(xml.substring(0, m.start(1)) + encoded + xml.substring(m.end(1)));
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 4 && args[0].equals("--age")) {
+            age(args[1], args[2], Long.parseLong(args[3]));
+            return;
+        }
         String xml = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);
         Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
         if (!m.find()) {
@@ -82,6 +110,12 @@ public final class DumpState {
                     .append(",\"curatorCheckedAt\":").append(optional(l, "curatorCheckedAt"))
                     .append(",\"curatorCheckFailed\":").append(optional(l, "curatorCheckFailed"))
                     .append(",\"curatorPostedBy\":").append(optionalStr(l, "curatorPostedBy"));
+            b.append(",\"mirrors\":[");   // learned from the primary's last fetch (tag 26, since M2)
+            for (int j = 0; j < l.mirrors.size(); j++) {
+                if (j > 0) b.append(',');
+                b.append(q(l.mirrors.get(j)));
+            }
+            b.append(']');
             List<ListsState.Membership> ms = new ArrayList<>();
             for (ListsState.Membership x : s.memberships) {
                 if (x.listId.equals(l.id)) ms.add(x);
