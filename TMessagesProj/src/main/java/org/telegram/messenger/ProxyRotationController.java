@@ -33,8 +33,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // verdict at all. Before, a proxy still connecting when the timeout ran out counted as down, and on a network
     // where connecting takes longer than the timeout (5 s, the owner's setting) every proxy was "down" in turn: the
     // simulator counted 24 switches in 2 minutes. Now, when the timeout runs out:
-    //   - the current proxy is checked, and the candidates at the same time (their results younger than 2 minutes
-    //     are reused);
+    //   - the current proxy is checked, and the candidates 3 s later (their results younger than 2 minutes are reused).
+    //     With the engine a dead proxy's check runs its whole 10 s, so theirs are there in time, and a drop the proxy
+    //     survives costs one check, not nine (REVIEW R190). Without the engine they are checked at the same time;
     //   - it is kept if it answers (stickiness, §5.5: a working proxy is never switched away from). Still not
     //     connected afterwards, it is looked at again later, waiting twice as long each time (up to a minute);
     //   - it is left for the best candidate that answered only if its own check failed, or gave no answer within
@@ -44,6 +45,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
     // reports "connecting"); the same rules hold.
     private static final long VERDICT_WAIT_MS = 12_000; // the engine's own check timeout is 10 s
+    /**
+     * With the engine, the candidates wait this long for the current proxy's own answer (REVIEW R190). All at once, on a
+     * slow link, their checks took the room its answer needed: twice in 30 s a proxy that Telegram had just reconnected
+     * through "failed" and was left (emulator run 50910221353, a link of 12 kbit/s). It costs nothing: there a failed
+     * check always ends at 10 s (459 of 459 in five runs), also when the proxy refuses the connection.
+     */
+    private static final long HEAD_START_MS = 3_000;
     private static final long TROUBLE_WINDOW_MS = 3 * 60_000L;
     private static final int TROUBLE_LIMIT = 3;
     private static final long UNSTABLE_SWITCH_GAP_MS = 10 * 60_000L;
@@ -96,6 +104,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
 
     private final Runnable checkProxyAndSwitchRunnable = this::startRound;
     private final Runnable verdictDeadline = this::switchToAvailable;
+    private final Runnable headStartOver = () -> {
+        if (isCurrentlyChecking && !batchesStarted) {
+            startFailoverBatch();
+        }
+    };
 
     public static void init() {
         INSTANCE.initInternal();
@@ -147,7 +160,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         FileLog.d("proxy lists: auto-switch: checking the current proxy " + ProxyCheckScheduler.tag(ProxyListsStore.identity(roundProxy.settings)));
         scheduler.request(roundProxy, CheckQueue.Priority.FAILOVER, true);
         AndroidUtilities.runOnUIThread(verdictDeadline, VERDICT_WAIT_MS);
-        startFailoverBatch();
+        if (!scheduler.runsOnEngine()) {
+            startFailoverBatch(); // its check may fail at once: they must be ready then
+        } else {
+            AndroidUtilities.runOnUIThread(headStartOver, HEAD_START_MS);
+        }
     }
 
     private void endRound(String why) {
@@ -155,6 +172,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             FileLog.d("proxy lists: auto-switch round ended: " + why);
         }
         AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
+        AndroidUtilities.cancelRunOnUIThread(headStartOver);
         isCurrentlyChecking = false;
         unstableRound = false;
         batchesStarted = false;

@@ -188,6 +188,16 @@ public class FetchPolicyTest {
         assertTrue(FetchPolicy.isDue(now, now - 7 * H, now - 20 * M, 1, 6, now + 3 * 24 * H));
     }
 
+    @Test public void onlyAListOfSomeSizeThatCameAtOnceProvesTheLink() {
+        // REVIEW R189: 8 KB in 1.5 s. The live 100-proxy list has 9,464 bytes (2026-12-21).
+        assertTrue(FetchPolicy.cameQuickly(200, 9_464, 400));
+        assertTrue(FetchPolicy.cameQuickly(200, 8 * 1024, 1_500));
+        assertTrue(!FetchPolicy.cameQuickly(200, 8 * 1024 - 1, 100));  // two packets come quickly on any link
+        assertTrue(!FetchPolicy.cameQuickly(200, 9_464, 1_501));
+        assertTrue(!FetchPolicy.cameQuickly(304, 9_464, 100));
+        assertTrue(!FetchPolicy.cameQuickly(503, 9_464, 100));
+    }
+
     @Test public void aUserStartedDownloadsAttemptsShareOneMinute() {
         // REVIEW R183: three attempts of a minute each kept a sheet on a throttled link loading for three minutes.
         assertEquals(60_000, FetchPolicy.attemptLimitMs(0));

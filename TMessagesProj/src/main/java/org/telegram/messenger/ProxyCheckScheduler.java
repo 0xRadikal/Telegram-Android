@@ -4,6 +4,7 @@ import android.os.SystemClock;
 
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.ProxySettings;
+import org.telegram.utils.proxy.lists.CheckPace;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyHealth;
@@ -20,7 +21,7 @@ import java.util.Set;
  * Proxy Lists (SPEC §5.4): every proxy check of the proxy screen and of failover goes through here.
  * Failover first, then rows the user sees, then sweeps; at most 4 at once (tgnet runs 4 proxy connections,
  * Defines.h PROXY_CONNECTIONS_COUNT), or 8 with tgnet's MTProto engine, where each check is its own session (REVIEW
- * R118); WEB proxies one at a time. Results set the same ProxyInfo fields as before and are also kept on wall-clock
+ * R118), and fewer on a link too slow for them ({@link CheckPace}, REVIEW R189); WEB proxies one at a time. Results set the same ProxyInfo fields as before and are also kept on wall-clock
  * time (R24), so they survive restarts and feed the failover order. UI thread only.
  * <p>
  * Round 12 (the owner: "I leave the screen, come back, and it tests all of them again"; "proxies shown as Unavailable
@@ -68,10 +69,15 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return local;
     }
 
+    /** With the engine: fewer checks at once while the link cannot carry eight (REVIEW R189). tgnet itself runs 4. */
+    private final CheckPace pace = engineMode() ? new CheckPace(CheckQueue.MAX_IN_FLIGHT_ENGINE) : null;
     // Round 15: with the engine, failover and Check Now have a few slots of their own beyond the background's.
-    private final CheckQueue queue = engineMode()
-            ? new CheckQueue(CheckQueue.MAX_IN_FLIGHT_ENGINE, CheckQueue.URGENT_EXTRA_ENGINE)
+    private final CheckQueue queue = pace != null
+            ? new CheckQueue(CheckQueue.MAX_IN_FLIGHT_ENGINE, CheckQueue.URGENT_EXTRA_ENGINE, pace)
             : new CheckQueue(CheckQueue.MAX_IN_FLIGHT);
+    /** The kind of network (Wi-Fi, mobile data, roaming) the pace was learned on. */
+    private int paceNetwork = -1;
+    private final Runnable pumpAgain = this::pump;
     /**
      * Proxies are checked once per identity. Editing can leave two ProxyInfo objects with the same settings; both
      * get the result, as both did before (otherwise one would show "checking" for ever).
@@ -436,9 +442,38 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return Integer.toHexString(id.hashCode());
     }
 
+    /** What was learned about one kind of network (Wi-Fi, mobile data, roaming) does not hold on another. */
+    private void forgetOtherNetwork() {
+        final int network = pace != null ? ApplicationLoader.getAutodownloadNetworkType() : paceNetwork;
+        if (network != paceNetwork) {
+            paceNetwork = network;
+            pace.reset();
+        }
+    }
+
     private void pump() {
-        for (String id : queue.dispatch()) {
+        forgetOtherNetwork();
+        for (String id : queue.dispatch(SystemClock.elapsedRealtime())) {
             start(id);
+        }
+        // At a reduced pace a check that is silent for too long stops counting, though it has not ended: look again then.
+        AndroidUtilities.cancelRunOnUIThread(pumpAgain);
+        final long look = queue.nextLookMs(SystemClock.elapsedRealtime());
+        if (look >= 0) {
+            AndroidUtilities.runOnUIThread(pumpAgain, look + 20);
+        }
+    }
+
+    /** Whether checks run on tgnet's MTProto engine, where the check of a dead proxy always takes its whole 10 s. */
+    public boolean runsOnEngine() {
+        return pace != null;
+    }
+
+    /** A list of some size was downloaded at once: the link is no slow one, so silence is the proxies' own (R189). */
+    public void linkIsQuick() {
+        if (pace != null) {
+            forgetOtherNetwork(); // first: this is about the network as it is now
+            pace.linkIsQuick(SystemClock.elapsedRealtime());
         }
     }
 
@@ -485,7 +520,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final CheckQueue.Priority priority = failoverWanted.remove(id) ? CheckQueue.Priority.FAILOVER : queue.runningPriority(id);
         final boolean secondTry = secondTries.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
-        queue.finished(id);
+        final int before = pace != null ? pace.limit() : 0;
+        queue.finished(id, SystemClock.elapsedRealtime(), time != -1);
+        if (pace != null && pace.limit() != before) {
+            FileLog.d("proxy lists: " + pace.limit() + " checks at once from now on (" + before + " before)");
+        }
         final long nowWall = System.currentTimeMillis();
         if (time != -1) {
             FileLog.d("proxy lists: check " + tag(id) + " ok, " + time + " ms");

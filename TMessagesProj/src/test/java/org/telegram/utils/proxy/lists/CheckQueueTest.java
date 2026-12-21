@@ -159,4 +159,95 @@ public class CheckQueueTest {
         assertTrue(q.isQueued("f1"));
         assertTrue(q.isRunning("v1"));
     }
+
+    /** Finishes a running check, as the app does with its result. */
+    private static void ask(CheckQueue q, int from, int to) {
+        for (int i = from; i < to; i++) q.request("p" + i, false, CheckQueue.Priority.SWEEP, 1_000, 0, true);
+    }
+
+    @Test public void aSlowLinkRunsFewerAtOnce() {
+        // REVIEW R189: an answer after 7 s among eight: four from now on.
+        CheckQueue q = new CheckQueue(CheckQueue.MAX_IN_FLIGHT_ENGINE, CheckQueue.URGENT_EXTRA_ENGINE, new CheckPace(8));
+        ask(q, 0, 30);
+        assertEquals(8, q.dispatch(0).size());
+        q.finished("p0", 7_000, true);
+        assertEquals("seven still run", 0, q.dispatch(7_000).size());
+        q.finished("p1", 7_100, true);
+        q.finished("p2", 7_100, true);
+        q.finished("p3", 7_100, true);
+        assertEquals(0, q.dispatch(7_100).size());
+        q.finished("p4", 7_200, true);
+        assertEquals("three run: one more", 1, q.dispatch(7_200).size());
+        assertEquals(4, q.runningCount());
+    }
+
+    @Test public void theUrgentExtraShrinksWithThePace() {
+        CheckPace pace = new CheckPace(8);
+        CheckQueue q = new CheckQueue(8, 4, pace);
+        ask(q, 0, 8);
+        q.dispatch(0);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 10_000, false); // silence: two at once
+        assertEquals(2, pace.limit());
+        for (int i = 0; i < 6; i++) q.request("f" + i, false, CheckQueue.Priority.FAILOVER, 1_000, 0, true);
+        ask(q, 10, 20);
+        assertEquals("two, and one of the four extra", java.util.Arrays.asList("f0", "f1", "f2"), q.dispatch(10_000));
+        q.finished("f0", 10_300, true);  // quick: full speed, and the extra with it
+        assertEquals("the rest of failover, then the list, up to eight", 6, q.dispatch(10_300).size());
+        assertEquals(8, q.runningCount());
+    }
+
+    @Test public void aCheckSilentForTooLongHoldsNobodyUp() {
+        CheckQueue q = new CheckQueue(8, 0, new CheckPace(8));
+        ask(q, 0, 12);
+        q.dispatch(0);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 6_500, true);   // slow: four at once
+        assertEquals(4, q.dispatch(6_500).size());                       // p8 to p11
+        ask(q, 20, 30);
+        assertEquals("no answer at this pace yet: every one counts, however long", -1, q.nextLookMs(12_000));
+        q.finished("p8", 11_500, true);                                   // answers take 5 s: 7.5 s is too long
+        assertEquals(1, q.dispatch(11_500).size());                      // p20
+        assertEquals("p9, p10 and p11 stop counting 7.5 s after their start", 2_500, q.nextLookMs(11_500));
+        assertEquals(0, q.dispatch(13_999).size());
+        assertEquals(3, q.dispatch(14_000).size());
+        assertEquals("the dead ones still run: seven in all", 7, q.runningCount());
+        assertEquals(5_000, q.nextLookMs(14_000));                       // p20
+        q.cancel(CheckQueue.Priority.SWEEP);
+        assertEquals("nothing waits", -1, q.nextLookMs(14_000));
+    }
+
+    @Test public void evenAtAReducedPaceNeverMoreThanTheEngineRunsAtOnce() {
+        CheckQueue q = new CheckQueue(8, 0, new CheckPace(8));
+        ask(q, 0, 60);
+        q.dispatch(0);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 6_500, true);
+        q.dispatch(6_500);
+        q.finished("p8", 11_500, true);
+        for (long t = 11_500; t < 40_000; t += 500) q.dispatch(t);        // nothing ends, everything grows old
+        assertEquals(8, q.runningCount());
+    }
+
+    @Test public void webChecksAndChecksThatNeverRanTeachNothing() {
+        CheckPace pace = new CheckPace(8);
+        CheckQueue q = new CheckQueue(8, 0, pace);
+        q.request("w", true, CheckQueue.Priority.SWEEP, 1_000, 0, true);
+        ask(q, 0, 7);
+        assertEquals(8, q.dispatch(0).size());
+        q.finished("w", 25_000, true);   // a WEB check takes up to 30 s by nature
+        assertEquals(8, pace.limit());
+        q.finished("p0");                 // the watchdog, or settings no check can use
+        assertEquals(8, pace.limit());
+        q.finished("p1", 10_000, false);
+        assertEquals(7, pace.limit());
+        q.finished("p1", 10_000, false); // twice: the second is no check
+        assertEquals(7, pace.limit());
+    }
+
+    @Test public void withoutAPaceNothingChanges() {
+        CheckQueue q = new CheckQueue(CheckQueue.MAX_IN_FLIGHT);
+        ask(q, 0, 9);
+        assertEquals(4, q.dispatch(0).size());
+        for (int i = 0; i < 4; i++) q.finished("p" + i, 10_000, false);
+        assertEquals(4, q.dispatch(10_000).size());
+        assertEquals(-1, q.nextLookMs(10_000));
+    }
 }

@@ -114,6 +114,7 @@ public final class ProxyListsController {
         int httpCode = -1;
         long retryAfterMs = -1;
         int attempts;
+        boolean cameQuickly;    // a list of some size, at once: the link is no slow one (R189)
         ListDocument document;
         boolean viaMirror;
         String etag;
@@ -631,6 +632,9 @@ public final class ProxyListsController {
                 if (downloads.get(listId) == cancel) {
                     downloads.remove(listId);
                 }
+                if (result.cameQuickly) {
+                    ProxyCheckScheduler.getInstance().linkIsQuick(); // before the list's proxies are checked
+                }
                 final Integer g = generations.get(listId);
                 if (g == null || g != generation) {
                     // Superseded or removed: a stale result is dropped (§5.3). A newer download of the list keeps its
@@ -733,7 +737,9 @@ public final class ProxyListsController {
                                          ListFetcher.Cancel cancel, long limitMs) {
         final FetchResult r = new FetchResult();
         try {
+            final long asked = System.nanoTime();
             final ListFetcher.Response response = ListFetcher.get(url, etag, lastModified, cancel, limitMs);
+            r.cameQuickly = FetchPolicy.cameQuickly(response.code, response.body == null ? 0 : response.body.length, sinceMs(asked));
             r.httpCode = response.code;
             if (response.code == 304) {
                 r.notModified = true;
