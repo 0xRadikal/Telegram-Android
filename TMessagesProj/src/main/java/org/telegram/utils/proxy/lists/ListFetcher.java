@@ -3,21 +3,73 @@ package org.telegram.utils.proxy.lists;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.zip.GZIPInputStream;
 
 /**
  * One HTTPS GET of a list document under SPEC §5.1: https only, manual redirects (at most 3, each https),
- * 15 s timeouts, conditional request, fixed User-Agent, no cookies, body capped AFTER decompression.
- * Plain java.net, so it runs unchanged on Android (HttpURLConnection) and in JVM tests. Blocking: call it
- * on a background thread.
+ * 15 s connect and read timeouts and 60 s for the whole download, conditional request, fixed User-Agent, no cookies,
+ * body capped AFTER decompression. Plain java.net, so it runs unchanged on Android (HttpURLConnection) and in JVM tests.
+ * Blocking: call it on a background thread; a {@link Cancel} stops it from another one.
  */
 public final class ListFetcher {
     private ListFetcher() {}
+
+    /**
+     * Stops a download from another thread (REVIEW R182): the connection in use is closed, which ends a read that is
+     * waiting for data. Without it, closing the add sheet only dropped the result, and the download went on, holding
+     * the one download thread.
+     */
+    public static final class Cancel {
+        private volatile boolean cancelled;
+        private volatile HttpURLConnection current;
+
+        public void cancel() {
+            cancelled = true;
+            closeCurrent();
+        }
+
+        public boolean isCancelled() {
+            return cancelled;
+        }
+
+        void closeCurrent() {
+            final HttpURLConnection c = current;
+            if (c != null) {
+                c.disconnect();
+            }
+        }
+    }
+
+    /** Opens a connection for a URL; tests point it at a local server (the URL itself stays https). */
+    interface Opener {
+        HttpURLConnection open(URL url) throws IOException;
+    }
+
+    static Opener opener = new Opener() {
+        @Override
+        public HttpURLConnection open(URL url) throws IOException {
+            return (HttpURLConnection) url.openConnection();
+        }
+    };
+
+    private static Timer watchdog;
+
+    /** One daemon thread for every download's overall time limit. */
+    private static synchronized Timer watchdog() {
+        if (watchdog == null) {
+            watchdog = new Timer("proxy-lists-download-limit", true);
+        }
+        return watchdog;
+    }
 
     /** A rule of SPEC §5.1 refused the request (not https, a redirect elsewhere, too many redirects): never retried. */
     public static final class PolicyException extends IOException {
@@ -49,10 +101,49 @@ public final class ListFetcher {
      */
     public static Response get(String url, String etag, String lastModified)
             throws IOException, ListDocumentParser.TooLargeException {
+        return get(url, etag, lastModified, null);
+    }
+
+    /** As {@link #get(String, String, String)}, stopped by {@code cancel} (may be null) from another thread. */
+    public static Response get(String url, String etag, String lastModified, Cancel cancel)
+            throws IOException, ListDocumentParser.TooLargeException {
+        return get(url, etag, lastModified, cancel, FetchPolicy.TOTAL_TIMEOUT_MS);
+    }
+
+    /**
+     * @param totalMs the whole download's limit (REVIEW R182): checked after every read, and enforced by closing the
+     *                connection when a step (the TLS handshake, the status line) waits past it
+     * @throws SocketTimeoutException when the limit is reached; InterruptedIOException when cancelled
+     */
+    static Response get(String url, String etag, String lastModified, Cancel cancel, long totalMs)
+            throws IOException, ListDocumentParser.TooLargeException {
         String current = ProxyLink.validHttpsUrl(url);
         if (current == null) throw new PolicyException("not an https URL");
+        final Cancel handle = cancel != null ? cancel : new Cancel();
+        final long deadline = System.nanoTime() + totalMs * 1_000_000L;
+        final boolean[] expired = {false};
+        final TimerTask limit = new TimerTask() {
+            @Override
+            public void run() {
+                expired[0] = true;
+                handle.closeCurrent();
+            }
+        };
+        watchdog().schedule(limit, totalMs);
+        try {
+            return getWithin(current, etag, lastModified, handle, deadline, expired, totalMs);
+        } finally {
+            limit.cancel();
+        }
+    }
+
+    private static Response getWithin(String current, String etag, String lastModified, Cancel handle, long deadline,
+                                       boolean[] expired, long totalMs) throws IOException, ListDocumentParser.TooLargeException {
         for (int redirects = 0; ; redirects++) {
-            HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+            if (handle.isCancelled()) throw new InterruptedIOException("cancelled");
+            if (expired[0] || System.nanoTime() - deadline > 0) throw overLimit(totalMs);
+            HttpURLConnection c = opener.open(new URL(current));
+            handle.current = c;
             try {
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(FetchPolicy.CONNECT_TIMEOUT_MS);
@@ -85,20 +176,39 @@ public final class ListFetcher {
                         in = new GZIPInputStream(in);
                     }
                     try {
-                        r.body = readLimited(in, Limits.MAX_BODY_BYTES);
+                        r.body = readLimited(in, Limits.MAX_BODY_BYTES, deadline, totalMs, handle);
                     } finally {
                         in.close();
                     }
                 }
                 return r;
+            } catch (IOException e) {
+                if (handle.isCancelled()) throw new InterruptedIOException("cancelled");
+                if (expired[0]) throw overLimit(totalMs); // the watchdog closed the connection: say why
+                throw e;
             } finally {
+                handle.current = null;
                 c.disconnect();
             }
         }
     }
 
+    private static SocketTimeoutException overLimit(long totalMs) {
+        return new SocketTimeoutException("no whole answer within " + (totalMs / 1000) + " s");
+    }
+
     /** Reads the whole stream, or throws as soon as it passes {@code max} bytes (zip-bomb guard). */
     static byte[] readLimited(InputStream in, int max) throws IOException, ListDocumentParser.TooLargeException {
+        return readLimited(in, max, 0, 0, null);
+    }
+
+    /**
+     * As above, and after every read: InterruptedIOException once {@code cancel} is cancelled, SocketTimeoutException
+     * once System.nanoTime() passes {@code deadline} (totalMs 0: no limit). Closing the connection does not end a read
+     * that keeps getting a few bytes on every JVM (CI's ran a cancelled trickle on for 19 s): checked here as well.
+     */
+    static byte[] readLimited(InputStream in, int max, long deadline, long totalMs, Cancel cancel)
+            throws IOException, ListDocumentParser.TooLargeException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(max, 64 * 1024));
         byte[] buf = new byte[16 * 1024];
         int total = 0;
@@ -106,6 +216,8 @@ public final class ListFetcher {
             total += n;
             if (total > max) throw new ListDocumentParser.TooLargeException(total);
             out.write(buf, 0, n);
+            if (cancel != null && cancel.isCancelled()) throw new InterruptedIOException("cancelled");
+            if (totalMs > 0 && System.nanoTime() - deadline > 0) throw overLimit(totalMs);
         }
         return out.toByteArray();
     }

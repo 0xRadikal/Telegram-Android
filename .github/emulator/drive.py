@@ -4595,83 +4595,141 @@ def scenario_iranlike(state, lc):
     return dump_state(read_prefs()[1], 'iranlike-end')
 
 
+TRICKLE_PROFILE = {'name': 'github-trickle', 'rules': [
+    {'id': 'github-raw', 'sni': [r'raw\.githubusercontent\.com'], 'action': 'direct',
+     'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]}
+
+
+def failed_downloads(lc, since):
+    """The app's log lines for failed list downloads at or after `since` (device ms): (seconds after since, reason)."""
+    out = []
+    for t, line in lc.lines_since(since, r'proxy lists: \S+ failed'):
+        m = re.search(r'proxy lists: \S+ failed, (.*)$', line)
+        out.append((round((t - since) / 1000, 1), (m.group(1) if m else line)[-110:]))
+    return out
+
+
+def wait_not_updating(seconds, every=3.0):
+    """Polls the list card until it no longer says Updating: (seconds waited, still updating, the card's texts)."""
+    t0 = time.time()
+    texts = []
+    while time.time() - t0 < seconds:
+        time.sleep(every)
+        texts = texts_now()
+        if not any(x.startswith('Updating') for x in texts):
+            return round(time.time() - t0), False, texts
+    return round(time.time() - t0), True, texts
+
+
 def scenario_trickle(state, lc):
-    """REVIEW (lab): a list download that never times out. ListFetcher has a 15 s connect and a 15 s read timeout and
-    no overall deadline, and every list download runs on one thread (ProxyListsController's DispatchQueue). GitHub raw
-    sends a little at a time from the first byte (60 bytes every 8 s, as a throttled link may): each read gets data well
-    before 15 s. (1) A new list's sheet (a first download, whole: no ETag yet): how long it stays loading. (2) Update on
-    the other list meanwhile: does it wait behind? (3) The sheet closed (Cancel): does that free the queue? (4) The
-    slow connection reset by the network: does everything come back?"""
+    """REVIEW R182 (lab). GitHub raw sends a little at a time from the first byte (60 bytes every 8 s, as a throttled
+    link may): every read gets data before the 15 s read timeout, and a TLS handshake waits per read only, so only the
+    overall limit (60 s for one download) ends such a download. (1) A new list's sheet left open on that link: how long
+    until it says it can't, and what ended each attempt (the app's log). (2) The sheet opened again and closed after 15 s,
+    the link then fast again: the closed sheet's connection must end at once (the lab notes when the app closed it), and
+    Update on the other list must not wait behind it (all list downloads share one thread). (3) Update on the throttled
+    link: how long until it says it can't; a second tap meanwhile says it is running. (4) The link fast again: Update
+    works."""
     r = {}
     if not NETLAB:
         step('trickle', ok=False, error='NETLAB is not 1')
         return state
+    sheet_link = 'tg://proxy?list=' + rfc3986_encode(PERF_BASE + 'perf-1.txt') + '&name=' + rfc3986_encode('Trickle test')
+    def sheet_said(texts):
+        return next((x for x in texts if x.startswith("Can't") or x.startswith('Can\u2019t')
+                     or ('proxies' in x and 'from' in x)), None)
     r['proxy_screen'] = ensure_proxy_screen()
-    netlab('/profile', {'name': 'github-trickle', 'rules': [
-        {'id': 'github-raw', 'sni': [r'raw\.githubusercontent\.com'], 'action': 'direct',
-         'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]})
-    # Rules apply to new connections: the app keeps a GitHub connection alive between downloads (run 50795437335 loaded
-    # the sheet in 17 s through one opened before the rule), so the open ones are reset first.
+    # Rules apply to new connections, and the app keeps a GitHub connection alive between downloads: reset them first.
+    netlab('/profile', TRICKLE_PROFILE)
     netlab('/kill', {})
     time.sleep(5)
-    _, since = lab_since(10 ** 9)
-    # (1) a new list's sheet
-    new_list = PERF_BASE + 'perf-1.txt'
-    t_sheet = time.time()
-    view('tg://proxy?list=' + rfc3986_encode(new_list) + '&name=' + rfc3986_encode('Trickle test'))
-    loaded = None
-    for i in range(16):  # 4 minutes
-        time.sleep(15)
-        texts = texts_now()
-        if any('proxies' in x and 'from' in x for x in texts) or any("Can't" in x or 'Can’t' in x for x in texts):
-            loaded = (round(time.time() - t_sheet), next((x for x in texts if 'from' in x or "Can't" in x or 'Can’t' in x), None))
+    # (1) the sheet, left open
+    d1 = device_ms()
+    t1 = time.time()
+    view(sheet_link)
+    said = None
+    while time.time() - t1 < 270:
+        time.sleep(5)
+        hit = sheet_said(texts_now())
+        if hit:
+            said = (round(time.time() - t1), hit)
             break
-    r['sheet_loaded'] = loaded
-    r['sheet_loading_after_s'] = None if loaded else round(time.time() - t_sheet)
-    screenshot('tr-01-sheet-loading')
-    # (2) Update on the other list meanwhile
-    shell('input keyevent KEYCODE_BACK')  # (3) the sheet closed: its download is only marked stale
+    r['sheet_said'] = said
+    r['sheet_attempts'] = failed_downloads(lc, d1)
+    screenshot('tr-01-sheet-outcome')
+    shell('input keyevent KEYCODE_BACK')
     time.sleep(2)
-    r['proxy_screen_after_cancel'] = ensure_proxy_screen()
+    # (2) the sheet again, closed after 15 s; then the link is fast again, and only the app may end that connection
+    r['proxy_screen_2'] = ensure_proxy_screen()
+    netlab('/kill', {})
+    time.sleep(3)
+    _, since2 = lab_since(10 ** 9)
+    view(sheet_link)
+    time.sleep(15)
+    r['sheet2_still_loading'] = sheet_said(texts_now()) is None
+    shell('input keyevent KEYCODE_BACK')
+    back_ms = int(time.time() * 1000)
+    netlab('/profile', {'name': 'pass'})
+    time.sleep(1)
+    ensure_proxy_screen()
     tap_tab_scrolling('Raydikalx Top 100')
     page_to_top()
-    t_up = time.time()
+    d2 = device_ms()
     r['update_tapped'] = tap_label('Update', attempts=2, exact=True) is not None
-    states = []
-    for i in range(8):  # 2 minutes
-        time.sleep(15)
-        texts = texts_now()
-        upd = any(x.startswith('Updating') for x in texts)
-        done = next((x for x in texts if 'up to date' in x or 'updated ·' in x or 'updated.' in x or "Can't" in x or 'Can’t' in x), None)
-        states.append((round(time.time() - t_up), upd, done))
-        if done or not upd:
-            break
-    r['update_states'] = states
-    r['update_waited_s'] = states[-1][0] if states and states[-1][1] else None
+    waited, still, texts = wait_not_updating(120)
+    r['update_after_cancel'] = {'waited_s': waited, 'still_updating': still,
+                                'card': [x for x in texts if 'update' in x.lower() or "Can't" in x][:4],
+                                'failed': failed_downloads(lc, d2)}
+    screenshot('tr-02-update-after-cancel')
+    conns, _ = lab_since(since2)
+    r['sheet2_conns'] = [{'id': c['id'], 'opened_before_back_ms': back_ms - c['t0'], 'client_end': c.get('client_end'),
+                          'closed_after_back_ms': (c['t0'] + c['client_end_ms'] - back_ms) if c.get('client_end_ms') is not None else None,
+                          'end': c['end'], 'down': c['down']}
+                         for c in conns if c.get('rule') == 'github-raw']
+    # (3) Update on the throttled link
+    netlab('/profile', TRICKLE_PROFILE)
+    netlab('/kill', {})
+    time.sleep(3)
+    ensure_proxy_screen()
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    d3 = device_ms()
+    t3 = time.time()
+    tap_label('Update', attempts=2, exact=True)
+    time.sleep(10)
     tap_label('Update', attempts=1, exact=True)
     r['second_tap_says'] = seen_soon(lambda x: 'already running' in x, 5)
-    screenshot('tr-02-update-waiting')
-    conns, _ = lab_since(since)
-    r['github_conns'] = [(c['host'], c['up'], c['down'], c['end'], c['dur_ms']) for c in conns if (c.get('sni') or '').endswith('githubusercontent.com')][:6]
-    # (4) the network resets the slow connection
+    waited, still, texts = wait_not_updating(270, every=5)
+    r['update_throttled'] = {'waited_s': round(time.time() - t3), 'still_updating': still,
+                             'card': [x for x in texts if 'update' in x.lower() or "Can't" in x or 'failed' in x.lower()][:4],
+                             'failed': failed_downloads(lc, d3)}
+    lst = the_list(dump_state(read_prefs()[1], 'trickle-throttled')) or {}
+    r['update_throttled']['lastError'] = lst.get('lastError')
+    screenshot('tr-03-update-throttled')
+    # (4) the link fast again
     netlab('/profile', {'name': 'pass'})
-    t_kill = time.time()
     netlab('/kill', {})
-    after = []
-    for i in range(12):
-        time.sleep(5)
-        texts = texts_now()
-        upd = any(x.startswith('Updating') for x in texts)
-        done = next((x for x in texts if 'up to date' in x or 'updated ·' in x or 'updated.' in x or "Can't" in x or 'Can’t' in x), None)
-        after.append((round(time.time() - t_kill), upd, done))
-        if done or not upd:
-            break
-    r['after_reset'] = after[-4:]
-    screenshot('tr-03-after-reset')
+    time.sleep(2)
+    ensure_proxy_screen()
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    tap_label('Update', attempts=2, exact=True)
+    waited, still, texts = wait_not_updating(90)
+    lst = the_list(dump_state(read_prefs()[1], 'trickle-end')) or {}
+    r['recovered'] = {'waited_s': waited, 'still_updating': still, 'lastError': lst.get('lastError')}
+    screenshot('tr-04-recovered')
     r['anr'] = len(APP_ANRS)
-    # Information: a download with no overall deadline shows as a sheet still loading after minutes, and Update waiting.
-    step('trickle', ok=r['anr'] == 0, **r)
-    return dump_state(read_prefs()[1], 'trickle-end')
+    closed = [c['closed_after_back_ms'] for c in r['sheet2_conns'] if c['closed_after_back_ms'] is not None]
+    r['checks'] = {
+        'sheet_ended_within_270s': said is not None,
+        'closed_sheet_connection_ended_within_3s': bool(closed) and min(closed) <= 3000,
+        'update_after_cancel_within_60s': r['update_tapped'] and not r['update_after_cancel']['still_updating']
+                                          and r['update_after_cancel']['waited_s'] <= 60,
+        'throttled_update_ended': not r['update_throttled']['still_updating'],
+        'recovered': not r['recovered']['still_updating'] and not r['recovered']['lastError'],
+    }
+    step('trickle', ok=r['anr'] == 0 and all(r['checks'].values()), **r)
+    return dump_state(read_prefs()[1], 'trickle-end2')
 
 
 def app_in_front():

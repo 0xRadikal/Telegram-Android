@@ -388,13 +388,21 @@ class Lab:
         last_due = 0.0
         key = 'up' if upward else 'down'
         pending = first
+        client_end = None   # upward only: how the app's side ended (eof, reset), noted when it happens (R182)
         try:
             while True:
+                if state.get('client_gone') and not upward:
+                    break   # nothing more reaches a client that has closed: a trickle stops here, not 8 s later
                 if pending:
                     data, pending = pending, b''
                 else:
-                    data = await reader.read(16384)
+                    try:
+                        data = await reader.read(16384)
+                    except (ConnectionError, OSError):
+                        client_end = 'reset' if upward else None
+                        raise
                 if not data:
+                    client_end = 'eof' if upward else None
                     break
                 if state['stalled']:
                     continue  # read and drop: nothing passes after a stall
@@ -427,7 +435,7 @@ class Lab:
                 if trickle and rec['down'] >= int(trickle.get('after_down', 0)):
                     step, every = int(trickle.get('bytes', 100)), float(trickle.get('every_s', 5))
                     for i in range(0, len(data), step):
-                        if state['stalled']:
+                        if state['stalled'] or state.get('client_gone'):
                             break
                         writer.write(data[i:i + step])
                         await writer.drain()
@@ -448,6 +456,11 @@ class Lab:
         except (ConnectionError, OSError, asyncio.IncompleteReadError):
             pass
         finally:
+            # The moment the app closed or reset the connection, unless the lab ended it (killed, died, reset_after):
+            # the end of the record itself comes only when both directions are done, up to a trickle step later.
+            if client_end and not rec['end'] and rec.get('client_end') is None:
+                rec['client_end'], rec['client_end_ms'] = client_end, now_ms() - rec['t0']
+                state['client_gone'] = True
             state['done'] = True
             if not state['stalled']:
                 try:

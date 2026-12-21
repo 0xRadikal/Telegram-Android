@@ -24,6 +24,12 @@ public final class FetchPolicy {
     public static final int MAX_REDIRECTS = 3;
     public static final int CONNECT_TIMEOUT_MS = 15_000;
     public static final int READ_TIMEOUT_MS = 15_000;
+    /**
+     * One download, redirects included, gets at most this long (REVIEW R182). The per-read timeout never ends a link that
+     * sends a few bytes every few seconds: a lab run's list sheet was still loading after 274 s at 7.5 bytes/s, and
+     * every other list's download waited behind it on the one download thread.
+     */
+    public static final int TOTAL_TIMEOUT_MS = 60_000;
     /** Carries no device or app details (§5.1). */
     public static final String USER_AGENT = "TelegramProxyList/1";
     /** "Update now" is debounced (§5.1). */
