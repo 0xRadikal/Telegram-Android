@@ -176,7 +176,7 @@ public final class ListFetcher {
                         in = new GZIPInputStream(in);
                     }
                     try {
-                        r.body = readLimited(in, Limits.MAX_BODY_BYTES, deadline, totalMs);
+                        r.body = readLimited(in, Limits.MAX_BODY_BYTES, deadline, totalMs, handle);
                     } finally {
                         in.close();
                     }
@@ -199,11 +199,15 @@ public final class ListFetcher {
 
     /** Reads the whole stream, or throws as soon as it passes {@code max} bytes (zip-bomb guard). */
     static byte[] readLimited(InputStream in, int max) throws IOException, ListDocumentParser.TooLargeException {
-        return readLimited(in, max, 0, 0);
+        return readLimited(in, max, 0, 0, null);
     }
 
-    /** As above, and throws SocketTimeoutException once System.nanoTime() passes {@code deadline} (totalMs 0: no limit). */
-    static byte[] readLimited(InputStream in, int max, long deadline, long totalMs)
+    /**
+     * As above, and after every read: InterruptedIOException once {@code cancel} is cancelled, SocketTimeoutException
+     * once System.nanoTime() passes {@code deadline} (totalMs 0: no limit). Closing the connection does not end a read
+     * that keeps getting a few bytes on every JVM (CI's ran a cancelled trickle on for 19 s): checked here as well.
+     */
+    static byte[] readLimited(InputStream in, int max, long deadline, long totalMs, Cancel cancel)
             throws IOException, ListDocumentParser.TooLargeException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(max, 64 * 1024));
         byte[] buf = new byte[16 * 1024];
@@ -212,6 +216,7 @@ public final class ListFetcher {
             total += n;
             if (total > max) throw new ListDocumentParser.TooLargeException(total);
             out.write(buf, 0, n);
+            if (cancel != null && cancel.isCancelled()) throw new InterruptedIOException("cancelled");
             if (totalMs > 0 && System.nanoTime() - deadline > 0) throw overLimit(totalMs);
         }
         return out.toByteArray();
