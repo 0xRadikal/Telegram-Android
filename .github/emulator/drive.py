@@ -896,6 +896,23 @@ def scenario_ui(state, lc):
             screenshot('24b-share-chooser')
             r['shared_link'] = next((x for x in texts_now() if 'proxy?list=' in x), None)
             found['shared list link'] = bool(r['shared_link']) and r['shared_link'].startswith('https://t.me/proxy?list=https%3A%2F%2F')
+            # R177: it starts with the list and carries one of the list's proxies that answered (clients without lists
+            # open that proxy, not the username "proxy"); the first such one in the list's order, if the saved state
+            # has caught up with the checks (information only).
+            q = urllib.parse.parse_qsl(urllib.parse.urlsplit(r['shared_link'] or '').query)
+            r['shared_link_keys'] = [k for k, _ in q]
+            carried = dict(q)
+            st = dump_state(read_prefs()[1], 'ui-share')
+            lst = the_list(st) or {}
+            prox = st.get('proxies', {})
+            ident = 'mtproto|%s|%s|||%s' % (carried.get('server'), carried.get('port'), carried.get('secret'))
+            members = [m['id'] for m in lst.get('members', [])]
+            answered = [i for i in members if (prox.get(i) or {}).get('lastOkAt')]
+            r['carried_rank_among_answered'] = answered.index(ident) if ident in answered else None
+            found['shared list link carries a proxy that answered'] = (r['shared_link_keys'][:2] == ['list', 'name']
+                                                                      and r['shared_link_keys'][2:] == ['server', 'port', 'secret']
+                                                                      and carried.get('list') == lst.get('sourceValue')
+                                                                      and ident in answered)
             shell('input keyevent KEYCODE_BACK')
             time.sleep(1.5)
     if tap_label('Update', attempts=2, exact=True) is not None:
@@ -3714,6 +3731,11 @@ def android_encode(s):
     return urllib.parse.quote(s, safe="-_.!~*'()")
 
 
+def rfc3986_encode(s):
+    """The core's QueryParams.encode (SPEC §2 rule 1, R178): only RFC 3986 unreserved characters stay."""
+    return urllib.parse.quote(s, safe='-_.~')
+
+
 def scenario_m5share(state, lc):
     """M5 part 2a (SPEC §2, §5.7, §7.3), before login. (1) A proxy's link copied from the open top-100 list carries the
     list's address (list=), before any name, and no channel= (its curator is not verified). (2) A proxy link with list=
@@ -3721,7 +3743,7 @@ def scenario_m5share(state, lc):
     Connect Proxy stays the sheet's only Button); that opens the list's own sheet, and adding there adds the list."""
     r = {}
     top = the_list(state) or {}
-    enc = android_encode(top.get('sourceValue') or '')
+    enc = rfc3986_encode(top.get('sourceValue') or '')
     tap_tab_scrolling('Raydikalx Top 100')
     page_to_top()
     swipe_up()
@@ -3748,6 +3770,22 @@ def scenario_m5share(state, lc):
                 tap_label('Cancel', attempts=2, exact=True)
                 time.sleep(1)
     curated = PERF_BASE + 'curated.txt'
+    # R177: the list's own link starts with list= and carries one of its proxies: the list's sheet opens, not the proxy's.
+    carrying = ('https://t.me/proxy?list=' + rfc3986_encode(curated) + '&name=' + rfc3986_encode('Curated test')
+                + '&server=c1.dead.invalid&port=443&secret=dd' + '0' * 30 + 'c1')
+    view(carrying)
+    texts = []
+    for _ in range(20):
+        time.sleep(1.5)
+        texts = texts_now()
+        if any('proxies' in x and 'from' in x for x in texts) or any("Can't" in x for x in texts):
+            break
+    screenshot('m5s-00-list-link-with-proxy')
+    r['carrying_sheet'] = [x for x in texts if 'Curated' in x or 'proxies' in x or 'Connect' in x][:4]
+    r['carrying_opens_list'] = 'Curated test' in texts and any('proxies' in x and 'from' in x for x in texts)
+    r['carrying_no_proxy_sheet'] = not any(x == 'Connect Proxy' or x.startswith('From a list at') for x in texts)
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(1.5)
     proxy = ('tg://proxy?server=share1.invalid&port=443&secret=dd' + '0' * 30 + 'f1&list=' + android_encode(curated)
              + '&name=' + android_encode('Shared One'))
     before = len([l for l in dump_state(read_prefs()[1], 'm5s-before').get('lists', []) if l.get('sourceType') == 'url'])
@@ -3785,9 +3823,32 @@ def scenario_m5share(state, lc):
         r['added_channel'] = l.get('providerChannel')
         time.sleep(2)
         screenshot('m5s-04-added')
+    # R177: Share List Link of a list none of whose proxies answered (the test list's are dead): tg://proxy?list=…,
+    # never https://t.me/proxy?… without a server.
+    if r.get('added') and tap_tab_scrolling('Curated test') is not None:
+        page_to_top()
+        time.sleep(1)
+        if tap_label('Share', attempts=2, exact=True) is not None:
+            time.sleep(1.2)
+            if tap_label('Share List Link', attempts=2, exact=True) is not None:
+                time.sleep(2.5)
+                screenshot('m5s-05-share-no-proxy')
+                r['shared_without_proxy'] = next((x for x in texts_now() if 'proxy?list=' in x), None)
+                shell('input keyevent KEYCODE_BACK')
+                time.sleep(1.5)
+    r['shared_tg_form'] = (r.get('shared_without_proxy') or '').startswith('tg://proxy?list=' + rfc3986_encode(curated)) \
+        and 'server=' not in (r.get('shared_without_proxy') or '')
+    # R180: a proxy link that is not valid says so (as Telegram Desktop does) instead of opening a username.
+    for key, link in (('no_port', 'https://t.me/proxy?server=r180.invalid&secret=dd' + '0' * 32),
+                      ('webproxy', 'https://t.me/webproxy?server=bad%20host&secret=' + '0' * 32)):
+        view(link)
+        r['invalid_' + key] = seen_soon(lambda x: 'This proxy link is not valid' in x, 6)
+        screenshot('m5s-06-invalid-' + key)
+        time.sleep(1)
     ok = (r.get('copied_has_list') and r.get('list_before_name') and r.get('no_channel') and r.get('sheet_title')
           and r.get('from_line') and r.get('buttons') == 1 and r.get('whole_list_button') and r.get('added')
-          and r.get('added_channel') == 'Raydikalx')
+          and r.get('added_channel') == 'Raydikalx' and r.get('carrying_opens_list') and r.get('carrying_no_proxy_sheet')
+          and r.get('shared_tg_form') and r.get('invalid_no_port') and r.get('invalid_webproxy'))
     step('m5share', ok=bool(ok), **r)
     return dump_state(read_prefs()[1], 'm5s-end')
 

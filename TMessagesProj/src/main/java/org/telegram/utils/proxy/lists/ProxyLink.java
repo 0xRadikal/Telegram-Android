@@ -12,8 +12,9 @@ import java.util.regex.Pattern;
 /**
  * A proxy link (SPEC §2): tg://proxy | tg://socks | tg://webproxy, the tg: short forms, and
  * https://t.me | telegram.me | telegram.dog /proxy | /socks | /webproxy.
- * Paths are matched EXACTLY (the current client matches by prefix). A proxy link with {@code list} and no server is
- * a list link (ProxyListLink, SPEC §3); with a server, {@code list} names the list the proxy comes from (SPEC §2).
+ * Paths are matched EXACTLY (the current client matches by prefix). A proxy link that starts with {@code list}, or has
+ * {@code list} and no server, is a list link (ProxyListLink, SPEC §3); otherwise, with a server, {@code list} names the
+ * list the proxy comes from (SPEC §2).
  * On Android the adapter still builds the real ProxySettings with ProxySettings.fromUri; this class only
  * classifies the link, reads the new metadata (name, channel, list) and gives the identity used in tests.
  */
@@ -64,7 +65,32 @@ public final class ProxyLink {
         if (q < 0) {
             return null;
         }
-        return fromParams(type, QueryParams.parse(s.substring(q + 1)));
+        Map<String, String> p = QueryParams.parse(s.substring(q + 1));
+        if (type == Type.MTPROTO && ProxyListLink.startsWithList(p)) {
+            // A list's link that carries one of its proxies (SPEC §3): its name is the list's title, not the proxy's.
+            p.remove("name");
+            p.remove("channel");
+        }
+        return fromParams(type, p);
+    }
+
+    /** The parameters that make a link a proxy's (or a list's): a link with one of them is never a username's. */
+    private static final String[] PROXY_FIELDS = {"server", "host", "port", "secret", "user", "pass", "list"};
+
+    /**
+     * True for a proxy link's form (tg://proxy, t.me/proxy, and the socks and webproxy paths) with one of a proxy's
+     * fields, valid or not (REVIEW R180). A client that finds no valid proxy in it says the link is invalid, as Telegram
+     * Desktop does; the other clients open the path as a username, and {@code proxy} is a person's (R177).
+     */
+    public static boolean hasProxyFields(String text) {
+        if (text == null) return false;
+        String s = text.trim();
+        if (typeOf(s) == null) return false;
+        Map<String, String> p = QueryParams.parse(s.substring(s.indexOf('?') + 1));
+        for (String k : PROXY_FIELDS) {
+            if (p.containsKey(k)) return true;
+        }
+        return false;
     }
 
     /**
@@ -158,13 +184,23 @@ public final class ProxyLink {
         return new ProxyLink(type, server, port, user, pass, secret, n, c, list);
     }
 
+    /** The same proxy without metadata (no name, channel or list). */
+    ProxyLink bare() {
+        return new ProxyLink(type, server, port, user, pass, secret, null, null, null);
+    }
+
     /**
      * The proxy as a canonical tg:// link without metadata, for building the app's own proxy settings from it
      * exactly as if the link were tapped (IMPLEMENTATION.md §5). Values are percent-encoded (UTF-8, RFC 3986).
      * A path WEB proxy gets its secret back in the marked Base64url form that such links use.
      */
     public String settingsLink() {
-        StringBuilder b = new StringBuilder(type == Type.SOCKS5 ? "tg://socks?" : type == Type.WEB ? "tg://webproxy?" : "tg://proxy?");
+        return (type == Type.SOCKS5 ? "tg://socks?" : type == Type.WEB ? "tg://webproxy?" : "tg://proxy?") + query();
+    }
+
+    /** The proxy's own parameters, as its link carries them: server, then port, user, pass and secret where set. */
+    String query() {
+        StringBuilder b = new StringBuilder();
         b.append("server=").append(QueryParams.encode(server));
         if (type != Type.WEB) b.append("&port=").append(port);
         if (!user.isEmpty()) b.append("&user=").append(QueryParams.encode(user));
