@@ -4186,6 +4186,169 @@ def summary():
             f.write('\n'.join(lines) + '\n')
 
 
+# ---------------------------------------------------------------- network lab (netlab.py; the request says NETLAB=1)
+
+NETLAB = os.environ.get('NETLAB') == '1'
+NETLAB_URL = 'http://127.0.0.1:18119'
+# core.telegram.org/resources/cidr.txt (2026-12-21), as netlab.py
+TELEGRAM_NETS = ['91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22', '149.154.160.0/20',
+                 '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24']
+CONFIGS_RAW = 'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/'
+
+
+def netlab(path, body=None, timeout=180):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(NETLAB_URL + path, data=data, method='POST' if data is not None else 'GET')
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def in_telegram(host):
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(host)
+    except (ValueError, TypeError):
+        return False
+    return any(ip in ipaddress.ip_network(n) for n in TELEGRAM_NETS)
+
+
+def lab_since(since):
+    """The lab's connection records after id `since`, and the id to read from next time."""
+    d = netlab('/log?since=%d' % since)
+    return d['conns'], d['next'] - 1
+
+
+def egress_links(codes, per=3):
+    """Configs of the given countries from 0xRadikal/Free-v2ray-Configs (Countries/index.json names the files; a config's
+    country is the GeoIP country of its server, not of where its traffic leaves: the lab measures that)."""
+    idx = json.load(urllib.request.urlopen(CONFIGS_RAW + 'Countries/index.json', timeout=60))
+    files = {c['code']: c['file'] for c in idx['countries']}
+    out = []
+    for code in codes:
+        f = files.get(code)
+        if not f:
+            continue
+        text = urllib.request.urlopen(CONFIGS_RAW + urllib.parse.quote(f), timeout=60).read().decode('utf-8', 'replace')
+        links = [l.strip() for l in text.splitlines() if '://' in l and not l.strip().startswith('#')][:per]
+        out += [{'name': '%s%d' % (code, i + 1), 'link': l, 'country': code} for i, l in enumerate(links)]
+    return out, idx.get('generated_at')
+
+
+def xk_check(links):
+    """xray-knife's own verdict on the same links (the pipeline's L3 call): a second opinion when an exit fails."""
+    xk = os.environ.get('XRAY_KNIFE')
+    if not xk or not links:
+        return None
+    src, dst = os.path.join(OUT, 'netlab-links.txt'), os.path.join(OUT, 'netlab-xk.csv')
+    with open(src, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(x['link'] for x in links) + '\n')
+    try:
+        p = subprocess.run([xk, 'http', '-f', src, '-x', 'csv', '-o', dst, '-t', '16', '-d', '5000', '--timeout', '5000',
+                            '-u', 'https://cp.cloudflare.com/generate_204'], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return {'error': 'timeout'}
+    import csv
+    rows = []
+    if os.path.exists(dst):
+        with open(dst, encoding='utf-8', errors='replace') as f:
+            for row in csv.DictReader(f):
+                rows.append({k: (v or '')[:90] for k, v in row.items()})
+    return {'rc': p.returncode, 'rows': rows, 'stderr': (p.stderr or '')[-400:]}
+
+
+def guest_nc(ip, port=443, wait=8):
+    """What the device itself sees for a connection (toybox nc), and how long it took on the host's clock."""
+    t0 = time.time()
+    out = shell('echo x | timeout %d toybox nc -w %d %s %d 2>&1; echo "rc=$?"' % (wait + 6, wait, ip, port), timeout=wait + 40)
+    return {'ms': int((time.time() - t0) * 1000), 'out': ' | '.join(out.strip().splitlines())[-200:]}
+
+
+def app_via_egress(lc, name, wait=75):
+    """The whole emulator through one exit: every connection is reset, and the app reconnects through it."""
+    netlab('/profile', {'name': 'via-' + name, 'default': {'action': 'egress', 'egress': name}})
+    _, since = lab_since(10 ** 9)
+    t = device_ms()
+    netlab('/kill', {})
+    connected = wait_connected(lc, t, timeout=wait)
+    time.sleep(3)
+    conns, _ = lab_since(since)
+    tg = [c for c in conns if in_telegram(c['host'])]
+    return {'connected_ms': (connected - t) if connected else None,
+            'tg_conns': len(tg), 'tg_answered': len([c for c in tg if c['down'] > 0]),
+            'tg_ends': sorted(set(str(c['end']) for c in tg))[:6], 'other_conns': len(conns) - len(tg)}
+
+
+def scenario_labcheck(state, lc):
+    """The network lab itself, before any test relies on it. (1) The app's own traffic went through it: Telegram's
+    datacenters (CONNECT), port 80 (the emulator rewrites HTTP there), DNS. (2) What the device sees for each kind of
+    interference (toybox nc to TEST-NET-2 addresses, which the lab answers itself). (3) Each country's exit: where its
+    traffic really leaves (Cloudflare's trace), whether Telegram answers through it, GitHub raw; xray-knife's verdict on
+    the same configs. (4) The app reconnects through an exit that reaches Telegram."""
+    r = {}
+    if not NETLAB:
+        step('labcheck', ok=False, error='NETLAB is not 1: the emulator is not behind the lab')
+        return state
+    conns, _ = lab_since(0)
+    tg = [c for c in conns if in_telegram(c['host'])]
+    r['lab_conns'] = len(conns)
+    r['tg_conns'] = len(tg)
+    r['tg_ports'] = sorted(set(c['port'] for c in tg))
+    r['tg_bytes_down'] = sum(c['down'] for c in tg)
+    r['kinds'] = sorted(set((c['kind'], c['port'] == 80) for c in conns))
+    r['port80'] = [(c['host'], c['kind'], c['end'], c['down']) for c in conns if c['port'] == 80][:12]
+    r['github_conns'] = len([c for c in conns if (c.get('sni') or '').endswith('githubusercontent.com')])
+    dns = netlab('/dns?since=0')['entries']
+    r['dns_queries'] = len(dns)
+    r['dns_names'] = sorted(set(e['name'] for e in dns))[:20]
+    netlab('/profile', {'name': 'labcheck-semantics', 'rules': [
+        {'id': 'refuse', 'hosts': ['198.51.100.1'], 'action': 'refuse'},
+        {'id': 'hang', 'hosts': ['198.51.100.2'], 'action': 'hang', 'hang_s': 60},
+        {'id': 'blackhole', 'hosts': ['198.51.100.3'], 'action': 'blackhole'}]})
+    for name, ip in (('refuse', '198.51.100.1'), ('hang', '198.51.100.2'), ('blackhole', '198.51.100.3')):
+        r['guest_' + name] = guest_nc(ip)
+    netlab('/profile', {'name': 'pass'})
+    codes = [c.strip() for c in os.environ.get('NETLAB_COUNTRIES', 'IR,RU,TR,AE,TM,CN,BY,EG,PK,DE,NL').split(',') if c.strip()]
+    links, generated = egress_links(codes)
+    r['configs_generated_at'] = generated
+    with open(os.path.join(OUT, 'netlab-egress.json'), 'w', encoding='utf-8') as f:
+        json.dump(links, f, ensure_ascii=False, indent=1)
+    cfg = netlab('/egress', links, timeout=600)
+    r['xray_test_rc'] = cfg['test_rc']
+    r['xray_test_out'] = cfg['test_out'][-300:]
+    r['egress_parse_errors'] = {k: v['error'] for k, v in cfg['egress'].items() if v['error']}
+    probe = netlab('/egress/probe', {'github_url': list_url()}, timeout=900)
+    table = {}
+    for name, p in probe.items():
+        body = p['exit'].get('body', '') or ''
+        kv = dict(l.split('=', 1) for l in body.splitlines() if '=' in l)
+        table[name] = {'exit_ok': p['exit'].get('ok'), 'exit_ip': kv.get('ip'), 'exit_cc': kv.get('loc'),
+                       'exit_ms': p['exit'].get('ms'), 'exit_err': p['exit'].get('error'),
+                       'tg': {k[3:]: (v['ms'] if v.get('ok') else 'x:' + (v.get('error') or '')[:40]) for k, v in p.items() if k.startswith('tg_')},
+                       'github': (p['github']['ms'] if p.get('github', {}).get('ok') else 'x:' + str(p.get('github', {}).get('error') or p.get('github', {}).get('status'))[:60])}
+    r['egress'] = table
+    xk = xk_check(links)
+    if xk:
+        r['xray_knife'] = {'rc': xk.get('rc'), 'rows': [{k: v for k, v in row.items() if 'link' not in (k or '').lower()}
+                                                      for row in xk.get('rows', [])], 'stderr': xk.get('stderr', '')[-200:]}
+    reach = [n for n, t in table.items() if n != 'direct' and t['exit_ok'] and all(isinstance(v, int) for v in t['tg'].values())]
+    r['exits_reaching_telegram'] = reach
+    if reach:
+        r['app_via'] = {reach[0]: app_via_egress(lc, reach[0])}
+    blocked = [n for n, t in table.items() if n != 'direct' and t['exit_ok'] and not any(isinstance(v, int) for v in t['tg'].values())]
+    r['exits_blocking_telegram'] = blocked
+    if blocked:
+        r['app_via'] = dict(r.get('app_via', {}), **{blocked[0]: app_via_egress(lc, blocked[0], wait=45)})
+    netlab('/profile', {'name': 'pass'})
+    netlab('/kill', {})
+    t = device_ms()
+    r['reconnected_direct_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=60))
+    ok = (r['tg_conns'] > 0 and r['tg_bytes_down'] > 0 and r['dns_queries'] > 0 and r['xray_test_rc'] == 0
+          and table.get('direct', {}).get('exit_ok') and bool(reach))
+    step('labcheck', ok=bool(ok), **r)
+    return dump_state(read_prefs()[1], 'labcheck-end')
+
+
 def main():
     lc_holder = []
     code = 0
@@ -4260,6 +4423,8 @@ def main():
             state = scenario_pindrop(state, lc)
         if 'slowpath' in SCENARIOS:
             state = scenario_slowpath(state, lc)
+        if 'labcheck' in SCENARIOS:
+            state = scenario_labcheck(state, lc)
     except Exception as e:
         code = 1
         RESULTS['error'] = repr(e)

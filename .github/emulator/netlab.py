@@ -1,0 +1,796 @@
+#!/usr/bin/env python3
+"""Network lab for the Proxy Lists emulator tests: the emulator reaches the internet only through this program.
+
+The emulator starts with -http-proxy http://127.0.0.1:18118 ("Makes all TCP connections through a specified
+HTTP/HTTPS proxy", Android emulator command-line docs) and -dns-server 127.0.0.2. Its proxy code sends CONNECT ip:port
+for every port but 80, and rewritten HTTP requests (absolute URIs) for port 80 (qemu proxy/proxy_http.c). Each
+connection is matched against the current profile, which decides what the app sees:
+
+  direct      the runner's own path to the destination
+  egress      the same, through a V2Ray config of another country (Xray SOCKS inbounds on 127.0.0.1:20001...)
+  refuse      the CONNECT is answered 403: the emulator reports the connection as refused
+  hang        the CONNECT is never answered (until the guest gives up, at most hang_s seconds)
+  blackhole   the CONNECT is accepted, the client's bytes are read and dropped, nothing ever comes back
+
+and, on a path that carries data: delay_ms/jitter_ms per chunk (order kept), bps (both directions), stall_after (bytes
+from the client: after them nothing more passes either way, the sockets stay open), reset_after (then both sides are
+reset), trickle (after `after_down` bytes from the server, `bytes` every `every_s` seconds), die_after_s.
+
+Rules can match the destination at CONNECT time (cidr, ports, hosts) or its first bytes (sni, proto: tls/opaque/http),
+which needs the connection accepted first, as a DPI box sees it. A catch-all rule can spread destinations over several
+behaviours by a stable hash (buckets). A global flap takes the network down and up on a schedule.
+
+A small DNS server (UDP 127.0.0.2:53) can pass, answer NXDOMAIN, poison (an A record of its choice), drop or delay.
+
+Control API, JSON over HTTP on 127.0.0.1:18119: GET /health, GET|POST /profile, GET /log?since=N, GET /dns?since=N,
+POST /kill, POST /egress, POST /egress/probe. Every connection is logged (destination, SNI, rule, action, bytes, times,
+how it ended), so a test can tell what the network did from what the app did.
+
+Standard library only. Python 3.10+. Root only for the DNS port.
+"""
+import argparse
+import asyncio
+import hashlib
+import ipaddress
+import json
+import os
+import random
+import re
+import socket
+import ssl
+import struct
+import subprocess
+import threading
+import time
+import traceback
+import urllib.parse
+
+# core.telegram.org/resources/cidr.txt, fetched 2026-12-21.
+TELEGRAM_CIDRS = ['91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22',
+                  '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24', '2001:b28:f23d::/48',
+                  '2001:b28:f23f::/48', '2001:67c:4e8::/48', '2001:b28:f23c::/48', '2a0a:f280::/32']
+DATA_ACTIONS = ('direct', 'egress', 'blackhole')
+MAX_LOG = 20000
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def log_line(out_dir, name, obj):
+    try:
+        with open(os.path.join(out_dir, name), 'a', encoding='utf-8') as f:
+            f.write(json.dumps(obj, ensure_ascii=False) + '\n')
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- first bytes: TLS ClientHello SNI, protocol class
+
+def parse_sni(data):
+    """The server_name of a TLS ClientHello at the start of data, or None."""
+    try:
+        if len(data) < 5 or data[0] != 0x16 or data[1] != 0x03:
+            return None
+        rec_len = struct.unpack('>H', data[3:5])[0]
+        body = data[5:5 + rec_len]
+        if len(body) < 4 or body[0] != 0x01:
+            return None
+        p = 4 + 2 + 32                                   # handshake header, version, random
+        sid_len = body[p]
+        p += 1 + sid_len
+        cs_len = struct.unpack('>H', body[p:p + 2])[0]
+        p += 2 + cs_len
+        cm_len = body[p]
+        p += 1 + cm_len
+        ext_total = struct.unpack('>H', body[p:p + 2])[0]
+        p += 2
+        end = min(len(body), p + ext_total)
+        while p + 4 <= end:
+            etype, elen = struct.unpack('>HH', body[p:p + 4])
+            p += 4
+            if etype == 0 and p + 5 <= end:              # server_name
+                list_len = struct.unpack('>H', body[p:p + 2])[0]
+                q = p + 2
+                while q + 3 <= p + 2 + list_len:
+                    ntype = body[q]
+                    nlen = struct.unpack('>H', body[q + 1:q + 3])[0]
+                    if ntype == 0:
+                        return body[q + 3:q + 3 + nlen].decode('ascii', 'replace').lower()
+                    q += 3 + nlen
+                return None
+            p += elen
+    except (IndexError, struct.error):
+        return None
+    return None
+
+
+def classify(data):
+    if not data:
+        return 'none'
+    if data[0] == 0x16 and len(data) > 1 and data[1] == 0x03:
+        return 'tls'
+    if re.match(rb'^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH) ', data):
+        return 'http'
+    return 'opaque'
+
+
+# ---------------------------------------------------------------- profiles
+
+class Profile:
+    def __init__(self, d):
+        self.raw = d
+        self.name = d.get('name', 'default')
+        self.default = d.get('default') or {'action': 'direct'}
+        self.rules = [self._compile(r) for r in d.get('rules', [])]
+        self.dns = [(re.compile(x['name'], re.I), x) for x in d.get('dns', [])]
+        self.flap = d.get('flap')
+        self.flap_t0 = time.monotonic()
+
+    @staticmethod
+    def _compile(r):
+        c = dict(r)
+        nets = []
+        for x in r.get('cidr', []):
+            for y in (TELEGRAM_CIDRS if x == 'telegram' else [x]):
+                nets.append(ipaddress.ip_network(y, strict=False))
+        c['_nets'] = nets
+        c['_sni'] = [re.compile(x, re.I) for x in r.get('sni', [])]
+        c['_needs_payload'] = bool(r.get('sni') or r.get('proto'))
+        return c
+
+    def flap_down(self):
+        if not self.flap:
+            return False
+        up, down = float(self.flap['up_s']), float(self.flap['down_s'])
+        return (time.monotonic() - self.flap_t0) % (up + down) >= up
+
+    @staticmethod
+    def _matches(r, info, have_payload):
+        if r['_nets']:
+            try:
+                ip = ipaddress.ip_address(info['host'])
+            except ValueError:
+                return False
+            if not any(ip in n for n in r['_nets']):
+                return False
+        if r.get('ports') and info['port'] not in r['ports']:
+            return False
+        if r.get('hosts') and info['host'] not in r['hosts']:
+            return False
+        if r['_sni']:
+            if not have_payload or not info.get('sni') or not any(p.fullmatch(info['sni']) for p in r['_sni']):
+                return False
+        if r.get('proto') and (not have_payload or info.get('proto') != r['proto']):
+            return False
+        return True
+
+    def decide(self, info, have_payload):
+        """The rule for a connection: (rule, action spec). ('pending', None) when a rule needs the first bytes."""
+        for r in self.rules:
+            if r['_needs_payload'] and not have_payload:
+                # Its destination part may match: the answer depends on the first bytes.
+                probe = dict(r, _sni=[], proto=None)
+                if self._matches(probe, info, True):
+                    return 'pending', None
+                continue
+            if self._matches(r, info, have_payload):
+                return r.get('id', '?'), self._spec(r, info)
+        return 'default', dict(self.default)
+
+    @staticmethod
+    def _spec(r, info):
+        b = r.get('buckets')
+        if not b:
+            return {k: v for k, v in r.items() if not k.startswith('_') and k not in ('cidr', 'ports', 'hosts', 'sni', 'proto', 'id')}
+        key = (b.get('seed', '') + '|' + info['host'] + ':' + str(info['port'])).encode()
+        h = int.from_bytes(hashlib.sha256(key).digest()[:8], 'big')
+        total = sum(x['weight'] for x in b['spread'])
+        pick = h % total
+        for x in b['spread']:
+            if pick < x['weight']:
+                spec = {k: v for k, v in x.items() if k != 'weight'}
+                spec['bucket'] = x.get('label', spec.get('action'))
+                return spec
+            pick -= x['weight']
+        return {'action': 'direct'}
+
+
+# ---------------------------------------------------------------- the lab
+
+class Lab:
+    def __init__(self, args):
+        self.args = args
+        self.out = args.out
+        os.makedirs(self.out, exist_ok=True)
+        self.profile = Profile({'name': 'default'})
+        self.conns = []           # finished and active records, in order
+        self.active = {}          # id -> (record, list of transports)
+        self.next_id = 1
+        self.dns_log = []
+        self.egress = {}          # name -> {'port', 'link', 'outbound'|None, 'error'|None}
+        self.xray = None
+        self.lock = threading.Lock()
+
+    # ------------------------------------------------------------ proxy
+
+    async def handle(self, reader, writer):
+        cid = self.next_id
+        self.next_id += 1
+        rec = {'id': cid, 't0': now_ms(), 'host': None, 'port': None, 'sni': None, 'proto': None, 'kind': None,
+               'rule': None, 'action': None, 'up': 0, 'down': 0, 'first_down_ms': None, 'end': None, 'dur_ms': None}
+        transports = [writer.transport]
+        self.active[cid] = (rec, transports)
+        self.conns.append(rec)
+        if len(self.conns) > MAX_LOG:
+            del self.conns[:len(self.conns) - MAX_LOG]
+        try:
+            await self._serve(rec, reader, writer, transports)
+        except Exception as e:  # noqa: BLE001 - a lab must never die on one connection
+            rec['end'] = rec['end'] or 'error:' + type(e).__name__ + ':' + str(e)[:120]
+        finally:
+            rec['dur_ms'] = now_ms() - rec['t0']
+            self.active.pop(cid, None)
+            for t in transports:
+                try:
+                    t.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            log_line(self.out, 'conns.jsonl', rec)
+
+    async def _serve(self, rec, reader, writer, transports):
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 30)
+        except Exception:  # noqa: BLE001
+            rec['end'] = 'no_request'
+            return
+        first_line = head.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
+        parts = first_line.split(' ')
+        if len(parts) < 3:
+            rec['end'] = 'bad_request'
+            return
+        method, target = parts[0], parts[1]
+        pre = b''  # bytes to send upstream first (a rewritten HTTP request)
+        if method == 'CONNECT':
+            rec['kind'] = 'connect'
+            host, _, port = target.rpartition(':')
+            host = host.strip('[]')
+            port = int(port)
+        else:
+            rec['kind'] = 'http'
+            u = urllib.parse.urlsplit(target)
+            host, port = u.hostname or '', u.port or 80
+            path = (u.path or '/') + ('?' + u.query if u.query else '')
+            lines = head.split(b'\r\n')
+            lines[0] = ('%s %s %s' % (method, path, parts[2])).encode('latin-1')
+            lines = [l for l in lines if not l.lower().startswith(b'proxy-connection:')]
+            pre = b'\r\n'.join(lines)
+        rec['host'], rec['port'] = host, port
+        info = {'host': host, 'port': port}
+        prof = self.profile
+        if prof.flap_down():
+            rec['rule'], rec['action'] = 'flap', 'refuse'
+            await self._refuse(writer, rec)
+            return
+        rule, spec = prof.decide(info, False)
+        if rule != 'pending' and spec['action'] in ('refuse', 'hang'):
+            rec['rule'], rec['action'] = rule, spec['action']
+            if spec['action'] == 'refuse':
+                await self._refuse(writer, rec)
+            else:
+                await self._hang(reader, rec, float(spec.get('hang_s', 600)))
+            return
+        if method == 'CONNECT':
+            writer.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
+            await writer.drain()
+            try:
+                first = await asyncio.wait_for(reader.read(65536), 3)
+            except asyncio.TimeoutError:
+                first = b''
+        else:
+            first = pre   # a body that came with the head is still in the reader: the pipe reads it next
+        rec['sni'], rec['proto'] = parse_sni(first), classify(first)
+        info.update(sni=rec['sni'], proto=rec['proto'])
+        late = False
+        if rule == 'pending':
+            rule, spec = prof.decide(info, True)
+            if spec['action'] in ('refuse', 'hang'):
+                late = True
+                spec = dict(spec, action='blackhole' if spec['action'] == 'hang' else 'reset_now')
+        rec['rule'], rec['action'], rec['late'] = rule, spec['action'], late
+        if spec.get('bucket'):
+            rec['bucket'] = spec['bucket']
+        if spec['action'] == 'reset_now':
+            rec['end'] = 'reset'
+            self._reset(writer.transport)
+            return
+        if spec['action'] == 'blackhole':
+            await self._drain_until_eof(reader, rec, 'blackhole_eof')
+            return
+        target_host = '127.0.0.1' if host == '10.0.2.2' else host
+        delay = float(spec.get('connect_delay_ms', 0)) / 1000
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            if spec['action'] == 'egress':
+                name = spec['egress']
+                eg = self.egress.get(name)
+                if not eg or eg.get('error'):
+                    raise OSError('egress %s not ready' % name)
+                rec['egress'] = name
+                up_r, up_w = await asyncio.wait_for(self._socks_connect(eg['port'], target_host, port), 20)
+            else:
+                up_r, up_w = await asyncio.wait_for(asyncio.open_connection(target_host, port), 15)
+        except Exception as e:  # noqa: BLE001
+            rec['end'] = 'upstream_fail:' + type(e).__name__ + ':' + str(e)[:80]
+            self._reset(writer.transport)
+            return
+        transports.append(up_w.transport)
+        state = {'stalled': False, 'done': False}
+        if spec.get('die_after_s'):
+            asyncio.get_running_loop().call_later(float(spec['die_after_s']), self._die, rec, transports, state)
+        await asyncio.gather(
+            self._pipe(reader, up_w, first, rec, spec, state, transports, upward=True),
+            self._pipe(up_r, writer, b'', rec, spec, state, transports, upward=False))
+        if not rec['end']:
+            rec['end'] = 'closed'
+
+    async def _refuse(self, writer, rec):
+        writer.write(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+        try:
+            await writer.drain()
+        except Exception:  # noqa: BLE001
+            pass
+        rec['end'] = 'refused'
+
+    async def _hang(self, reader, rec, limit):
+        try:
+            await asyncio.wait_for(reader.read(), limit)   # the guest gives up: EOF
+            rec['end'] = 'hang_client_gone'
+        except asyncio.TimeoutError:
+            rec['end'] = 'hang_timeout'
+
+    async def _drain_until_eof(self, reader, rec, end):
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            rec['up'] += len(data)
+        rec['end'] = end
+
+    @staticmethod
+    def _reset(transport):
+        try:
+            sock = transport.get_extra_info('socket')
+            if sock is not None:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        except OSError:
+            pass
+        transport.abort()
+
+    def _die(self, rec, transports, state):
+        if state['done']:
+            return
+        rec['end'] = rec['end'] or 'died'
+        for t in transports:
+            self._reset(t)
+
+    async def _pipe(self, reader, writer, first, rec, spec, state, transports, upward):
+        delay = float(spec.get('delay_ms', 0)) / 1000
+        jitter = float(spec.get('jitter_ms', 0)) / 1000
+        bps = float(spec.get('bps', 0))
+        stall_after = spec.get('stall_after')
+        reset_after = spec.get('reset_after')
+        trickle = spec.get('trickle') if not upward else None
+        last_due = 0.0
+        key = 'up' if upward else 'down'
+        pending = first
+        try:
+            while True:
+                if pending:
+                    data, pending = pending, b''
+                else:
+                    data = await reader.read(16384)
+                if not data:
+                    break
+                if state['stalled']:
+                    continue  # read and drop: nothing passes after a stall
+                if not upward and rec['first_down_ms'] is None:
+                    rec['first_down_ms'] = now_ms() - rec['t0']
+                if upward and (stall_after is not None or reset_after is not None):
+                    limit = stall_after if stall_after is not None else reset_after
+                    if rec['up'] + len(data) >= limit:
+                        rec['up'] += len(data)
+                        writer.write(data)
+                        try:
+                            await writer.drain()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if reset_after is not None and stall_after is None:
+                            rec['end'] = 'reset_after'
+                            for t in transports:
+                                self._reset(t)
+                            return
+                        state['stalled'] = True
+                        rec['end'] = 'stalled'
+                        continue
+                if delay or jitter:
+                    due = time.monotonic() + delay + (random.uniform(-jitter, jitter) if jitter else 0)
+                    due = max(due, last_due)
+                    last_due = due
+                    wait = due - time.monotonic()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                if trickle and rec['down'] >= int(trickle.get('after_down', 0)):
+                    step, every = int(trickle.get('bytes', 100)), float(trickle.get('every_s', 5))
+                    for i in range(0, len(data), step):
+                        if state['stalled']:
+                            break
+                        writer.write(data[i:i + step])
+                        await writer.drain()
+                        rec[key] += len(data[i:i + step])
+                        await asyncio.sleep(every)
+                    continue
+                if bps:
+                    step = max(256, int(bps / 8))
+                    for i in range(0, len(data), step):
+                        writer.write(data[i:i + step])
+                        await writer.drain()
+                        rec[key] += len(data[i:i + step])
+                        await asyncio.sleep(len(data[i:i + step]) / bps)
+                    continue
+                writer.write(data)
+                await writer.drain()
+                rec[key] += len(data)
+        except (ConnectionError, OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            state['done'] = True
+            if not state['stalled']:
+                try:
+                    if writer.can_write_eof():
+                        writer.write_eof()
+                    else:
+                        writer.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    async def _socks_connect(self, port, host, dport):
+        r, w = await asyncio.open_connection('127.0.0.1', port)
+        w.write(b'\x05\x01\x00')
+        await w.drain()
+        if await r.readexactly(2) != b'\x05\x00':
+            raise OSError('socks: no auth method')
+        try:
+            addr = b'\x01' + socket.inet_aton(host)
+        except OSError:
+            h = host.encode('idna')
+            addr = b'\x03' + bytes([len(h)]) + h
+        w.write(b'\x05\x01\x00' + addr + struct.pack('>H', dport))
+        await w.drain()
+        head = await r.readexactly(4)
+        if head[1] != 0:
+            raise OSError('socks: reply %d' % head[1])
+        atyp = head[3]
+        await r.readexactly(4 + 2 if atyp == 1 else 16 + 2 if atyp == 4 else (await r.readexactly(1))[0] + 2)
+        return r, w
+
+    # ------------------------------------------------------------ DNS
+
+    class Dns(asyncio.DatagramProtocol):
+        def __init__(self, lab):
+            self.lab = lab
+            self.transport = None
+
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def datagram_received(self, data, addr):
+            asyncio.ensure_future(self.lab.dns_query(self.transport, data, addr))
+
+    async def dns_query(self, transport, data, addr):
+        t0 = now_ms()
+        try:
+            name, qtype, qend = self._dns_question(data)
+        except Exception:  # noqa: BLE001
+            return
+        rule = next((x for p, x in self.profile.dns if p.fullmatch(name.rstrip('.'))), None)
+        action = rule['action'] if rule else 'pass'
+        entry = {'t': t0, 'name': name, 'qtype': qtype, 'action': action}
+        try:
+            if action == 'drop':
+                return
+            if action == 'delay':
+                await asyncio.sleep(float(rule.get('ms', 3000)) / 1000)
+                action = 'pass'
+            if action == 'nxdomain':
+                transport.sendto(self._dns_reply(data, qend, rcode=3), addr)
+                return
+            if action == 'poison':
+                transport.sendto(self._dns_reply(data, qend, a=rule.get('ip', '10.10.34.36') if qtype == 1 else None), addr)
+                return
+            reply = await self._dns_forward(data)
+            if reply:
+                transport.sendto(reply, addr)
+                entry['rcode'] = reply[3] & 0x0f
+            else:
+                entry['rcode'] = 'timeout'
+        finally:
+            entry['ms'] = now_ms() - t0
+            self.dns_log.append(entry)
+            if len(self.dns_log) > MAX_LOG:
+                del self.dns_log[:len(self.dns_log) - MAX_LOG]
+            log_line(self.out, 'dns.jsonl', entry)
+
+    @staticmethod
+    def _dns_question(data):
+        p = 12
+        labels = []
+        while data[p]:
+            n = data[p]
+            labels.append(data[p + 1:p + 1 + n].decode('ascii', 'replace'))
+            p += 1 + n
+        p += 1
+        qtype = struct.unpack('>H', data[p:p + 2])[0]
+        return '.'.join(labels).lower() + '.', qtype, p + 4
+
+    @staticmethod
+    def _dns_reply(query, qend, rcode=0, a=None):
+        flags = (0x8180 if query[2] & 0x01 else 0x8080) | rcode     # QR, RD copied, RA, rcode
+        an = 1 if a else 0
+        head = query[:2] + struct.pack('>HHHHH', flags, 1, an, 0, 0)
+        out = head + query[12:qend]
+        if a:
+            out += b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, 60, 4) + socket.inet_aton(a)
+        return out
+
+    async def _dns_forward(self, data):
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+
+        class P(asyncio.DatagramProtocol):
+            def datagram_received(self, d, a):
+                if not fut.done():
+                    fut.set_result(d)
+
+        transport, _ = await loop.create_datagram_endpoint(P, remote_addr=(self.args.upstream_dns, 53))
+        try:
+            transport.sendto(data)
+            return await asyncio.wait_for(fut, 4)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            transport.close()
+
+    # ------------------------------------------------------------ egress (V2Ray configs through Xray)
+
+    def configure_egress(self, items):
+        """items: [{'name', 'link'}]. Each link becomes an Xray outbound (xray-knife's parser, as the config pipeline that
+        verified the links uses), with a SOCKS inbound of its own on 127.0.0.1:20001+i."""
+        outbounds, inbounds, rules, result = [], [], [], {}
+        for i, it in enumerate(items):
+            name, port = it['name'], 20001 + i
+            entry = {'port': port, 'link': it['link'], 'error': None}
+            try:
+                p = subprocess.run([self.args.xray_knife, 'parse', '-c', it['link'], '--json'], stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=30)
+                j = json.loads(p.stdout[p.stdout.index('{'):])
+                ob = j['outbounds'][0]
+                ob['tag'] = 'out-' + name
+                outbounds.append(ob)
+                inbounds.append({'tag': 'in-' + name, 'listen': '127.0.0.1', 'port': port, 'protocol': 'socks',
+                                 'settings': {'udp': False}})
+                rules.append({'type': 'field', 'inboundTag': ['in-' + name], 'outboundTag': 'out-' + name})
+                entry['outbound'] = ob
+            except Exception as e:  # noqa: BLE001
+                entry['error'] = 'parse: %s: %s' % (type(e).__name__, (str(e) or '')[:160])
+            result[name] = entry
+        cfg = {'log': {'loglevel': 'warning', 'access': os.path.join(self.out, 'xray-access.log'),
+                       'error': os.path.join(self.out, 'xray-error.log')},
+               'inbounds': inbounds, 'outbounds': outbounds + [{'tag': 'block', 'protocol': 'blackhole'}],
+               'routing': {'rules': rules}}
+        path = os.path.join(self.out, 'xray.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, indent=1)
+        test = subprocess.run([self.args.xray, 'run', '-test', '-c', path], capture_output=True, text=True, timeout=60)
+        if self.xray:
+            self.xray.terminate()
+            try:
+                self.xray.wait(10)
+            except subprocess.TimeoutExpired:
+                self.xray.kill()
+            self.xray = None
+        if test.returncode == 0 and inbounds:
+            self.xray = subprocess.Popen([self.args.xray, 'run', '-c', path], stdin=subprocess.DEVNULL,
+                                         stdout=open(os.path.join(self.out, 'xray-stdout.log'), 'a'),
+                                         stderr=subprocess.STDOUT)
+            time.sleep(1.5)
+        self.egress = result
+        return {'test_rc': test.returncode, 'test_out': (test.stdout + test.stderr)[-1500:],
+                'egress': {k: {'port': v['port'], 'error': v['error']} for k, v in result.items()}}
+
+    def probe_egress(self, names=None, github_url=None):
+        """Through each exit (and the runner's own path, 'direct'): the exit's address and country (Cloudflare's trace,
+        over TLS), whether three Telegram datacenters answer an MTProto request, and a GitHub raw download."""
+        from concurrent.futures import ThreadPoolExecutor
+        targets = [('direct', None)] + [(n, e['port']) for n, e in self.egress.items() if not e.get('error')
+                                        and (names is None or n in names)]
+
+        def one(t):
+            name, port = t
+            r = {'exit': self._probe_http(port, 'www.cloudflare.com', 443, '/cdn-cgi/trace', tls=True)}
+            for dc, ip in (('dc2', '149.154.167.51'), ('dc4', '149.154.167.91'), ('dc5', '91.108.56.130')):
+                r['tg_' + dc] = self._probe_mtproto(port, ip, 443)
+            if github_url:
+                u = urllib.parse.urlsplit(github_url)
+                r['github'] = self._probe_http(port, u.hostname, 443, u.path, tls=True, keep=200)
+            log_line(self.out, 'egress-probe.jsonl', {'t': now_ms(), 'egress': name, 'result': r})
+            return name, r
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            return dict(ex.map(one, targets))
+
+    def _sock(self, port, host, dport, timeout=12):
+        if port is None:
+            return socket.create_connection((host, dport), timeout=timeout)
+        s = socket.create_connection(('127.0.0.1', port), timeout=timeout)
+        s.sendall(b'\x05\x01\x00')
+        if s.recv(2) != b'\x05\x00':
+            raise OSError('socks auth')
+        try:
+            addr = b'\x01' + socket.inet_aton(host)
+        except OSError:
+            h = host.encode('idna')
+            addr = b'\x03' + bytes([len(h)]) + h
+        s.sendall(b'\x05\x01\x00' + addr + struct.pack('>H', dport))
+        head = s.recv(4)
+        if len(head) < 4 or head[1] != 0:
+            raise OSError('socks reply %r' % head)
+        s.recv(4 + 2 if head[3] == 1 else 16 + 2 if head[3] == 4 else s.recv(1)[0] + 2)
+        return s
+
+    def _probe_http(self, port, host, dport, path, tls, keep=600):
+        t0 = time.monotonic()
+        try:
+            s = self._sock(port, host, dport)
+            if tls:
+                s = ssl.create_default_context().wrap_socket(s, server_hostname=host)
+            s.sendall(('GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: netlab\r\nConnection: close\r\n\r\n' % (path, host)).encode())
+            data = b''
+            while len(data) < 2_000_000:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            s.close()
+            head, _, body = data.partition(b'\r\n\r\n')
+            status = head.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
+            return {'ok': b' 200 ' in head.split(b'\r\n', 1)[0], 'ms': int((time.monotonic() - t0) * 1000),
+                    'status': status, 'bytes': len(body), 'body': body[:keep].decode('utf-8', 'replace')}
+        except Exception as e:  # noqa: BLE001
+            return {'ok': False, 'ms': int((time.monotonic() - t0) * 1000), 'error': type(e).__name__ + ': ' + str(e)[:120]}
+
+    def _probe_mtproto(self, port, ip, dport):
+        """An unencrypted req_pq_multi in the abridged transport; a resPQ back means Telegram answered through this path."""
+        t0 = time.monotonic()
+        try:
+            s = self._sock(port, ip, dport, timeout=10)
+            nonce = os.urandom(16)
+            body = struct.pack('<I', 0xbe7e8ef1) + nonce
+            msg_id = (int(time.time() * 2 ** 32) // 4) * 4
+            payload = struct.pack('<qqi', 0, msg_id, len(body)) + body
+            s.sendall(b'\xef' + bytes([len(payload) // 4]) + payload)
+            s.settimeout(10)
+            data = b''
+            while len(data) < 41:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            s.close()
+            if len(data) >= 41 and data[0] != 0x7f:
+                ctor = struct.unpack('<I', data[21:25])[0]
+                if ctor == 0x05162463 and data[25:41] == nonce:
+                    return {'ok': True, 'ms': int((time.monotonic() - t0) * 1000)}
+            return {'ok': False, 'ms': int((time.monotonic() - t0) * 1000), 'error': 'no resPQ (%d bytes)' % len(data)}
+        except Exception as e:  # noqa: BLE001
+            return {'ok': False, 'ms': int((time.monotonic() - t0) * 1000), 'error': type(e).__name__ + ': ' + str(e)[:120]}
+
+    # ------------------------------------------------------------ control API
+
+    async def control(self, reader, writer):
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 10)
+            line = head.split(b'\r\n', 1)[0].decode()
+            method, target = line.split(' ')[:2]
+            m = re.search(rb'(?i)content-length:\s*(\d+)', head)
+            body = await reader.readexactly(int(m.group(1))) if m else b''
+            u = urllib.parse.urlsplit(target)
+            q = dict(urllib.parse.parse_qsl(u.query))
+            code, obj = 200, None
+            if u.path == '/health':
+                obj = {'ok': True, 'profile': self.profile.name, 'active': len(self.active), 'conns': self.next_id - 1}
+            elif u.path == '/profile' and method == 'GET':
+                obj = self.profile.raw
+            elif u.path == '/profile' and method == 'POST':
+                self.profile = Profile(json.loads(body))
+                log_line(self.out, 'profiles.jsonl', {'t': now_ms(), 'profile': self.profile.raw})
+                obj = {'ok': True, 'name': self.profile.name}
+            elif u.path == '/log':
+                since = int(q.get('since', 0))
+                obj = {'next': self.next_id, 'conns': [dict(c) for c in self.conns if c['id'] > since]}
+            elif u.path == '/dns':
+                since = int(q.get('since', 0))
+                obj = {'entries': [e for e in self.dns_log if e['t'] >= since]}
+            elif u.path == '/kill':
+                n = 0
+                for rec, ts in list(self.active.values()):
+                    rec['end'] = rec['end'] or 'killed'
+                    for t in ts:
+                        self._reset(t)
+                    n += 1
+                obj = {'killed': n}
+            elif u.path == '/egress' and method == 'POST':
+                obj = await asyncio.get_running_loop().run_in_executor(None, self.configure_egress, json.loads(body))
+            elif u.path == '/egress/probe':
+                req = json.loads(body) if body else {}
+                obj = await asyncio.get_running_loop().run_in_executor(
+                    None, self.probe_egress, req.get('names'), req.get('github_url'))
+            else:
+                code, obj = 404, {'error': 'no such path'}
+        except Exception as e:  # noqa: BLE001
+            code, obj = 500, {'error': type(e).__name__ + ': ' + str(e), 'trace': traceback.format_exc()[-800:]}
+        data = json.dumps(obj, ensure_ascii=False).encode()
+        writer.write(b'HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'
+                     % (code, len(data)) + data)
+        try:
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def flap_watch(self):
+        """At the start of each down window of a flapping profile, every open connection is reset (the network went)."""
+        was_down = False
+        while True:
+            await asyncio.sleep(0.25)
+            down = self.profile.flap_down()
+            if down and not was_down:
+                for rec, ts in list(self.active.values()):
+                    rec['end'] = rec['end'] or 'flap_reset'
+                    for t in ts:
+                        self._reset(t)
+            was_down = down
+
+    async def main(self):
+        asyncio.ensure_future(self.flap_watch())
+        h, p = self.args.listen.rsplit(':', 1)
+        await asyncio.start_server(self.handle, h, int(p), limit=1 << 20, backlog=512)
+        h, p = self.args.control.rsplit(':', 1)
+        await asyncio.start_server(self.control, h, int(p))
+        if self.args.dns:
+            h, p = self.args.dns.rsplit(':', 1)
+            await asyncio.get_running_loop().create_datagram_endpoint(lambda: Lab.Dns(self), local_addr=(h, int(p)))
+        print('netlab: proxy %s, control %s, dns %s' % (self.args.listen, self.args.control, self.args.dns), flush=True)
+        await asyncio.Event().wait()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--listen', default='127.0.0.1:18118')
+    ap.add_argument('--control', default='127.0.0.1:18119')
+    ap.add_argument('--dns', default='127.0.0.2:53', help='empty: no DNS server')
+    ap.add_argument('--upstream-dns', default='127.0.0.53')
+    ap.add_argument('--out', default='out/netlab')
+    ap.add_argument('--xray', default='xray')
+    ap.add_argument('--xray-knife', default='xray-knife')
+    args = ap.parse_args()
+    lab = Lab(args)
+    try:
+        asyncio.run(lab.main())
+    finally:
+        if lab.xray:
+            lab.xray.terminate()
+
+
+if __name__ == '__main__':
+    main()

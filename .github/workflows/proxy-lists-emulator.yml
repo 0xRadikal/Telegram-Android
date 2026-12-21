@@ -37,7 +37,7 @@ jobs:
 
       - name: Read the request
         run: |
-          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS|API_LEVEL|ANIMATIONS)=' .github/emulator/request.env >> "$GITHUB_ENV"
+          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS|API_LEVEL|ANIMATIONS|NETLAB|NETLAB_COUNTRIES)=' .github/emulator/request.env >> "$GITHUB_ENV"
           cat .github/emulator/request.env
 
       - name: Download the APK of the build run
@@ -66,6 +66,45 @@ jobs:
           mkdir -p build/dump
           javac -encoding UTF-8 -d build/dump TMessagesProj/src/main/java/org/telegram/utils/proxy/lists/*.java .github/emulator/DumpState.java
 
+      # The network lab (.github/emulator/netlab.py), only when the request says NETLAB=1: every TCP connection of the
+      # emulator goes through it (-http-proxy), and its DNS too (-dns-server), so a test can make the network slow,
+      # broken, filtered, or another country's. Country exits are V2Ray configs of 0xRadikal/Free-v2ray-Configs, run by
+      # Xray-core; their links become Xray outbounds with xray-knife's parser, the tool that verified those configs.
+      # Both binaries are pinned and checked: xray-knife with the two sums that repository's pipeline pins (they match
+      # upstream's .dgst), Xray-core with the sum GitHub lists for the release asset and the release's own .dgst file.
+      - name: Network lab (if the request asks for it)
+        if: env.NETLAB == '1'
+        env:
+          XK_VERSION: "10.1.1"
+          XK_ZIP_SHA256: "39696103eb99b4cb55ae5d2c2456210d826f4bbcf0f89e298a05fb5fb82f09e5"
+          XK_BIN_SHA256: "a3b10a40ccaf423d96836f9606ffec8b2e5f4fce36375eac1aadc10ba9c58034"
+          XRAY_VERSION: "v26.11.9"
+          XRAY_ZIP_SHA256: "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin" /tmp/nl out/netlab
+          curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o /tmp/nl/xk.zip \
+            "https://github.com/lilendian0x00/xray-knife/releases/download/v${XK_VERSION}/Xray-knife-linux-64.zip"
+          echo "${XK_ZIP_SHA256}  /tmp/nl/xk.zip" | sha256sum -c -
+          unzip -q -o -j /tmp/nl/xk.zip xray-knife -d /tmp/nl
+          echo "${XK_BIN_SHA256}  /tmp/nl/xray-knife" | sha256sum -c -
+          install -m 755 /tmp/nl/xray-knife "$HOME/.local/bin/xray-knife"
+          curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o /tmp/nl/xray.zip \
+            "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip"
+          curl -fsSL --retry 5 --retry-all-errors --max-time 60 -o /tmp/nl/xray.zip.dgst \
+            "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip.dgst"
+          echo "${XRAY_ZIP_SHA256}  /tmp/nl/xray.zip" | sha256sum -c -
+          grep -qi "${XRAY_ZIP_SHA256}" /tmp/nl/xray.zip.dgst
+          unzip -q -o /tmp/nl/xray.zip xray -d /tmp/nl/xray
+          install -m 755 /tmp/nl/xray/xray "$HOME/.local/bin/xray"
+          "$HOME/.local/bin/xray" version | head -1
+          sudo nohup python3 .github/emulator/netlab.py --out out/netlab --xray "$HOME/.local/bin/xray" \
+            --xray-knife "$HOME/.local/bin/xray-knife" > out/netlab/daemon.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18119/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:18119/health
+          echo "NETLAB_EMU_OPTS=-http-proxy http://127.0.0.1:18118 -dns-server 127.0.0.2" >> "$GITHUB_ENV"
+          echo "XRAY_KNIFE=$HOME/.local/bin/xray-knife" >> "$GITHUB_ENV"
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -89,7 +128,7 @@ jobs:
           cores: ${{ env.API_LEVEL == '33' && 2 || 4 }}
           ram-size: 4096M
           disk-size: 4096M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none ${{ env.NETLAB_EMU_OPTS }}
           disable-animations: ${{ env.ANIMATIONS != 'on' }}
           script: python3 .github/emulator/drive.py
 
