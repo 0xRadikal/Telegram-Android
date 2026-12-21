@@ -295,7 +295,7 @@ public final class ProxyListsController {
      * Adds a URL list (UI thread). Channel and invite sources come in a later milestone.
      * The callback runs exactly once, unless the returned canceller runs first; list == null with existed == true
      * means an earlier call for the same link is still in progress.
-     * @return a canceller while the download runs (its late result is then dropped), or null if nothing started
+     * @return a canceller while the download runs (it stops, and its late result is dropped), or null if nothing started
      */
     public Runnable addList(ProxyListLink link, AddCallback callback) {
         final ListsState.ListInfo existing = findList(link);
@@ -322,7 +322,7 @@ public final class ProxyListsController {
             finishAdd(link, l, result, callback);
         });
         return () -> {
-            nextGeneration(l.id); // the download goes on in the background, but its result is now stale and dropped
+            nextGeneration(l.id); // the download is stopped, and its result dropped (R182)
             adding.remove(identity);
         };
     }
@@ -633,7 +633,12 @@ public final class ProxyListsController {
                 }
                 final Integer g = generations.get(listId);
                 if (g == null || g != generation) {
-                    updating.remove(listId); // superseded or removed: a stale result is dropped (§5.3)
+                    // Superseded or removed: a stale result is dropped (§5.3). A newer download of the list keeps its
+                    // "Updating" mark (REVIEW R187): without it the card stopped saying so, and the schedule started a
+                    // background download over the one the user waits for.
+                    if (!downloads.containsKey(listId)) {
+                        updating.remove(listId);
+                    }
                     return;
                 }
                 done.run(result);
@@ -1649,7 +1654,13 @@ public final class ProxyListsController {
         l.etag = null;          // a 304 would keep them out until the list changes
         l.lastModified = null;
         ProxyListsStore.save();
-        getInstance().updateList(listId, false);
+        // The user waits for them, so it runs as Update Now does (R184). An update that is running already was asked with
+        // the old ETag, and its 304 brings nothing back (REVIEW R188): stopped, and this one instead of it.
+        final ProxyListsController c = getInstance();
+        c.nextGeneration(listId);
+        c.updating.remove(listId);
+        c.lastManualUpdate.remove(listId);
+        c.updateList(listId, true);
         notifyUpdated(listId);
     }
 
