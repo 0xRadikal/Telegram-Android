@@ -4536,7 +4536,13 @@ def scenario_iranlike(state, lc):
     screenshot('ir-06-connected')
     # (4) Iran cuts the proxy in use
     r['rotation_on'] = ensure_rotation_on()
-    r['timeout_index'] = set_rotation_timeout_index(0)
+    r['timeout_index'] = set_rotation_timeout_index(0)  # stops the app to write its prefs (run 50791394287: never restarted)
+    t_re = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    c = wait_connected(lc, t_re, timeout=60)
+    r['restarted_connected_ms'] = (c - t_re) if c else None
+    time.sleep(3)
+    r['proxy_screen_again'] = ensure_proxy_screen()
     rules = iran_rules(tg_action, ips, seed, IRAN_SPREAD)
     rules.insert(1, {'id': 'cut-current', 'hosts': names.get(cur.get('ip'), [cur.get('ip')]), 'ports': [int(cur.get('port') or 0)],
                      'action': 'direct', 'stall_after': 1})
@@ -4584,64 +4590,60 @@ def scenario_iranlike(state, lc):
 
 
 def scenario_trickle(state, lc):
-    """REVIEW (lab, H1): a list download that never times out. ListFetcher has a 15 s connect and a 15 s read timeout and
-    no overall deadline, and every list download runs on one thread. GitHub raw sends the file a little at a time (the
-    TLS handshake at full speed, then 100 bytes every 10 s): each read gets data before 15 s. (1) Update the list: how long
-    it stays in progress. (2) Meanwhile another list's sheet: does its preview wait behind? (3) The stuck connection reset:
-    does everything come back?"""
+    """REVIEW (lab): a list download that never times out. ListFetcher has a 15 s connect and a 15 s read timeout and
+    no overall deadline, and every list download runs on one thread (ProxyListsController's DispatchQueue). GitHub raw
+    sends a little at a time from the first byte (60 bytes every 8 s, as a throttled link may): each read gets data well
+    before 15 s. (1) A new list's sheet (a first download, whole: no ETag yet): how long it stays loading. (2) Update on
+    the other list meanwhile: does it wait behind? (3) The sheet closed (Cancel): does that free the queue? (4) The
+    slow connection reset by the network: does everything come back?"""
     r = {}
     if not NETLAB:
         step('trickle', ok=False, error='NETLAB is not 1')
         return state
-    # From the first byte (run 50790395766: a conditional update was a resumed TLS session and a 304, 1017 bytes in
-    # all, and a trickle that started after 6500 bytes never started). 60 bytes every 8 s: each read gets data well
-    # inside the 15 s read timeout.
+    r['proxy_screen'] = ensure_proxy_screen()
     netlab('/profile', {'name': 'github-trickle', 'rules': [
         {'id': 'github-raw', 'cidr': ['185.199.108.0/22'], 'ports': [443], 'action': 'direct',
          'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]})
     _, since = lab_since(10 ** 9)
-    r['proxy_screen'] = ensure_proxy_screen()
+    # (1) a new list's sheet
+    new_list = PERF_BASE + 'perf-1.txt'
+    t_sheet = time.time()
+    view('tg://proxy?list=' + rfc3986_encode(new_list) + '&name=' + rfc3986_encode('Trickle test'))
+    loaded = None
+    for i in range(16):  # 4 minutes
+        time.sleep(15)
+        texts = texts_now()
+        if any('proxies' in x and 'from' in x for x in texts) or any("Can't" in x or 'Can’t' in x for x in texts):
+            loaded = (round(time.time() - t_sheet), next((x for x in texts if 'from' in x or "Can't" in x or 'Can’t' in x), None))
+            break
+    r['sheet_loaded'] = loaded
+    r['sheet_loading_after_s'] = None if loaded else round(time.time() - t_sheet)
+    screenshot('tr-01-sheet-loading')
+    # (2) Update on the other list meanwhile
+    shell('input keyevent KEYCODE_BACK')  # (3) the sheet closed: its download is only marked stale
+    time.sleep(2)
+    r['proxy_screen_after_cancel'] = ensure_proxy_screen()
     tap_tab_scrolling('Raydikalx Top 100')
     page_to_top()
     t_up = time.time()
     r['update_tapped'] = tap_label('Update', attempts=2, exact=True) is not None
-    seen = []
-    running = None
-    for i in range(24):  # 6 minutes
+    states = []
+    for i in range(8):  # 2 minutes
         time.sleep(15)
         texts = texts_now()
         upd = any(x.startswith('Updating') for x in texts)
         done = next((x for x in texts if 'up to date' in x or 'updated ·' in x or 'updated.' in x or "Can't" in x or 'Can’t' in x), None)
-        seen.append((round(time.time() - t_up), 'Updating' if upd else None, done))
-        if upd:
-            running = round(time.time() - t_up)
+        states.append((round(time.time() - t_up), upd, done))
         if done or not upd:
             break
-    r['update_states'] = seen[-8:]
-    r['update_still_running_after_s'] = running
-    screenshot('tr-01-update-running')
-    conns, since = lab_since(since)
-    gh = [c for c in conns if (c['host'] or '').startswith('185.199.')]
-    r['github_conns'] = [(c['host'], c['up'], c['down'], c['end'], c['dur_ms']) for c in gh][:5]
-    # Update again while it runs: what the app says.
+    r['update_states'] = states
+    r['update_waited_s'] = states[-1][0] if states and states[-1][1] else None
     tap_label('Update', attempts=1, exact=True)
-    r['second_tap_says'] = seen_soon(lambda x: 'already running' in x or 'Updating' in x, 5)
-    # (2) another list's sheet meanwhile
-    curated = PERF_BASE + 'curated.txt'
-    t_sheet = time.time()
-    view('tg://proxy?list=' + rfc3986_encode(curated) + '&name=' + rfc3986_encode('Curated test'))
-    sheet = None
-    for i in range(16):  # 2 minutes
-        time.sleep(7.5)
-        texts = texts_now()
-        if any('proxies' in x and 'from' in x for x in texts):
-            sheet = round(time.time() - t_sheet)
-            break
-    r['second_sheet_preview_s'] = sheet
-    screenshot('tr-02-second-sheet')
-    shell('input keyevent KEYCODE_BACK')
-    time.sleep(2)
-    # (3) the stuck connection reset
+    r['second_tap_says'] = seen_soon(lambda x: 'already running' in x, 5)
+    screenshot('tr-02-update-waiting')
+    conns, _ = lab_since(since)
+    r['github_conns'] = [(c['host'], c['up'], c['down'], c['end'], c['dur_ms']) for c in conns if (c['host'] or '').startswith('185.199.')][:6]
+    # (4) the network resets the slow connection
     netlab('/profile', {'name': 'pass'})
     t_kill = time.time()
     netlab('/kill', {})
@@ -4649,15 +4651,16 @@ def scenario_trickle(state, lc):
     for i in range(12):
         time.sleep(5)
         texts = texts_now()
-        mark = next((x for x in texts if 'Updating' in x or 'updated' in x or "Can't" in x or 'Can’t' in x), None)
-        after.append((round(time.time() - t_kill), mark))
-        if mark and 'Updating' not in mark:
+        upd = any(x.startswith('Updating') for x in texts)
+        done = next((x for x in texts if 'up to date' in x or 'updated ·' in x or 'updated.' in x or "Can't" in x or 'Can’t' in x), None)
+        after.append((round(time.time() - t_kill), upd, done))
+        if done or not upd:
             break
     r['after_reset'] = after[-4:]
     screenshot('tr-03-after-reset')
     r['anr'] = len(APP_ANRS)
-    # The bug is confirmed when the update is still running after minutes of trickle (no overall deadline).
-    step('trickle', ok=True, **r)
+    # Information: a download with no overall deadline shows as a sheet still loading after minutes, and Update waiting.
+    step('trickle', ok=r['anr'] == 0, **r)
     return dump_state(read_prefs()[1], 'trickle-end')
 
 
@@ -4724,7 +4727,12 @@ def scenario_weaknet(state, lc):
     clean = verdict_counts(dump_state(read_prefs()[1], 'wn-clean'))
     r['clean'] = clean
     r['rotation_on'] = ensure_rotation_on()
-    r['timeout_index'] = set_rotation_timeout_index(0)
+    r['timeout_index'] = set_rotation_timeout_index(0)  # stops the app to write its prefs
+    t_re = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    wait_connected(lc, t_re, timeout=60)
+    time.sleep(3)
+    ensure_proxy_screen()
     profiles = [
         ('satellite', {'default': {'action': 'direct', 'delay_ms': 700, 'jitter_ms': 300}}),
         ('edge', {'default': {'action': 'direct', 'bps': 6000, 'delay_ms': 150}}),
