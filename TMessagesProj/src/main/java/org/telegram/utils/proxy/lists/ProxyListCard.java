@@ -14,19 +14,34 @@ public final class ProxyListCard {
     /**
      * The link a card is drawn for: the first list link, in the order the post carries them, whose source is a URL.
      * H11 covers open lists; a channel or invite source (E1, E13) stays a plain link. A link the server found in the
-     * text may have no scheme ("t.me/proxy?list=…"); it is read as https. A proxy link that names its list (it has a
-     * server) is a proxy, not a list: it gets no card.
+     * text may have no scheme ("t.me/proxy?list=…"); it is read as https. A list link that carries one of its proxies
+     * (it starts with {@code list}) gets a card; a proxy link that names its list (it starts with its server) is a
+     * proxy, not a list: it gets no card (SPEC §3, §12.3).
      */
     public static ProxyListLink cardLink(Iterable<String> urls) {
         if (urls == null) return null;
         for (String u : urls) {
             if (u == null) continue;
             String s = u.trim();
-            if (!s.contains("://") && !s.regionMatches(true, 0, "tg:", 0, 3)) s = "https://" + s;
+            if (!hasScheme(s)) s = "https://" + s;
             ProxyListLink link = ProxyListLink.parse(s);
             if (link != null && link.source == ProxyListLink.Source.URL) return link;
         }
         return null;
+    }
+
+    /**
+     * True if the text starts with a URI scheme and its ':' ("tg:", "https:"): a letter, then letters, digits, '+', '-'
+     * or '.'. "t.me/proxy?list=https://…" has none, although "://" is in it (REVIEW R179: an unencoded list address).
+     */
+    static boolean hasScheme(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            if (c == ':') return i > 0;
+            if (!letter && (i == 0 || !((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))) return false;
+        }
+        return false;
     }
 
     /** True if the text may hold a list link (it has "list="): a cheap test before parsing, for every message drawn. */

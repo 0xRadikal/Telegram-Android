@@ -1,8 +1,10 @@
 package org.telegram.utils.proxy.lists;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -137,6 +139,53 @@ public class ProxyLinkTest {
         assertEquals("p", links.get(2).pass);
         assertEquals(1, ProxyLink.findAll(s, 1).size());                  // at most max
         assertEquals(0, ProxyLink.findAll(null, 10).size());
+    }
+
+    @Test public void aListsLinkThatCarriesAProxyGivesThatProxyWithoutTheListsName() {
+        // SPEC §3: the link starts with list, so name (and channel) are the list's, never the proxy's.
+        String link = "https://t.me/proxy?list=https%3A%2F%2Fa.example%2Fl.txt&name=My%20list&channel=Someone"
+                + "&server=1.2.3.4&port=443&secret=dd00000000000000000000000000000000";
+        ProxyLink p = ProxyLink.parse(link);
+        assertEquals("1.2.3.4", p.server);
+        assertNull(p.name);
+        assertNull(p.channel);
+        assertEquals("https://a.example/l.txt", p.list);
+        java.util.List<ProxyLink> pasted = ProxyLink.findAll("Our list: " + link, 5);
+        assertEquals(1, pasted.size());
+        assertNull(pasted.get(0).name);
+        // With the server first it is a proxy's link: the name is the proxy's.
+        assertEquals("NL", ProxyLink.parse("tg://proxy?server=1.2.3.4&port=443&secret=00&list=https%3A%2F%2Fa.example%2Fl.txt&name=NL").name);
+    }
+
+    @Test public void aNameEncodedForTheLinkSurvivesPasting() {
+        // REVIEW R178: Android's Uri.encode keeps ' ( ) ! * as they are; a pasted link then ends at the quote or bracket,
+        // and Telegram's link detection drops a trailing ! ' ( or an unbalanced ). QueryParams.encode keeps none of them.
+        String name = "Ali's (fast)! *1*";
+        String enc = QueryParams.encode(name);
+        for (char c : "'()!*".toCharArray()) assertEquals(-1, enc.indexOf(c));
+        String link = "https://t.me/proxy?server=1.2.3.4&port=443&secret=dd00000000000000000000000000000000&name=" + enc;
+        java.util.List<ProxyLink> pasted = ProxyLink.findAll("(" + link + ")", 5);
+        assertEquals(1, pasted.size());
+        assertEquals(name, pasted.get(0).name);
+    }
+
+    @Test public void aProxyLinkWithAProxysFieldsIsNeverAUsername() {
+        // REVIEW R180: valid or not, these are proxy links; a client says when one is invalid.
+        assertTrue(ProxyLink.hasProxyFields("https://t.me/proxy?server=1.2.3.4"));           // no port
+        assertTrue(ProxyLink.hasProxyFields("https://t.me/proxy?server=&port=443&secret=00"));
+        assertTrue(ProxyLink.hasProxyFields("tg://socks?host=s.example"));
+        assertTrue(ProxyLink.hasProxyFields("https://t.me/webproxy?server=bad%20host&secret=00"));
+        assertTrue(ProxyLink.hasProxyFields("tg:proxy?secret=00"));
+        assertTrue(ProxyLink.hasProxyFields("https://t.me/socks?list=https%3A%2F%2Fa.example%2Fl.txt"));
+        // A username's own links are not: a message to @proxy, its profile, no query, another path or host.
+        assertFalse(ProxyLink.hasProxyFields("https://t.me/proxy?text=hi"));
+        assertFalse(ProxyLink.hasProxyFields("https://t.me/proxy?profile"));
+        assertFalse(ProxyLink.hasProxyFields("https://t.me/proxy"));
+        assertFalse(ProxyLink.hasProxyFields("https://t.me/proxy?"));
+        assertFalse(ProxyLink.hasProxyFields("https://t.me/proxyx?server=1.2.3.4"));
+        assertFalse(ProxyLink.hasProxyFields("https://example.com/proxy?server=1.2.3.4"));
+        assertFalse(ProxyLink.hasProxyFields("https://t.me/proxy?SERVER=1.2.3.4"));
+        assertFalse(ProxyLink.hasProxyFields(null));
     }
 
     @Test public void badChannelIsDropped() {

@@ -40,6 +40,30 @@ public class ProxyListCardTest {
         assertNull(ProxyListCard.cardLink(Collections.singletonList("https://t.me/proxylist?url=" + ENC)));
     }
 
+    @Test public void aListLinkThatCarriesAProxyGetsACard() {
+        String secret = "dd000000000000000000000000000000a1";
+        ProxyListLink l = ProxyListCard.cardLink(Collections.singletonList(
+                "https://t.me/proxy?list=" + ENC + "&name=Raydikalx%20Fast&server=1.2.3.4&port=443&secret=" + secret));
+        assertEquals(URL, l.value);
+        assertEquals("Raydikalx Fast", l.name);
+        assertEquals("1.2.3.4", l.proxy.server);
+        assertNull("with the server first it is a proxy, which gets no card", ProxyListCard.cardLink(Collections.singletonList(
+                "https://t.me/proxy?server=1.2.3.4&port=443&secret=" + secret + "&list=" + ENC + "&name=NL")));
+    }
+
+    @Test public void aLinkWithoutSchemeIsReadAsHttpsAlsoWithAnAddressInIt() {
+        // REVIEW R179: the list's address written as it is (not encoded) has "://" in it, yet the link has no scheme.
+        ProxyListLink l = ProxyListCard.cardLink(Collections.singletonList("t.me/proxy?list=https://example.org/a.txt"));
+        assertEquals("https://example.org/a.txt", l.value);
+        assertTrue(ProxyListCard.hasScheme("tg:proxy?list=x"));
+        assertTrue(ProxyListCard.hasScheme("HTTPS://t.me/proxy"));
+        assertFalse(ProxyListCard.hasScheme("t.me/proxy?list=https://example.org/a.txt"));
+        assertFalse(ProxyListCard.hasScheme("telegram.me/proxy?list=x"));
+        assertFalse(ProxyListCard.hasScheme(":x"));
+        assertFalse(ProxyListCard.hasScheme("1tg:proxy"));
+        assertFalse(ProxyListCard.hasScheme(""));
+    }
+
     @Test public void onlyTextWithListInItIsParsed() {
         assertTrue(ProxyListCard.mayBeListLink("https://t.me/proxy?LIST=x"));
         assertTrue(ProxyListCard.mayBeListLink("list="));

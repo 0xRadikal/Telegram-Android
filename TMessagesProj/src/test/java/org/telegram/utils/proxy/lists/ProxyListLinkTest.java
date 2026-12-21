@@ -122,31 +122,87 @@ public class ProxyListLinkTest {
         assertEquals(URL, l.value);
     }
 
-    @Test public void theLinkToShareReadsBackTheSame() {
-        ProxyListLink l = ProxyListLink.ofUrl(URL, "Raydikalx Top #1 & more");
-        String https = l.link(true);
-        assertEquals("https://t.me/proxy?list=" + ENC + "&name=Raydikalx%20Top%20%231%20%26%20more", https);
+    @Test public void theLinkToShareCarriesOneOfTheListsProxies() {
+        ProxyLink proxy = ProxyLink.parse("https://t.me/proxy?server=1.2.3.4&port=443&secret=" + SECRET + "&name=Fast&list=" + ENC);
+        ProxyListLink l = ProxyListLink.ofUrl(URL, "Raydikalx Top #1 & more").withProxy(proxy);
+        assertNull("it rides along without its own name or list", l.proxy.name);
+        assertNull(l.proxy.list);
+        String https = l.link();
+        // The list first, then its title, then the proxy: R177, clients without lists open that proxy.
+        assertEquals("https://t.me/proxy?list=" + ENC + "&name=Raydikalx%20Top%20%231%20%26%20more"
+                + "&server=1.2.3.4&port=443&secret=" + SECRET, https);
         ProxyListLink back = ProxyListLink.parse(https);
         assertEquals(URL, back.value);
         assertEquals("Raydikalx Top #1 & more", back.name);
         assertEquals(l.identity(), back.identity());
-        assertTrue(l.link(false).startsWith("tg://proxy?list=" + ENC));
-        assertEquals(URL, ProxyListLink.parse(l.link(false)).value);
-        // join, then the name last (SPEC §2, sender rule 2).
-        assertTrue(ProxyListLink.parse("tg://proxy?list=" + ENC + "&name=N&join=Raydikalx").link(true).endsWith("&join=Raydikalx&name=N"));
+        assertEquals(proxy.identity(), back.proxy.identity());
+        assertNull("the proxy rides along without its own metadata", back.proxy.name);
+        assertNull(back.proxy.list);
+        assertTrue(ProxyListLink.isListLink(https));
+        // To a client without lists it is that proxy, which names its list; the name is the list's, not the proxy's.
+        ProxyLink asProxy = ProxyLink.parse(https);
+        assertEquals(proxy.identity(), asProxy.identity());
+        assertEquals(URL, asProxy.list);
+        assertNull(asProxy.name);
+        // The same in the tg: form (a bot's button), and join before the name.
+        assertEquals("tg://proxy?list=" + ENC + "&join=Raydikalx&name=N&server=1.2.3.4&port=443&secret=" + SECRET,
+                ProxyListLink.parse("tg://proxy?list=" + ENC + "&name=N&join=Raydikalx").withProxy(proxy).tgLink());
+    }
+
+    @Test public void withoutAProxyTheLinkIsTgNeverHttpsWithoutAServer() {
+        // R177: t.me/proxy without a server is the username "proxy" (a person's) to clients without lists.
+        ProxyListLink l = ProxyListLink.ofUrl(URL, "Top");
+        assertEquals("tg://proxy?list=" + ENC + "&name=Top", l.link());
+        assertEquals(l.link(), l.tgLink());
+        assertNull(l.proxy);
+        // Only an MTProxy with a secret rides along; a SOCKS5, a WEB proxy or one without a secret does not.
+        assertNull(l.withProxy(null).proxy);
+        assertNull(l.withProxy(ProxyLink.parse("tg://socks?server=s.example&port=1080")).proxy);
+        assertNull(l.withProxy(ProxyLink.parse("tg://webproxy?server=w.example&secret=00000000000000000000000000000000")).proxy);
+        assertNull(l.withProxy(ProxyLink.parse("tg://proxy?server=1.2.3.4&port=443")).proxy);
+        assertTrue(l.withProxy(ProxyLink.parse("tg://proxy?server=1.2.3.4&port=443")).link().startsWith("tg://proxy?list="));
         // A channel and an invite are written as their t.me address.
-        assertEquals("https://t.me/proxy?list=https%3A%2F%2Ft.me%2FRaydikalx", ref("https://t.me/s/Raydikalx").link(true));
-        assertEquals("https://t.me/proxy?list=https%3A%2F%2Ft.me%2F%2BAbC", ref("https://t.me/joinchat/AbC").link(true));
-        assertEquals(ProxyListLink.Source.INVITE, ProxyListLink.parse(ref("https://t.me/joinchat/AbC").link(true)).source);
-        // No client reads a list link as a proxy: it has no server.
-        assertNull(ProxyLink.parse(https));
+        assertEquals("tg://proxy?list=https%3A%2F%2Ft.me%2FRaydikalx", ref("https://t.me/s/Raydikalx").link());
+        assertEquals("tg://proxy?list=https%3A%2F%2Ft.me%2F%2BAbC", ref("https://t.me/joinchat/AbC").link());
+        assertEquals(ProxyListLink.Source.INVITE, ProxyListLink.parse(ref("https://t.me/joinchat/AbC").link()).source);
         assertNull("ofUrl is for the address of a list document", ProxyListLink.ofUrl("https://t.me/Raydikalx", null));
         assertNull(ProxyListLink.ofUrl("http://example.com/l.txt", null));
+    }
+
+    @Test public void aLinkThatStartsWithItsListIsTheListsLink() {
+        String carried = "&server=1.2.3.4&port=443&secret=" + SECRET;
+        for (String prefix : new String[] {"https://t.me/proxy?", "tg://proxy?", "tg:proxy?", "https://telegram.dog/proxy/?"}) {
+            ProxyListLink l = ProxyListLink.parse(prefix + "list=" + ENC + "&name=Top" + carried);
+            assertNotNull(prefix, l);
+            assertEquals(URL, l.value);
+            assertEquals("Top", l.name);
+            assertEquals("1.2.3.4", l.proxy.server);
+            assertEquals(443, l.proxy.port);
+            assertEquals(SECRET, l.proxy.secret);
+        }
+        // Order decides only when there is a server: with the server first it is a proxy that names its list (§2).
+        assertFalse(ProxyListLink.isListLink("https://t.me/proxy?server=1.2.3.4&port=443&secret=" + SECRET + "&list=" + ENC));
+        assertFalse(ProxyListLink.isListLink("https://t.me/proxy?name=N&list=" + ENC + carried));
+        assertTrue(ProxyListLink.isListLink("https://t.me/proxy?name=N&list=" + ENC));
+        // host= is a server too; a carried proxy that is not valid is no proxy, and the link stays the list's.
+        assertEquals("1.2.3.4", ProxyListLink.parse("tg://proxy?list=" + ENC + "&host=1.2.3.4&port=443&secret=" + SECRET).proxy.server);
+        ProxyListLink noPort = ProxyListLink.parse("tg://proxy?list=" + ENC + "&server=1.2.3.4&secret=" + SECRET);
+        assertEquals(URL, noPort.value);
+        assertNull(noPort.proxy);
+        // A list that is not valid is still a list link: the app says so, it does not take it for a broken proxy.
+        assertTrue(ProxyListLink.isListLink("https://t.me/proxy?list=http%3A%2F%2Fa.b%2Fl" + carried));
+        assertNull(ProxyListLink.parse("https://t.me/proxy?list=http%3A%2F%2Fa.b%2Fl" + carried));
+        // The v2.5 form, without a server, is still read (the build of message 130 shared it), but never made.
+        ProxyListLink old = ProxyListLink.parse("https://t.me/proxy?list=" + ENC + "&name=Top");
+        assertEquals(URL, old.value);
+        assertNull(old.proxy);
+        assertFalse(old.link().startsWith("https://"));
     }
 
     @Test public void whatTheUserPastes() {
         assertEquals(URL, ProxyListLink.fromText("  " + URL + " ").value);                    // an address
         assertEquals(URL, ProxyListLink.fromText("https://t.me/proxy?list=" + ENC).value);     // a list link
+        assertEquals(URL, ProxyListLink.fromText("https://t.me/proxy?list=" + ENC + "&server=1.2.3.4&port=443&secret=" + SECRET).value);
         assertEquals(URL, ProxyListLink.fromText("tg://proxy?server=1.2.3.4&port=443&secret=" + SECRET + "&list=" + ENC).value);
         assertNull(ProxyListLink.fromText("tg://proxy?server=1.2.3.4&port=443&secret=" + SECRET)); // a proxy alone
         assertEquals(ProxyListLink.Source.CHANNEL, ProxyListLink.fromText("https://t.me/Raydikalx").source);
@@ -167,15 +223,27 @@ public class ProxyListLinkTest {
     @Test public void cardLinksExampleFile() throws Exception {
         List<String> lines = Examples.lines("card-links.example.txt");
         int valid = 0, invalid = 0;
+        int carrying = 0;
         for (String line : lines) {
             if (line.isEmpty() || line.startsWith("#")) continue;
             assertTrue("each one is a list link: " + line, ProxyListLink.isListLink(line));
-            if (ProxyListLink.parse(line) != null) valid++; else invalid++;
-            assertNull("a list link is no proxy (it has no server)", ProxyLink.parse(line));
+            ProxyListLink l = ProxyListLink.parse(line);
+            if (l != null) valid++; else invalid++;
+            ProxyLink asProxy = ProxyLink.parse(line);
+            if (l != null && l.proxy != null) {
+                carrying++;
+                assertTrue("shared with https, which clients without lists open as its proxy", line.startsWith("https://t.me/proxy?list="));
+                assertEquals(l.proxy.identity(), asProxy.identity());
+                assertNull("the name is the list's", asProxy.name);
+                assertEquals(line, l.link());
+            } else {
+                assertNull("without a server it is no proxy", asProxy);
+            }
         }
-        assertEquals(3, valid);
+        assertEquals(4, valid);
         assertEquals(1, invalid);
-        assertNotNull(ProxyListLink.parse(lines.get(1)).name);
+        assertEquals(1, carrying);
+        assertEquals("Raydikalx Top 100", ProxyListLink.parse(lines.get(1)).name);
         assertEquals("Raydikalx", ProxyListLink.parse(lines.get(1)).join);
     }
 }

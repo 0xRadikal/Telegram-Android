@@ -22,6 +22,7 @@ import org.telegram.utils.proxy.lists.ProxyHealth;
 import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.ProxyListCard;
 import org.telegram.utils.proxy.lists.ProxyListLink;
+import org.telegram.utils.proxy.lists.QueryParams;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.Bulletin;
 
@@ -1044,10 +1045,14 @@ public final class ProxyListsController {
         }
     }
 
-    /** The proxy's link with its name (SPEC §2: the `name` query parameter), for Share and Copy. */
+    /**
+     * The proxy's link with its name (SPEC §2: the `name` query parameter), for Share and Copy. Encoded as SPEC §2 rule
+     * 1 says (QueryParams.encode): Uri.encode keeps ' ( ) ! * as they are, which end a pasted link or are dropped from
+     * the end of a link Telegram finds in a message (REVIEW R178).
+     */
     public static String linkWithName(SharedConfig.ProxyInfo info, String name) {
         final String link = info.settings.getLink();
-        return TextUtils.isEmpty(name) ? link : link + (link.indexOf('?') >= 0 ? "&" : "?") + "name=" + Uri.encode(name);
+        return TextUtils.isEmpty(name) ? link : link + (link.indexOf('?') >= 0 ? "&" : "?") + "name=" + QueryParams.encode(name);
     }
 
     /** SPEC §5.7: only an open list with a public URL is shared by reference; never a personal or private one. */
@@ -1073,19 +1078,52 @@ public final class ProxyListsController {
         final StringBuilder b = new StringBuilder(info.settings.getLink());
         String channel = null;
         if (canShareListReference(l)) {
-            b.append(b.indexOf("?") >= 0 ? '&' : '?').append("list=").append(Uri.encode(l.sourceValue));
+            b.append(b.indexOf("?") >= 0 ? '&' : '?').append("list=").append(QueryParams.encode(l.sourceValue));
             if (CuratorCheck.shown(l) == CuratorCheck.Shown.VERIFIED) {
                 channel = l.providerChannel;
             }
         }
         final String name = displayName(info, listId);
         if (!TextUtils.isEmpty(name)) {
-            b.append(b.indexOf("?") >= 0 ? '&' : '?').append("name=").append(Uri.encode(name));
+            b.append(b.indexOf("?") >= 0 ? '&' : '?').append("name=").append(QueryParams.encode(name)); // R178
         }
         if (channel != null) {
             b.append('&').append("channel=").append(channel);
         }
         return b.toString();
+    }
+
+    /**
+     * The list's own link, for Share List Link (SPEC §3, REVIEW R177): Telegram's proxy link that starts with the list,
+     * then its title, then one of its proxies, https://t.me/proxy?list=…&name=…&server=…&port=…&secret=…. Clients
+     * without lists open that proxy; without it they would open t.me/proxy as the username "proxy", a person's. With no
+     * proxy to carry, the link is tg://proxy?list=…&name=…, which no client opens as a username. Null if the list may
+     * not be shared by its address (§5.7).
+     */
+    public static String listShareLink(ListsState.ListInfo l) {
+        if (!canShareListReference(l)) {
+            return null;
+        }
+        final String title = displayTitle(l);
+        final ProxyListLink link = ProxyListLink.ofUrl(l.sourceValue, TextUtils.isEmpty(title) ? null : title);
+        return link == null ? null : link.withProxy(proxyToCarry(l.id)).link();
+    }
+
+    /**
+     * The proxy a list's link carries (R177): the first MTProxy, in the list's own order (the curator's), whose last
+     * check answered, so that the link is the same for everyone while that proxy works. Null if none answered.
+     */
+    static ProxyLink proxyToCarry(String listId) {
+        for (SharedConfig.ProxyInfo info : members(listId)) {
+            if (info.settings == null || info.settings.getType() != ProxySettings.Type.MTPROTO || !info.available || info.ping <= 0) {
+                continue;
+            }
+            final ProxyLink p = ProxyLink.parse(info.settings.getLink());
+            if (p != null && p.type == ProxyLink.Type.MTPROTO && !TextUtils.isEmpty(p.secret)) {
+                return p;
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ lists of one's own (H8, PLAN §3.6)
@@ -1827,6 +1865,15 @@ public final class ProxyListsController {
 
     private static void bulletin(int type, String text) {
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, type, text);
+    }
+
+    /**
+     * REVIEW R180: a link with a proxy's fields that is not a valid proxy (a server without a port, an empty server).
+     * Said here, as Telegram Desktop does ("The proxy link is invalid."), instead of opening the path as a username:
+     * t.me/proxy is the username of a person (R177), and t.me/webproxy of someone's channel.
+     */
+    public static void showInvalidProxyLink() {
+        bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyLinkInvalid));
     }
 
     // ------------------------------------------------------------------ list link (M2: plain dialogs; M4 brings the sheet)

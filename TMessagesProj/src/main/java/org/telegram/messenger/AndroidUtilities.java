@@ -4730,6 +4730,12 @@ public class AndroidUtilities {
                             named != null ? named.list : null); // M5: the list it came from (SPEC §2)
                     return true;
                 }
+                // REVIEW R180: a proxy link that is not valid (a server without a port, an empty server) says so, as
+                // Telegram Desktop does. Otherwise the path would be opened as a username: "proxy" is a person's (R177).
+                if (ProxyLink.hasProxyFields(link)) {
+                    if (invoked) ProxyListsController.showInvalidProxyLink();
+                    return true;
+                }
             }
         } catch (Exception ignore) {
 

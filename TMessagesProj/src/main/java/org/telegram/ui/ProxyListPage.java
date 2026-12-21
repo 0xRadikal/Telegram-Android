@@ -11,7 +11,6 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
-import android.net.Uri;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextPaint;
@@ -61,7 +60,6 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.CuratorCheck;
 import org.telegram.utils.proxy.lists.ListsState;
-import org.telegram.utils.proxy.lists.ProxyListLink;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -561,13 +559,12 @@ public class ProxyListPage extends FrameLayout {
     }
 
     /**
-     * The list's link (SPEC §3), with its name, for others to add the same list: Telegram's proxy link carrying the
-     * list, https://t.me/proxy?list=… (REVIEW R176: not a t.me path of its own, which would be someone's username).
+     * The list's link (SPEC §3), with its name, for others to add the same list: Telegram's proxy link that starts with
+     * the list and carries one of its proxies, https://t.me/proxy?list=…&name=…&server=… (REVIEW R177), made when it is
+     * shared, so that it carries a proxy that answered then. Null if the list may not be shared by its address.
      */
     public static String listLink(ListsState.ListInfo l) {
-        final String title = ProxyListsController.displayTitle(l);
-        final ProxyListLink link = ProxyListLink.ofUrl(l.sourceValue, TextUtils.isEmpty(title) ? null : title);
-        return link != null ? link.link(true) : "https://t.me/proxy?list=" + Uri.encode(l.sourceValue);
+        return ProxyListsController.listShareLink(l);
     }
 
     /** Share: the list's link when it may be shared, and the proxies that answered their last check. */
@@ -581,13 +578,18 @@ public class ProxyListPage extends FrameLayout {
                 working.add(info);
             }
         }
-        final boolean link = canShareLink(l);
+        final boolean link = canShareLink(l) && listLink(l) != null;
         if (!link) {
             shareWorking(fragment, l, working);
             return;
         }
         ItemOptions.makeOptions(fragment, anchor)
-                .add(R.drawable.msg_link, getString(R.string.ProxyListShareLink), () -> shareText(fragment, listLink(l), getString(R.string.ShareLink)))
+                .add(R.drawable.msg_link, getString(R.string.ProxyListShareLink), () -> {
+                    final String text = listLink(l); // now: it carries a proxy that answered by the time of the tap
+                    if (text != null) {
+                        shareText(fragment, text, getString(R.string.ShareLink));
+                    }
+                })
                 .addIf(!working.isEmpty(), R.drawable.msg_share, LocaleController.formatString(R.string.ProxyListShareWorking, working.size()),
                         () -> shareWorking(fragment, l, working))
                 .show();

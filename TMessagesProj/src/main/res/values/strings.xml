@@ -12141,6 +12141,7 @@
     <string name="ProxyListAdded">%1$s added. Proxies: %2$d</string>
     <string name="ProxyListAlreadyAdded">%1$s is already in your lists.</string>
     <string name="ProxyListInvalidLink">This proxy list link is not valid.</string>
+    <string name="ProxyLinkInvalid">This proxy link is not valid.</string>
     <string name="ProxyListChannelNotYet">Channel lists are not supported in this version yet.</string>
     <string name="ProxyListErrorTooLarge">List is too large</string>
     <string name="ProxyListErrorNotAList">This doesn\'t look like a proxy list</string>

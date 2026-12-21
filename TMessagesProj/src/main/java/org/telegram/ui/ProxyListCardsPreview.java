@@ -29,6 +29,7 @@ import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyListCard;
+import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.ProxyListLink;
 import org.telegram.utils.proxy.lists.QueryParams;
 
@@ -178,14 +179,18 @@ public class ProxyListCardsPreview extends BaseFragment implements NotificationC
         mc.putChat(channel(CHANNEL_ID, "Raydikalx", "Raydikalx", true), true);
         mc.putChat(channel(GROUP_ID, "Proxy chat", "ProxyChatGroup", false), true);
         final ProxyListLink curated = ProxyListLink.ofUrl(listUrl, null);
-        final String named = ProxyListLink.ofUrl(listUrl, "Curated test").link(true);
+        // The link Share List Link makes (SPEC §3, REVIEW R177): the list first, its title, then one of its proxies (here
+        // the test list's first one, made up and dead), which clients without lists open.
+        final String named = ProxyListLink.ofUrl(listUrl, "Curated test")
+                .withProxy(ProxyLink.parse("tg://proxy?server=c1.dead.invalid&port=443&secret=dd000000000000000000000000000000c1")).link();
         messages.clear();
         // 1. A channel post with the link in its text: a card, posted by @Raydikalx.
         messages.add(post(1, channelPeer(CHANNEL_ID), "New list, tested every hour: " + named, null));
         // 2. A bot's post with a tg://proxy?list= URL button: a card and the button.
-        messages.add(post(2, channelPeer(CHANNEL_ID), "📡 Raydikalx Fast", curated.link(false)));
-        // 3. A forward from the channel in a private chat, link without a name: titled by the host, posted by @Raydikalx.
-        final TLRPC.Message fwd = message(3, userPeer(), "From the channel: " + curated.link(true), null);
+        messages.add(post(2, channelPeer(CHANNEL_ID), "📡 Raydikalx Fast", curated.tgLink()));
+        // 3. A forward from the channel in a private chat, in the v2.5 form (no proxy, no name; the build of message 130
+        // shared it, and it is still read, never made): titled by the host, posted by @Raydikalx.
+        final TLRPC.Message fwd = message(3, userPeer(), "From the channel: https://t.me/proxy?list=" + QueryParams.encode(listUrl), null);
         fwd.fwd_from = new TLRPC.TL_messageFwdHeader();
         fwd.fwd_from.from_id = channelPeer(CHANNEL_ID);
         fwd.fwd_from.date = fwd.date;
@@ -199,7 +204,7 @@ public class ProxyListCardsPreview extends BaseFragment implements NotificationC
             if ("url".equals(l.sourceType) && !listUrl.equals(l.sourceValue)) {
                 final ProxyListLink yours = ProxyListLink.ofUrl(l.sourceValue, ProxyListsController.displayTitle(l));
                 if (yours != null) {
-                    messages.add(post(5, channelPeer(CHANNEL_ID), "Already yours: " + yours.link(true), null));
+                    messages.add(post(5, channelPeer(CHANNEL_ID), "Already yours: " + yours.link(), null));
                 }
                 break;
             }
@@ -211,7 +216,8 @@ public class ProxyListCardsPreview extends BaseFragment implements NotificationC
         messages.add(post(7, channelPeer(CHANNEL_ID), "Read more: https://example.com/about", null));
         // 8. REVIEW R176: the withdrawn form is the link of @proxylist, a username someone bought: no card.
         messages.add(post(8, channelPeer(CHANNEL_ID), "Old form: https://t.me/proxylist?url=" + QueryParams.encode(listUrl), null));
-        // 9. One proxy that names its list: a proxy, not a list, so no card (its sheet offers the whole list).
+        // 9. One proxy that names its list (its server first): a proxy, not a list, so no card (its sheet offers the
+        // whole list).
         messages.add(post(9, channelPeer(CHANNEL_ID), "One proxy: https://t.me/proxy?server=c1.dead.invalid&port=443"
                 + "&secret=dd000000000000000000000000000000c1&list=" + QueryParams.encode(listUrl), null));
     }
