@@ -4402,13 +4402,19 @@ def iran_rules(tg_action, proxy_ips, seed, spread):
     (Rightel, Irancell); GitHub raw mostly works. Proxies get a spread of the DPI behaviours reported for Iran (net4people,
     MTProxy issue 35): blocked by address (time out, or refused), cut after the first bytes (silence, or a reset),
     throttled, or untouched."""
-    return [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': tg_action, 'hang_s': 600},
+    return [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': tg_action, 'hang_s': HANG_S},
             {'id': 'proxies', 'hosts': proxy_ips, 'buckets': {'seed': seed, 'spread': spread}}]
+
+
+# A connection the lab never answers is answered "refused" after this long. The app's own connect timeouts come first,
+# so it still sees a time-out; but the emulator keeps a pending proxy connection until then, and with 600 s it held 238
+# of them in run 50791394287, when Android's Wi-Fi stopped resolving names and Telegram's own connections stopped.
+HANG_S = 20
 
 
 IRAN_SPREAD = [
     {'weight': 30, 'label': 'works', 'action': 'direct'},
-    {'weight': 20, 'label': 'ip-timeout', 'action': 'hang', 'hang_s': 600},
+    {'weight': 20, 'label': 'ip-timeout', 'action': 'hang', 'hang_s': 20},
     {'weight': 10, 'label': 'ip-refused', 'action': 'refuse'},
     {'weight': 15, 'label': 'dpi-silence', 'action': 'direct', 'stall_after': 1},
     {'weight': 10, 'label': 'dpi-reset', 'action': 'direct', 'reset_after': 1},
@@ -4563,8 +4569,8 @@ def scenario_iranlike(state, lc):
     r['connected_after_switch_ms'] = (c - t_cut) if c else None
     screenshot('ir-07-after-cut')
     # (5) everything blocked for 3 minutes
-    netlab('/profile', {'name': 'iran-total', 'rules': [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': tg_action, 'hang_s': 600},
-                                                        {'id': 'proxies', 'hosts': ips, 'action': 'hang', 'hang_s': 600}]})
+    netlab('/profile', {'name': 'iran-total', 'rules': [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': tg_action, 'hang_s': HANG_S},
+                                                        {'id': 'proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
     netlab('/kill', {})
     _, since2 = lab_since(10 ** 9)
     t_total = time.time()
@@ -4602,8 +4608,12 @@ def scenario_trickle(state, lc):
         return state
     r['proxy_screen'] = ensure_proxy_screen()
     netlab('/profile', {'name': 'github-trickle', 'rules': [
-        {'id': 'github-raw', 'cidr': ['185.199.108.0/22'], 'ports': [443], 'action': 'direct',
+        {'id': 'github-raw', 'sni': [r'raw\.githubusercontent\.com'], 'action': 'direct',
          'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]})
+    # Rules apply to new connections: the app keeps a GitHub connection alive between downloads (run 50795437335 loaded
+    # the sheet in 17 s through one opened before the rule), so the open ones are reset first.
+    netlab('/kill', {})
+    time.sleep(5)
     _, since = lab_since(10 ** 9)
     # (1) a new list's sheet
     new_list = PERF_BASE + 'perf-1.txt'
@@ -4642,7 +4652,7 @@ def scenario_trickle(state, lc):
     r['second_tap_says'] = seen_soon(lambda x: 'already running' in x, 5)
     screenshot('tr-02-update-waiting')
     conns, _ = lab_since(since)
-    r['github_conns'] = [(c['host'], c['up'], c['down'], c['end'], c['dur_ms']) for c in conns if (c['host'] or '').startswith('185.199.')][:6]
+    r['github_conns'] = [(c['host'], c['up'], c['down'], c['end'], c['dur_ms']) for c in conns if (c.get('sni') or '').endswith('githubusercontent.com')][:6]
     # (4) the network resets the slow connection
     netlab('/profile', {'name': 'pass'})
     t_kill = time.time()
@@ -4664,12 +4674,26 @@ def scenario_trickle(state, lc):
     return dump_state(read_prefs()[1], 'trickle-end')
 
 
+def app_in_front():
+    return PKG in shell('dumpsys activity activities | grep -m1 mResumedActivity')
+
+
 def ensure_proxy_screen():
-    """Proxy Settings on screen: from wherever the run is (the login screen after setup, a sheet), Back until the login
-    screen's proxy button shows, then the button (run 50785312405: trickle tapped Update on the login screen)."""
-    for _ in range(4):
-        if 'Proxy Settings' in texts_now():
+    """Proxy Settings on screen, from wherever the run is: the intro (after a restart before login), the login screen
+    (its proxy button), a sheet (Back). Never Back at the app's root: run 50795437335 left Telegram for the launcher
+    that way, and the rest of its scenario ran with the app in the background."""
+    for _ in range(6):
+        if not app_in_front():
+            shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+            time.sleep(3)
+            continue
+        texts = texts_now()
+        if 'Proxy Settings' in texts:
             return True
+        if 'Start Messaging' in texts:
+            tap_label('Start Messaging', attempts=2)
+            time.sleep(4)
+            continue
         if proxy_button_present():
             open_proxy_screen()
             time.sleep(2.5)
@@ -4884,6 +4908,12 @@ def main():
         if SCENARIOS == ['r24']:
             scenario_r24(lc_holder)
             return
+        if NETLAB:
+            # One path through the lab: the mobile network. Android dropped the emulator's Wi-Fi mid-run twice (its DNS
+            # stopped answering), and the switch to mobile data became part of the test. Both paths go through the lab.
+            shell('svc wifi disable')
+            time.sleep(4)
+            RESULTS['netlab_network'] = shell('dumpsys connectivity | grep -m3 -E "Active default network|NetworkAgentInfo"')[:400]
         lc = setup(lc_holder)
         state = add_list()
         if state is None:
