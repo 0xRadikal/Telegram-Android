@@ -733,6 +733,16 @@ def swipe_up():
     time.sleep(1.5)
 
 
+def swipe_up_small():
+    """A short, slow swipe (a quarter of the screen): every bubble of the card preview is wholly on screen in some dump.
+    Run 50759631316: one swipe_up (more than half the screen, with its fling) went from the forward's bubble cut at the
+    bottom to the same bubble cut at the top, after R177's longer list links made the posts above it taller. The
+    screenshots showed its card (ADD PROXY LIST); the driver never saw the bubble whole."""
+    w, h = SCREEN
+    shell(f'input swipe {w // 2} {int(h * 0.7)} {w // 2} {int(h * 0.45)} 1200')
+    time.sleep(1.2)
+
+
 def texts_now():
     return ui_texts(ui_nodes())
 
@@ -3934,13 +3944,13 @@ def scenario_m5cards(state, lc):
     def places(ns):
         return sorted(n['b'] for n in sized(ns) if n['cls'] != 'android.widget.Button'
                       and any(w in (n['desc'] or n['text'] or '') for _, w in CARD_POSTS))
-    for i in range(6):
+    for i in range(16):
         for post, (text, _) in card_cells(nodes, at_end, at_start=(i == 0)).items():  # it opens at its start
             seen.setdefault(post, text)
         if len(seen) == len(CARD_POSTS):
             break
         before = places(nodes)
-        swipe_up()
+        swipe_up_small()
         nodes = ui_nodes()
         at_end = places(nodes) == before  # the list did not move: its end is on screen
         if i == 0:
