@@ -39,7 +39,8 @@ import java.util.UUID;
 
 /**
  * Proxy Lists (SPEC §5): adding URL lists, refreshing them in the foreground, and merging them into
- * SharedConfig.proxyList. Network and parsing run on a dedicated queue; every change to the proxy collection
+ * SharedConfig.proxyList. Network and parsing run on two dedicated queues, one for background refreshes and one for what
+ * the user waits for (R184); every change to the proxy collection
  * happens on the UI thread, in one step, and stale results are dropped by a per-list generation counter (§5.3).
  */
 public final class ProxyListsController {
@@ -147,6 +148,8 @@ public final class ProxyListsController {
     }
 
     private DispatchQueue queue;
+    /** What the user waits for: an add sheet's download, Add, Update Now (REVIEW R184). */
+    private DispatchQueue userQueue;
     private final Map<String, Integer> generations = new HashMap<>();
     /** The running download of each list (UI thread): a newer one, a removal or a closed sheet stops it (R182). */
     private final Map<String, ListFetcher.Cancel> downloads = new HashMap<>();
@@ -159,7 +162,18 @@ public final class ProxyListsController {
     private ProxyListsController() {
     }
 
-    private DispatchQueue queue() {
+    /**
+     * The thread a download runs on. What the user waits for never waits behind a background refresh (REVIEW R184): on
+     * the app's start every due list refreshes, one after another, and on a throttled link each may take its whole
+     * minute; a list link the user opened then loaded only after all of them.
+     */
+    private DispatchQueue queue(boolean userInitiated) {
+        if (userInitiated) {
+            if (userQueue == null) {
+                userQueue = new DispatchQueue("proxyListsUserQueue");
+            }
+            return userQueue;
+        }
         if (queue == null) {
             queue = new DispatchQueue("proxyListsQueue");
         }
@@ -611,7 +625,7 @@ public final class ProxyListsController {
         final String lastPrimaryChannel = l.providerChannel;
         final ListFetcher.Cancel cancel = new ListFetcher.Cancel();
         downloads.put(listId, cancel);
-        queue().postRunnable(() -> {
+        queue(userInitiated).postRunnable(() -> {
             final FetchResult result = fetchBlocking(url, etag, lastModified, personal, mirrors, lastPrimaryChannel, userInitiated, cancel);
             AndroidUtilities.runOnUIThread(() -> {
                 if (downloads.get(listId) == cancel) {
@@ -653,12 +667,16 @@ public final class ProxyListsController {
             FileLog.d("proxy lists: gave up after " + r.attempts + " attempts");
         }
         if (r.failure != null && !cancel.isCancelled() && FetchPolicy.mayTryMirror(personal, r.httpCode, mirrors.size())) {
+            // The mirrors share one more minute, as the primary's attempts do (REVIEW R183): with a minute each, a list
+            // with three mirrors kept a throttled download going for four.
+            final long mirrorsStarted = System.nanoTime();
             for (String mirror : mirrors) {
-                if (cancel.isCancelled()) {
+                final long limit = FetchPolicy.attemptLimitMs(sinceMs(mirrorsStarted));
+                if (cancel.isCancelled() || limit < 0) {
                     break;
                 }
                 try {
-                    final ListFetcher.Response response = ListFetcher.get(mirror, null, null, cancel);
+                    final ListFetcher.Response response = ListFetcher.get(mirror, null, null, cancel, limit);
                     if (response.code != 200) {
                         continue;
                     }
@@ -969,6 +987,12 @@ public final class ProxyListsController {
             }
             l.etag = r.etag;
             l.lastModified = r.lastModified;
+        } else {
+            // The list now holds the mirror's copy, which may lag behind the primary (§5.1). The primary's validators
+            // describe content the list no longer has: the next update asks the primary without them, or its 304 would
+            // keep the copy until the primary changed (REVIEW R185).
+            l.etag = null;
+            l.lastModified = null;
         }
         l.metaUpdateIntervalHours = meta.updateIntervalHours != null ? meta.updateIntervalHours : 0;
         l.lastUpdatedAt = System.currentTimeMillis();
