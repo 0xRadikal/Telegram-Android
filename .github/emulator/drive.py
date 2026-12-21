@@ -4839,10 +4839,17 @@ def test_all_and_wait(label, seconds=300, tag='testall'):
     Returns (state, seconds taken, checked, total)."""
     ensure_proxy_screen()
     tap_tab_scrolling(label)
-    page_to_top()
-    t0 = device_ms()
-    tap_label('Test All', attempts=2, exact=True)
+    tapped = None
+    for _ in range(7):   # from the end of a 100-row list, one page_to_top is not enough (run 50910221353: never tapped)
+        page_to_top()
+        t0 = device_ms()
+        tapped = tap_label('Test All', attempts=1, exact=True)
+        if tapped is not None:
+            break
     state, checked, total = {}, 0, 0
+    if tapped is None:
+        log('Test All was not found: no test')
+        return dump_state(read_prefs()[1], tag), 0, 0, -1
     while (device_ms() - t0) / 1000 < seconds:
         time.sleep(8)
         state = dump_state(read_prefs()[1], tag)
@@ -4995,9 +5002,9 @@ def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
             out[name]['alone_on_the_same_link'] = alone_checks(lc, lost)
         log('weaknet', name, out[name])
     r['networks'] = out
+    t = device_ms()   # before the reset: on a fast link the app is back before the clock could be read after it
     netlab('/profile', {'name': 'pass'})
     netlab('/kill', {})
-    t = device_ms()
     r['reconnected_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=90))
     r['anr'] = len(APP_ANRS)
     step(name_of_step, ok=r['anr'] == 0 and r['reconnected_ms'] is not None, **r)
@@ -5126,20 +5133,37 @@ def scenario_dnsfail(state, lc):
         out[name] = {'said': said, 's': round(time.time() - t), 'lastError': lst.get('lastError')}
         screenshot('dns-' + name)
     r['update'] = out
+    # The proxies that have a host name. Telegram resolves those itself: an HTTPS request to www.google.com/resolve
+    # first (1 s to connect, 2 s to read), then the system's resolver (ConnectionsManager.ResolveHostByNameTask).
     ips, servers, names = list_proxy_hosts(list_url())
     r['proxies_with_host_names'] = len(names)
-    if names:
-        netlab('/profile', {'name': 'dns-proxy-names', 'dns': [{'name': '|'.join(re.escape(n) for n in names), 'action': 'nxdomain'}]})
-        airplane(True)
+    nx = [{'name': '^(' + '|'.join(re.escape(n) for n in names) + r')\.?$', 'action': 'nxdomain'}] if names else []
+    doh = {'id': 'doh', 'sni': [r'^www\.google\.com$', r'^dns\.google(\.com)?$', r'cloudflare-dns\.com$'], 'action': 'hang'}
+    out2 = {}
+    for phase, rules in (('system-dns-fails', []), ('system-dns-fails-google-blocked', [doh])) if names else ():
+        netlab('/profile', {'name': phase, 'dns': nx, 'rules': rules})
+        shell(f'am force-stop {PKG}')   # Telegram keeps resolved names in memory for 5 minutes
+        airplane(True)                  # and Android's resolver keeps them too
         time.sleep(3)
         airplane(False)
         time.sleep(8)
-        st, secs, checked, total = test_all_and_wait(label, tag='dns-names')
-        v = app_verdicts(st)
-        named = {i: x[0] for i, x in v.items() if i.split('|')[1] in names}
-        r['named_proxies'] = {'available': list(named.values()).count('available'), 'total': len(named)}
-        dns = netlab('/dns?since=0')['entries']
-        r['doh_or_other_lookups'] = len([e for e in dns if 'dns.google' in e['name'] or 'cloudflare-dns' in e['name']])
+        netlab('/kill', {})
+        shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+        time.sleep(4)
+        ensure_proxy_screen()
+        t_host, t_dev = int(time.time() * 1000), device_ms()
+        st, secs, checked, total = test_all_and_wait(label, tag='dns-' + phase)
+        named = [v[0] for i, v in app_verdicts(st).items() if i.split('|')[1] in names]
+        other = [v[0] for i, v in app_verdicts(st).items() if i.split('|')[1] not in names]
+        dns = netlab('/dns?since=%d' % t_host)['entries']
+        out2[phase] = {'test_all_s': secs, 'checked': '%d/%d' % (checked, total),
+                       'named': {k: named.count(k) for k in sorted(set(named))},
+                       'addresses': {k: other.count(k) for k in sorted(set(other))},
+                       'checks': check_outcomes(lc, t_dev),
+                       'nxdomain_answers': len([e for e in dns if e.get('action') == 'nxdomain'])}
+        screenshot('dns-' + phase)
+        log('dnsfail', phase, out2[phase])
+    r['host_names'] = out2
     netlab('/profile', {'name': 'pass'})
     r['anr'] = len(APP_ANRS)
     step('dnsfail', ok=r['anr'] == 0, **r)
