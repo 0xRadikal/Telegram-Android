@@ -117,6 +117,28 @@ def classify(data):
 
 # ---------------------------------------------------------------- profiles
 
+class SharedLink:
+    """One direction of a slow link that every connection shares, as on EDGE or GPRS (round 20: `bps` limits each
+    connection alone, so 12 checks at once each got the whole rate). Bytes leave in the order they arrive, in small
+    pieces so connections take turns, at `bps` bytes per second."""
+    PIECE = 512
+
+    def __init__(self, bps):
+        self.bps = float(bps)
+        self.free_at = 0.0
+
+    async def send(self, writer, data, rec, key):
+        for i in range(0, len(data), self.PIECE):
+            piece = data[i:i + self.PIECE]
+            now = time.monotonic()
+            self.free_at = max(now, self.free_at) + len(piece) / self.bps
+            if self.free_at > now:
+                await asyncio.sleep(self.free_at - now)
+            writer.write(piece)
+            await writer.drain()
+            rec[key] += len(piece)
+
+
 class Profile:
     def __init__(self, d):
         self.raw = d
@@ -126,6 +148,8 @@ class Profile:
         self.dns = [(re.compile(x['name'], re.I), x) for x in d.get('dns', [])]
         self.flap = d.get('flap')
         self.flap_t0 = time.monotonic()
+        # {"down_bps": N, "up_bps": M}: the whole device's link, shared by every connection of this profile.
+        self.shared = {k: SharedLink(v) for k, v in (d.get('shared') or {}).items() if k in ('down_bps', 'up_bps') and v}
 
     @staticmethod
     def _compile(r):
@@ -273,6 +297,8 @@ class Lab:
             await self._refuse(writer, rec)
             return
         rule, spec = prof.decide(info, False)
+        if spec is not None and prof.shared:
+            spec = dict(spec, _shared_up=prof.shared.get('up_bps'), _shared_down=prof.shared.get('down_bps'))
         if rule != 'pending' and spec['action'] in ('refuse', 'hang'):
             rec['rule'], rec['action'] = rule, spec['action']
             if spec.get('bucket'):
@@ -301,6 +327,8 @@ class Lab:
             if spec['action'] in ('refuse', 'hang'):
                 late = True
                 spec = dict(spec, action='blackhole' if spec['action'] == 'hang' else 'reset_now')
+            if prof.shared:
+                spec = dict(spec, _shared_up=prof.shared.get('up_bps'), _shared_down=prof.shared.get('down_bps'))
         rec['rule'], rec['action'], rec['late'] = rule, spec['action'], late
         if spec.get('bucket'):
             rec['bucket'] = spec['bucket']
@@ -389,6 +417,7 @@ class Lab:
         stall_after = spec.get('stall_after')
         reset_after = spec.get('reset_after')
         trickle = spec.get('trickle') if not upward else None
+        link = spec.get('_shared_up' if upward else '_shared_down')
         last_due = 0.0
         key = 'up' if upward else 'down'
         pending = first
@@ -445,6 +474,9 @@ class Lab:
                         await writer.drain()
                         rec[key] += len(data[i:i + step])
                         await asyncio.sleep(every)
+                    continue
+                if link is not None:
+                    await link.send(writer, data, rec, key)
                     continue
                 if bps:
                     step = max(256, int(bps / 8))

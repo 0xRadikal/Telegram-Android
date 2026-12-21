@@ -4862,7 +4862,21 @@ def state_changes(lc, since):
     return [re.search(STATE_RX, line).group(0) for _, line in lc.lines_since(since, STATE_RX)]
 
 
-def scenario_weaknet(state, lc):
+# Round 20: EDGE and GPRS as the whole device's link, shared by every connection (the `bps` of WEAK_PROFILES limits each
+# connection alone, so 8 to 12 checks at once each got the whole rate; run 50854938123 measured that model).
+SHARED_PROFILES = [
+    ('edge-shared', {'default': {'action': 'direct', 'delay_ms': 150}, 'shared': {'down_bps': 6000, 'up_bps': 3000}}),
+    ('gprs-shared', {'default': {'action': 'direct', 'delay_ms': 400, 'jitter_ms': 200}, 'shared': {'down_bps': 3500, 'up_bps': 1500}}),
+    ('poor-2g-shared', {'default': {'action': 'direct', 'delay_ms': 600, 'jitter_ms': 300}, 'shared': {'down_bps': 1500, 'up_bps': 800}}),
+]
+
+
+def scenario_weakshared(state, lc):
+    """The weak networks again, as one link that all connections share (SHARED_PROFILES)."""
+    return scenario_weaknet(state, lc, SHARED_PROFILES, 'weakshared')
+
+
+def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
     """Weak, slow and broken networks, every connection of the device through the lab, with the list of 100 and a proxy
     in use. For each network: Test All (how long, and how many answer, against the clean run's sweep), Telegram's
     connection through the proxy in use (state changes), and Auto-switch's moves (on, at its shortest timeout).
@@ -4870,7 +4884,7 @@ def scenario_weaknet(state, lc):
     dying-links: every connection is cut 3 to 12 s after it starts; flap: 20 s up, 10 s down."""
     r = {}
     if not NETLAB:
-        step('weaknet', ok=False, error='NETLAB is not 1')
+        step(name_of_step, ok=False, error='NETLAB is not 1')
         return state
     label = 'Raydikalx Top 100'
     clean = verdict_counts(dump_state(read_prefs()[1], 'wn-clean'))
@@ -4882,7 +4896,7 @@ def scenario_weaknet(state, lc):
     wait_connected(lc, t_re, timeout=60)
     time.sleep(3)
     ensure_proxy_screen()
-    profiles = [
+    profiles = profiles or [
         ('satellite', {'default': {'action': 'direct', 'delay_ms': 700, 'jitter_ms': 300}}),
         ('edge', {'default': {'action': 'direct', 'bps': 6000, 'delay_ms': 150}}),
         ('gprs', {'default': {'action': 'direct', 'bps': 3500, 'delay_ms': 400, 'jitter_ms': 200}}),
@@ -4912,8 +4926,8 @@ def scenario_weaknet(state, lc):
     t = device_ms()
     r['reconnected_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=90))
     r['anr'] = len(APP_ANRS)
-    step('weaknet', ok=r['anr'] == 0 and r['reconnected_ms'] is not None, **r)
-    return dump_state(read_prefs()[1], 'weaknet-end')
+    step(name_of_step, ok=r['anr'] == 0 and r['reconnected_ms'] is not None, **r)
+    return dump_state(read_prefs()[1], name_of_step + '-end')
 
 
 MIRRORED = PERF_BASE + 'mirrored.txt'   # two mirrors: one.txt on cdn.jsdelivr.net and on fastly.jsdelivr.net
@@ -5201,6 +5215,8 @@ def main():
             state = scenario_iranlike(state, lc)
         if 'weaknet' in SCENARIOS:
             state = scenario_weaknet(state, lc)
+        if 'weakshared' in SCENARIOS:
+            state = scenario_weakshared(state, lc)
         if 'mirrors' in SCENARIOS:
             state = scenario_mirrors(state, lc)
         if 'dnsfail' in SCENARIOS:
