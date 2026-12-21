@@ -188,6 +188,17 @@ public class FetchPolicyTest {
         assertTrue(FetchPolicy.isDue(now, now - 7 * H, now - 20 * M, 1, 6, now + 3 * 24 * H));
     }
 
+    @Test public void aUserStartedDownloadsAttemptsShareOneMinute() {
+        // REVIEW R183: three attempts of a minute each kept a sheet on a throttled link loading for three minutes.
+        assertEquals(60_000, FetchPolicy.attemptLimitMs(0));
+        assertEquals(60_000, FetchPolicy.attemptLimitMs(-5));          // a clock that went back counts as none spent
+        assertEquals(11_000, FetchPolicy.attemptLimitMs(47_000 + 2_000)); // run 7: an attempt ended at 47 s, a 2 s wait
+        assertEquals(10_000, FetchPolicy.attemptLimitMs(50_000));      // exactly the least worth an attempt
+        assertEquals(-1, FetchPolicy.attemptLimitMs(50_001));
+        assertEquals(-1, FetchPolicy.attemptLimitMs(60_000));
+        assertEquals(-1, FetchPolicy.attemptLimitMs(3_600_000));
+    }
+
     @Test public void aWholeDownloadIsLimitedToAMinute() {
         // REVIEW R182: the per-read timeouts never end a trickle; one download, redirects included, gets a minute.
         assertEquals(60_000, FetchPolicy.TOTAL_TIMEOUT_MS);

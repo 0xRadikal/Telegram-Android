@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -16,6 +17,9 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.After;
 import org.junit.Before;
@@ -77,6 +81,10 @@ public class ListFetcherTest {
     @After
     public void stop() throws IOException {
         if (original != null) ListFetcher.opener = original;
+        synchronized (stubborn) {
+            for (Stubborn s : stubborn) s.reallyDisconnect();
+            stubborn.clear();
+        }
         if (server != null) server.close();
     }
 
@@ -88,10 +96,130 @@ public class ListFetcherTest {
         }
     }
 
+    /**
+     * The head of every trickling answer. Connection: close, or the JDK keeps the connection alive, and a disconnect()
+     * hands the stream to its keep-alive cleaner, which then holds the stream's lock while it reads the rest of the
+     * trickle: a close() behind it waited until JUnit's 20 s timeout (a thread dump, 2026-12-21; under load, 2 runs in a
+     * few dozen). Android's HttpURLConnection has no such cleaner; aCancelledDownloadNeverWaitsForItsStreamToClose
+     * covers a stack whose close() blocks.
+     */
+    private static final byte[] TRICKLE_HEAD =
+            "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+
+    /** A body of 100,000 bytes, a byte every 100 ms: each read gets data long before the 15 s read timeout. */
+    private void startTrickle() throws IOException {
+        start(out -> {
+            out.write(TRICKLE_HEAD);
+            out.flush();
+            trickle(out, new byte[100000], 100);
+        });
+    }
+
+    private static ListFetcher.Cancel cancelIn(long ms) {
+        final ListFetcher.Cancel cancel = new ListFetcher.Cancel();
+        final Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(ms);
+            } catch (InterruptedException ignore) {
+            }
+            cancel.cancel();
+        });
+        t.setDaemon(true);
+        t.start();
+        return cancel;
+    }
+
+    private final List<Stubborn> stubborn = new ArrayList<>();
+
+    /** From now on the fetcher gets connections whose disconnect() behaves as {@code mode} says. */
+    private void wrap(Stubborn.Mode mode) {
+        final ListFetcher.Opener local = ListFetcher.opener;
+        ListFetcher.opener = new ListFetcher.Opener() {
+            @Override
+            public HttpURLConnection open(URL url) throws IOException {
+                final Stubborn s = new Stubborn(local.open(url), mode);
+                synchronized (stubborn) {
+                    stubborn.add(s);
+                }
+                return s;
+            }
+        };
+    }
+
+    /**
+     * An HTTP stack whose disconnect() does not end a read in progress: KEEPS_READING, the read goes on getting bytes;
+     * ENDS_AS_EOF, the read in progress and every later one return -1, a normal end of the body; CLOSE_BLOCKS, reads go
+     * on and, once disconnected, the body stream's close() waits 30 s (the JDK's, behind its keep-alive cleaner). The
+     * real connection is closed only by the test's cleanup.
+     */
+    static final class Stubborn extends HttpURLConnection {
+        enum Mode { KEEPS_READING, ENDS_AS_EOF, CLOSE_BLOCKS }
+
+        private final HttpURLConnection real;
+        private final Mode mode;
+        private volatile boolean disconnected;
+
+        Stubborn(HttpURLConnection real, Mode mode) {
+            super(real.getURL());
+            this.real = real;
+            this.mode = mode;
+        }
+
+        @Override public void setInstanceFollowRedirects(boolean follow) { real.setInstanceFollowRedirects(follow); }
+        @Override public void setConnectTimeout(int ms) { real.setConnectTimeout(ms); }
+        @Override public void setReadTimeout(int ms) { real.setReadTimeout(ms); }
+        @Override public void setUseCaches(boolean use) { real.setUseCaches(use); }
+        @Override public void setRequestProperty(String key, String value) { real.setRequestProperty(key, value); }
+        @Override public void connect() throws IOException { real.connect(); }
+        @Override public boolean usingProxy() { return false; }
+        @Override public int getResponseCode() throws IOException { return real.getResponseCode(); }
+        @Override public String getHeaderField(String name) { return real.getHeaderField(name); }
+        @Override public Map<String, List<String>> getHeaderFields() { return real.getHeaderFields(); }
+        @Override public String getContentEncoding() { return real.getContentEncoding(); }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            return new FilterInputStream(real.getInputStream()) {
+                @Override
+                public int read() throws IOException {
+                    final int b = super.read();
+                    return disconnected && mode == Mode.ENDS_AS_EOF ? -1 : b;
+                }
+
+                @Override
+                public int read(byte[] buf, int off, int len) throws IOException {
+                    final int n = super.read(buf, off, len);
+                    return disconnected && mode == Mode.ENDS_AS_EOF ? -1 : n;
+                }
+
+                @Override
+                public void close() throws IOException {
+                    if (disconnected && mode == Mode.CLOSE_BLOCKS) {
+                        try {
+                            Thread.sleep(30_000);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    super.close();
+                }
+            };
+        }
+
+        @Override
+        public void disconnect() {
+            disconnected = true;
+        }
+
+        void reallyDisconnect() {
+            real.disconnect();
+        }
+    }
+
     @Test(timeout = 20_000)
     public void aBodyThatTricklesEndsAtTheOverallLimit() throws Exception {
         start(out -> {
-            out.write("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.write(TRICKLE_HEAD);
             out.flush();
             trickle(out, new byte[100000], 100);  // a byte every 100 ms: each read gets data long before 15 s
         });
@@ -123,7 +251,7 @@ public class ListFetcherTest {
     @Test(timeout = 20_000)
     public void cancelEndsADownloadAtOnce() throws Exception {
         start(out -> {
-            out.write("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.write(TRICKLE_HEAD);
             out.flush();
             trickle(out, new byte[100000], 100);
         });
@@ -148,6 +276,93 @@ public class ListFetcherTest {
     }
 
     @Test(timeout = 20_000)
+    public void cancelEndsAWaitForTheStatusLine() throws Exception {
+        // The server says nothing at all: no read returns, so only closing the connection ends the wait (else 15 s).
+        start(out -> Thread.sleep(20_000));
+        final ListFetcher.Cancel cancel = cancelIn(500);
+        long t0 = System.nanoTime();
+        try {
+            ListFetcher.get("https://lists.example/a.txt", null, null, cancel, 60_000);
+            fail("a cancelled download must not go on");
+        } catch (InterruptedIOException e) {
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertTrue("ended at the cancel: " + ms + " ms", ms < 3000);
+            assertTrue("a cancel is not a time-out", !(e instanceof SocketTimeoutException));
+        }
+    }
+
+    @Test(timeout = 20_000)
+    public void cancelEndsATrickleWhereClosingDoesNotStopTheRead() throws Exception {
+        // As on CI's JVM (build 50801964748): the connection's disconnect() does not end a read that keeps getting bytes.
+        startTrickle();
+        wrap(Stubborn.Mode.KEEPS_READING);
+        final ListFetcher.Cancel cancel = cancelIn(500);
+        long t0 = System.nanoTime();
+        try {
+            ListFetcher.get("https://lists.example/a.txt", null, null, cancel, 60_000);
+            fail("a cancelled download must not go on");
+        } catch (InterruptedIOException e) {
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertTrue("ended at the cancel: " + ms + " ms", ms < 3000);
+        }
+    }
+
+    @Test(timeout = 20_000)
+    public void aCancelledDownloadNeverReturnsPartOfTheList() throws Exception {
+        // A stack where the closed connection reads as a normal end: the part read so far is not a list.
+        startTrickle();
+        wrap(Stubborn.Mode.ENDS_AS_EOF);
+        final ListFetcher.Cancel cancel = cancelIn(500);
+        try {
+            ListFetcher.Response r = ListFetcher.get("https://lists.example/a.txt", null, null, cancel, 60_000);
+            fail("returned " + (r.body == null ? "no body" : r.body.length + " bytes") + " of a cancelled download");
+        } catch (InterruptedIOException e) {
+            assertTrue("a cancel is not a time-out", !(e instanceof SocketTimeoutException));
+        }
+    }
+
+    @Test(timeout = 20_000)
+    public void aDownloadOverTheLimitNeverReturnsPartOfTheList() throws Exception {
+        startTrickle();
+        wrap(Stubborn.Mode.ENDS_AS_EOF);
+        try {
+            ListFetcher.Response r = ListFetcher.get("https://lists.example/a.txt", null, null, null, 1500);
+            fail("returned " + (r.body == null ? "no body" : r.body.length + " bytes") + " of a download over its limit");
+        } catch (SocketTimeoutException e) {
+            assertEquals(FetchPolicy.NetworkKind.TIMEOUT, FetchPolicy.classify(e));
+        }
+    }
+
+    @Test(timeout = 20_000)
+    public void aCancelledDownloadNeverWaitsForItsStreamToClose() throws Exception {
+        startTrickle();
+        wrap(Stubborn.Mode.CLOSE_BLOCKS);
+        final ListFetcher.Cancel cancel = cancelIn(500);
+        long t0 = System.nanoTime();
+        try {
+            ListFetcher.get("https://lists.example/a.txt", null, null, cancel, 60_000);
+            fail("a cancelled download must not go on");
+        } catch (InterruptedIOException e) {
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertTrue("ended at the cancel, not after its stream's close: " + ms + " ms", ms < 3000);
+        }
+    }
+
+    @Test(timeout = 20_000)
+    public void aDownloadOverTheLimitNeverWaitsForItsStreamToClose() throws Exception {
+        startTrickle();
+        wrap(Stubborn.Mode.CLOSE_BLOCKS);
+        long t0 = System.nanoTime();
+        try {
+            ListFetcher.get("https://lists.example/a.txt", null, null, null, 1500);
+            fail("a download over its limit must not go on");
+        } catch (SocketTimeoutException e) {
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertTrue("ended at the limit, not after its stream's close: " + ms + " ms", ms < 4000);
+        }
+    }
+
+    @Test(timeout = 20_000)
     public void aCancelBeforeTheStartOpensNothing() throws Exception {
         start(out -> { });
         ListFetcher.Cancel cancel = new ListFetcher.Cancel();
@@ -157,6 +372,18 @@ public class ListFetcherTest {
             fail("cancelled before it started");
         } catch (InterruptedIOException e) {
             assertTrue(!(e instanceof SocketTimeoutException));
+        }
+        Thread.sleep(300);
+        assertEquals("no connection was opened", 0, accepted.get());
+    }
+
+    @Test(timeout = 20_000)
+    public void aLimitOfNothingIsRefused() throws Exception {
+        start(out -> { });
+        try {
+            ListFetcher.get("https://lists.example/a.txt", null, null, null, 0);
+            fail("no time at all is not a limit");
+        } catch (IllegalArgumentException expected) {
         }
         Thread.sleep(300);
         assertEquals("no connection was opened", 0, accepted.get());

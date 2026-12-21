@@ -111,12 +111,13 @@ public final class ListFetcher {
     }
 
     /**
-     * @param totalMs the whole download's limit (REVIEW R182): checked after every read, and enforced by closing the
-     *                connection when a step (the TLS handshake, the status line) waits past it
+     * @param totalMs the whole download's limit, &gt; 0 (REVIEW R182): checked after every read, and enforced by closing
+     *                the connection when a step (the TLS handshake, the status line) waits past it
      * @throws SocketTimeoutException when the limit is reached; InterruptedIOException when cancelled
      */
-    static Response get(String url, String etag, String lastModified, Cancel cancel, long totalMs)
+    public static Response get(String url, String etag, String lastModified, Cancel cancel, long totalMs)
             throws IOException, ListDocumentParser.TooLargeException {
+        if (totalMs <= 0) throw new IllegalArgumentException("totalMs " + totalMs);
         String current = ProxyLink.validHttpsUrl(url);
         if (current == null) throw new PolicyException("not an https URL");
         final Cancel handle = cancel != null ? cancel : new Cancel();
@@ -178,9 +179,19 @@ public final class ListFetcher {
                     try {
                         r.body = readLimited(in, Limits.MAX_BODY_BYTES, deadline, totalMs, handle);
                     } finally {
-                        in.close();
+                        // A cancelled or expired download's connection is disconnected already, and closing its body
+                        // stream again can block: on the JDK it waits for the stream's lock, which the keep-alive
+                        // cleaner holds while it reads the rest of a trickling answer (a thread dump of a unit test
+                        // that hung, 2026-12-21: hours, at 10 bytes a second).
+                        if (!handle.isCancelled() && !expired[0]) in.close();
                     }
                 }
+                // What closing the connection does to a read depends on the HTTP stack and on timing: on the JDK, probes
+                // saw a read go on getting bytes, throw "stream is closed", or return -1 as if the body were complete.
+                // A download that was cancelled or stopped by the limit never returns what it read: it may be part of
+                // a list. This also covers an answer that arrived after a cancel (a 304, an error status).
+                if (handle.isCancelled()) throw new InterruptedIOException("cancelled");
+                if (expired[0]) throw overLimit(totalMs);
                 return r;
             } catch (IOException e) {
                 if (handle.isCancelled()) throw new InterruptedIOException("cancelled");
@@ -204,8 +215,9 @@ public final class ListFetcher {
 
     /**
      * As above, and after every read: InterruptedIOException once {@code cancel} is cancelled, SocketTimeoutException
-     * once System.nanoTime() passes {@code deadline} (totalMs 0: no limit). Closing the connection does not end a read
-     * that keeps getting a few bytes on every JVM (CI's ran a cancelled trickle on for 19 s): checked here as well.
+     * once System.nanoTime() passes {@code deadline} (totalMs 0: no limit). Closing the connection from another thread
+     * does not reliably end a read that keeps getting a few bytes (CI's JVM read a cancelled trickle on for 19 s; a probe
+     * on JDK 17 went on reading in 5 runs of 5): checked here as well.
      */
     static byte[] readLimited(InputStream in, int max, long deadline, long totalMs, Cancel cancel)
             throws IOException, ListDocumentParser.TooLargeException {

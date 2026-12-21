@@ -3,7 +3,6 @@ package org.telegram.messenger;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.net.Uri;
-import android.os.SystemClock;
 import android.text.TextUtils;
 
 import org.telegram.utils.proxy.ProxySettings;
@@ -631,15 +630,22 @@ public final class ProxyListsController {
     private static FetchResult fetchBlocking(String url, String etag, String lastModified, boolean personal,
                                              List<String> mirrors, String lastPrimaryChannel, boolean userInitiated,
                                              ListFetcher.Cancel cancel) {
-        FetchResult r;
+        // A user-started download's attempts and the waits between them share one minute (REVIEW R183: three attempts
+        // of a minute each kept a sheet on a throttled link loading for three). A background one makes one attempt.
+        final long started = System.nanoTime();
+        FetchResult r = null;
         for (int retries = 0; ; retries++) {
-            r = fetchOnce(url, etag, lastModified, personal, cancel);
+            final long limit = r == null ? FetchPolicy.TOTAL_TIMEOUT_MS : FetchPolicy.attemptLimitMs(sinceMs(started));
+            if (limit < 0) {
+                break; // the minute was used up meanwhile: the last attempt's failure stands
+            }
+            r = fetchOnce(url, etag, lastModified, personal, cancel, limit);
             r.attempts = retries + 1;
             if (r.failure == null || !userInitiated || cancel.isCancelled()) {
                 break;
             }
             final long wait = FetchPolicy.quickRetryDelayMs(retries, r.failure, r.networkKind, r.httpCode, r.retryAfterMs);
-            if (wait < 0 || !pause(wait, cancel)) {
+            if (wait < 0 || FetchPolicy.attemptLimitMs(sinceMs(started) + wait) < 0 || !pause(wait, cancel)) {
                 break;
             }
         }
@@ -675,12 +681,19 @@ public final class ProxyListsController {
         return r;
     }
 
-    /** Waits between quick retries; false when the download was cancelled meanwhile. */
+    private static long sinceMs(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
+    }
+
+    /**
+     * Waits between quick retries; false when the download was cancelled meanwhile. A real wait on a download thread:
+     * timed by System.nanoTime(), as the download's own limit is, not by the app's clock.
+     */
     private static boolean pause(long ms, ListFetcher.Cancel cancel) {
-        final long end = SystemClock.elapsedRealtime() + ms;
+        final long end = System.nanoTime() + ms * 1_000_000L;
         try {
             while (!cancel.isCancelled()) {
-                final long left = end - SystemClock.elapsedRealtime();
+                final long left = (end - System.nanoTime()) / 1_000_000L;
                 if (left <= 0) {
                     return true;
                 }
@@ -693,10 +706,11 @@ public final class ProxyListsController {
     }
 
     /** One GET. Failures keep what the message and the log need: the kind of network error, the status, Retry-After. */
-    private static FetchResult fetchOnce(String url, String etag, String lastModified, boolean personal, ListFetcher.Cancel cancel) {
+    private static FetchResult fetchOnce(String url, String etag, String lastModified, boolean personal,
+                                         ListFetcher.Cancel cancel, long limitMs) {
         final FetchResult r = new FetchResult();
         try {
-            final ListFetcher.Response response = ListFetcher.get(url, etag, lastModified, cancel);
+            final ListFetcher.Response response = ListFetcher.get(url, etag, lastModified, cancel, limitMs);
             r.httpCode = response.code;
             if (response.code == 304) {
                 r.notModified = true;
