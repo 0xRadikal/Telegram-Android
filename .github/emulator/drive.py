@@ -390,7 +390,9 @@ class Logcat:
         self.f.close()
 
 
-STATE_RX = r'connection state (\d) -> (\d)'
+# The account the user sees. The debug build logs a connection state for four account slots (run 50843164384: lines of
+# account0-3), and the last line of any of them is not what the screen says.
+STATE_RX = r'account0: .*connection state (\d) -> (\d)'
 
 
 def wait_connected(lc, since, timeout=40):
@@ -4697,8 +4699,10 @@ def scenario_trickle(state, lc):
     t3 = time.time()
     tap_label('Update', attempts=2, exact=True)
     time.sleep(10)
-    tap_label('Update', attempts=1, exact=True)
-    r['second_tap_says'] = seen_soon(lambda x: 'already running' in x, 5)
+    # While it runs, the card's Update button is disabled and dimmed (ProxyListPage: setEnabled(!updating)); the
+    # "already running" bulletin belongs to the menus' Update Now. Run 50843164384 tapped it and waited for that bulletin.
+    buttons = [n for n in ui_nodes() if (n['text'] or n['desc']).strip() == 'Update']
+    r['update_button_while_running'] = [n['enabled'] for n in buttons]
     waited, still, texts = wait_not_updating(270, every=5)
     r['update_throttled'] = {'waited_s': round(time.time() - t3), 'still_updating': still,
                              'card': [x for x in texts if 'update' in x.lower() or "Can't" in x or 'failed' in x.lower()][:4],
@@ -4721,11 +4725,13 @@ def scenario_trickle(state, lc):
     r['anr'] = len(APP_ANRS)
     closed = [c['closed_after_back_ms'] for c in r['sheet2_conns'] if c['closed_after_back_ms'] is not None]
     r['checks'] = {
-        'sheet_ended_within_270s': said is not None,
+        # REVIEW R183: a user-started download's attempts share one minute (the view and the polls add a few seconds).
+        'sheet_ended_within_75s': said is not None and said[0] <= 75,
+        'update_button_disabled_while_running': bool(r['update_button_while_running']) and not any(r['update_button_while_running']),
         'closed_sheet_connection_ended_within_3s': bool(closed) and min(closed) <= 3000,
         'update_after_cancel_within_60s': r['update_tapped'] and not r['update_after_cancel']['still_updating']
                                           and r['update_after_cancel']['waited_s'] <= 60,
-        'throttled_update_ended': not r['update_throttled']['still_updating'],
+        'throttled_update_ended_within_75s': not r['update_throttled']['still_updating'] and r['update_throttled']['waited_s'] <= 75,
         'recovered': not r['recovered']['still_updating'] and not r['recovered']['lastError'],
     }
     step('trickle', ok=r['anr'] == 0 and all(r['checks'].values()), **r)

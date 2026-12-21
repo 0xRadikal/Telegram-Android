@@ -30,6 +30,8 @@ public final class FetchPolicy {
      * every other list's download waited behind it on the one download thread.
      */
     public static final int TOTAL_TIMEOUT_MS = 60_000;
+    /** A quick retry starts only if at least this much of a user-started download's minute is left (REVIEW R183). */
+    public static final long MIN_ATTEMPT_MS = 10_000;
     /** Carries no device or app details (§5.1). */
     public static final String USER_AGENT = "TelegramProxyList/1";
     /** "Update now" is debounced (§5.1). */
@@ -103,6 +105,18 @@ public final class FetchPolicy {
             return Math.max(QUICK_RETRY_MS[retriesDone], retryAfterMs);
         }
         return -1;
+    }
+
+    /**
+     * The limit of the next attempt of a user-started download (REVIEW R183). Its attempts and the waits between them
+     * share one TOTAL_TIMEOUT_MS: each attempt on a throttled link may use the whole minute, so three of them kept a
+     * list's sheet loading for three.
+     * @param spentMs time since the first attempt started, a wait before this attempt included
+     * @return what is left of the minute, or -1 if less than MIN_ATTEMPT_MS is left: no more attempts
+     */
+    public static long attemptLimitMs(long spentMs) {
+        final long left = TOTAL_TIMEOUT_MS - Math.max(0, spentMs);
+        return left >= MIN_ATTEMPT_MS ? left : -1;
     }
 
     /**

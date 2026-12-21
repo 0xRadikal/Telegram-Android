@@ -275,6 +275,10 @@ class Lab:
         rule, spec = prof.decide(info, False)
         if rule != 'pending' and spec['action'] in ('refuse', 'hang'):
             rec['rule'], rec['action'] = rule, spec['action']
+            if spec.get('bucket'):
+                # Blocked by address: the record says which behaviour, or a check of the app's verdicts sees no evidence
+                # for these at all (run 50843164384 counted 23 of them as "unseen").
+                rec['bucket'] = spec['bucket']
             if spec['action'] == 'refuse':
                 await self._refuse(writer, rec)
             else:

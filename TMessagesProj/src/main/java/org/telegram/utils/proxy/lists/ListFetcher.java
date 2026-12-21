@@ -111,12 +111,13 @@ public final class ListFetcher {
     }
 
     /**
-     * @param totalMs the whole download's limit (REVIEW R182): checked after every read, and enforced by closing the
-     *                connection when a step (the TLS handshake, the status line) waits past it
+     * @param totalMs the whole download's limit, &gt; 0 (REVIEW R182): checked after every read, and enforced by closing
+     *                the connection when a step (the TLS handshake, the status line) waits past it
      * @throws SocketTimeoutException when the limit is reached; InterruptedIOException when cancelled
      */
-    static Response get(String url, String etag, String lastModified, Cancel cancel, long totalMs)
+    public static Response get(String url, String etag, String lastModified, Cancel cancel, long totalMs)
             throws IOException, ListDocumentParser.TooLargeException {
+        if (totalMs <= 0) throw new IllegalArgumentException("totalMs " + totalMs);
         String current = ProxyLink.validHttpsUrl(url);
         if (current == null) throw new PolicyException("not an https URL");
         final Cancel handle = cancel != null ? cancel : new Cancel();
@@ -181,6 +182,10 @@ public final class ListFetcher {
                         in.close();
                     }
                 }
+                // A closed connection may read as a normal end (the JDK's body stream does, once closed): a download
+                // that was cancelled or stopped by the limit never returns what it read, which may be part of a list.
+                if (handle.isCancelled()) throw new InterruptedIOException("cancelled");
+                if (expired[0]) throw overLimit(totalMs);
                 return r;
             } catch (IOException e) {
                 if (handle.isCancelled()) throw new InterruptedIOException("cancelled");
