@@ -4249,11 +4249,15 @@ def xk_check(links):
     except subprocess.TimeoutExpired:
         return {'error': 'timeout'}
     import csv
+    by_link = {x['link']: x['name'] for x in links}
     rows = []
     if os.path.exists(dst):
         with open(dst, encoding='utf-8', errors='replace') as f:
             for row in csv.DictReader(f):
-                rows.append({k: (v or '')[:90] for k, v in row.items()})
+                link = next((v for k, v in row.items() if 'link' in (k or '').lower()), '') or ''
+                out = {k: (v or '')[:90] for k, v in row.items() if 'link' not in (k or '').lower()}
+                out['name'] = by_link.get(link.strip(), '?')
+                rows.append(out)
     return {'rc': p.returncode, 'rows': rows, 'stderr': (p.stderr or '')[-400:]}
 
 
@@ -4340,8 +4344,8 @@ def scenario_labcheck(state, lc):
     if blocked:
         r['app_via'] = dict(r.get('app_via', {}), **{blocked[0]: app_via_egress(lc, blocked[0], wait=45)})
     netlab('/profile', {'name': 'pass'})
+    t = device_ms()  # before the reset: run 50785312405 reconnected 2 ms after it, before a clock read after it
     netlab('/kill', {})
-    t = device_ms()
     r['reconnected_direct_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=60))
     ok = (r['tg_conns'] > 0 and r['tg_bytes_down'] > 0 and r['dns_queries'] > 0 and r['xray_test_rc'] == 0
           and table.get('direct', {}).get('exit_ok') and bool(reach))
@@ -4480,6 +4484,10 @@ def scenario_iranlike(state, lc):
     tg_action = 'refuse' if variant == 'rightel' else 'hang'
     ips, servers, names = list_proxy_hosts(list_url())
     r['variant'], r['proxy_ips'], r['host_names'] = variant, len(ips), len(names)
+    # The same proxies on a clean network (the run's sweep came first): a proxy that is simply dead is not the app's
+    # mistake under filtering.
+    baseline = app_verdicts(dump_state(read_prefs()[1], 'ir-baseline'))
+    r['baseline_available'] = len([1 for v in baseline.values() if v[0] == 'available'])
     seed = 'iran-%d' % int(time.time() // 86400)
     netlab('/profile', {'name': 'iran-' + variant, 'rules': iran_rules(tg_action, ips, seed, IRAN_SPREAD)})
     netlab('/kill', {})
@@ -4510,7 +4518,10 @@ def scenario_iranlike(state, lc):
     table, wrong = confusion(st, truth, names)
     r['verdict_vs_lab'] = table
     r['false_available'] = [w for w in wrong if w['app'] == 'available']
-    r['false_unavailable'] = [w for w in wrong if w['app'] == 'unavailable']
+    # Unavailable although the lab let it through: only a mistake if it answered on the clean network too.
+    clean_ok = set('%s:%s' % (i.split('|')[1], i.split('|')[2]) for i, v in baseline.items() if v[0] == 'available')
+    r['false_unavailable'] = [w for w in wrong if w['app'] == 'unavailable' and w['proxy'] in clean_ok]
+    r['unavailable_also_on_clean_network'] = len([w for w in wrong if w['app'] == 'unavailable' and w['proxy'] not in clean_ok])
     r['lab_labels'] = {k: list(truth.values()).count(k) for k in set(truth.values())}
     screenshot('ir-05-checked')
     # (3) connect to the fastest
@@ -4527,7 +4538,8 @@ def scenario_iranlike(state, lc):
     r['rotation_on'] = ensure_rotation_on()
     r['timeout_index'] = set_rotation_timeout_index(0)
     rules = iran_rules(tg_action, ips, seed, IRAN_SPREAD)
-    rules.insert(1, {'id': 'cut-current', 'hosts': [cur.get('ip')], 'ports': [int(cur.get('port') or 0)], 'action': 'direct', 'stall_after': 1})
+    rules.insert(1, {'id': 'cut-current', 'hosts': names.get(cur.get('ip'), [cur.get('ip')]), 'ports': [int(cur.get('port') or 0)],
+                     'action': 'direct', 'stall_after': 1})
     netlab('/profile', {'name': 'iran-cut-current', 'rules': rules})
     t_cut = device_ms()
     netlab('/kill', {})
@@ -4585,6 +4597,7 @@ def scenario_trickle(state, lc):
         {'id': 'github-raw', 'cidr': ['185.199.108.0/22'], 'ports': [443], 'action': 'direct',
          'trickle': {'after_down': 6500, 'bytes': 100, 'every_s': 10}}]})
     _, since = lab_since(10 ** 9)
+    r['proxy_screen'] = ensure_proxy_screen()
     tap_tab_scrolling('Raydikalx Top 100')
     page_to_top()
     t_up = time.time()
@@ -4636,6 +4649,214 @@ def scenario_trickle(state, lc):
     # The bug is confirmed when the update is still running after minutes of trickle (no overall deadline).
     step('trickle', ok=True, **r)
     return dump_state(read_prefs()[1], 'trickle-end')
+
+
+def ensure_proxy_screen():
+    """Proxy Settings on screen: from wherever the run is (the login screen after setup, a sheet), Back until the login
+    screen's proxy button shows, then the button (run 50785312405: trickle tapped Update on the login screen)."""
+    for _ in range(4):
+        if 'Proxy Settings' in texts_now():
+            return True
+        if proxy_button_present():
+            open_proxy_screen()
+            time.sleep(2.5)
+            continue
+        shell('input keyevent KEYCODE_BACK')
+        time.sleep(1.5)
+    return 'Proxy Settings' in texts_now()
+
+
+def test_all_and_wait(label, seconds=300, tag='testall'):
+    """Test All on the list's tab, then waits until every proxy has a result newer than the tap (or the time is up).
+    Returns (state, seconds taken, checked, total)."""
+    ensure_proxy_screen()
+    tap_tab_scrolling(label)
+    page_to_top()
+    t0 = device_ms()
+    tap_label('Test All', attempts=2, exact=True)
+    state, checked, total = {}, 0, 0
+    while (device_ms() - t0) / 1000 < seconds:
+        time.sleep(8)
+        state = dump_state(read_prefs()[1], tag)
+        lst = the_list(state) or {}
+        prox = state.get('proxies', {})
+        total = len(lst.get('members', []))
+        checked = len([m for m in lst.get('members', []) if prox.get(m['id'], {}).get('lastCheckAt', 0) >= t0])
+        if total and checked >= total:
+            break
+    return state, round((device_ms() - t0) / 1000), checked, total
+
+
+def verdict_counts(state):
+    v = app_verdicts(state)
+    lat = sorted(x[1] for x in v.values() if x[0] == 'available' and x[1] is not None)
+    return {'available': len([1 for x in v.values() if x[0] == 'available']),
+            'unavailable': len([1 for x in v.values() if x[0] == 'unavailable']),
+            'median_ms': lat[len(lat) // 2] if lat else None}
+
+
+def state_changes(lc, since):
+    """Connection state changes the app logged since `since` (device ms): how often it lost and found Telegram."""
+    return [re.search(STATE_RX, line).group(0) for _, line in lc.lines_since(since, STATE_RX)]
+
+
+def scenario_weaknet(state, lc):
+    """Weak, slow and broken networks, every connection of the device through the lab, with the list of 100 and a proxy
+    in use. For each network: Test All (how long, and how many answer, against the clean run's sweep), Telegram's
+    connection through the proxy in use (state changes), and Auto-switch's moves (on, at its shortest timeout).
+    satellite: 1.4 s round trips with jitter; edge: about 48 kbit/s; gprs: 28 kbit/s and 0.8 s round trips;
+    dying-links: every connection is cut 3 to 12 s after it starts; flap: 20 s up, 10 s down."""
+    r = {}
+    if not NETLAB:
+        step('weaknet', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Raydikalx Top 100'
+    clean = verdict_counts(dump_state(read_prefs()[1], 'wn-clean'))
+    r['clean'] = clean
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)
+    profiles = [
+        ('satellite', {'default': {'action': 'direct', 'delay_ms': 700, 'jitter_ms': 300}}),
+        ('edge', {'default': {'action': 'direct', 'bps': 6000, 'delay_ms': 150}}),
+        ('gprs', {'default': {'action': 'direct', 'bps': 3500, 'delay_ms': 400, 'jitter_ms': 200}}),
+        ('dying-links', {'default': {'action': 'direct', 'die_after_s': [3, 12]}}),
+        ('flap', {'default': {'action': 'direct'}, 'flap': {'up_s': 20, 'down_s': 10}}),
+    ]
+    out = {}
+    for name, prof in profiles:
+        netlab('/profile', dict(prof, name=name))
+        netlab('/kill', {})
+        t = device_ms()
+        cur0 = proxy_key(current_proxy(read_prefs()[1]))
+        st, secs, checked, total = test_all_and_wait(label, seconds=420, tag='wn-' + name)
+        counts = verdict_counts(st)
+        time.sleep(45)  # the connection, after the checks
+        cur1 = proxy_key(current_proxy(read_prefs()[1]))
+        changes = state_changes(lc, t)
+        out[name] = {'test_all_s': secs, 'checked': '%d/%d' % (checked, total), 'available': counts['available'],
+                     'median_ms': counts['median_ms'], 'lost_vs_clean': clean['available'] - counts['available'],
+                     'state_changes': len(changes), 'connected_at_end': bool(changes and changes[-1].endswith('-> 3')) or not changes,
+                     'proxy_changed': cur0 != cur1}
+        screenshot('wn-' + name)
+        log('weaknet', name, out[name])
+    r['networks'] = out
+    netlab('/profile', {'name': 'pass'})
+    netlab('/kill', {})
+    t = device_ms()
+    r['reconnected_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=90))
+    r['anr'] = len(APP_ANRS)
+    step('weaknet', ok=r['anr'] == 0 and r['reconnected_ms'] is not None, **r)
+    return dump_state(read_prefs()[1], 'weaknet-end')
+
+
+def scenario_dnsfail(state, lc):
+    """DNS that lies or fails, as in Iran (OONI: NXDOMAIN and timeouts for raw.githubusercontent.com; the censor's DNS
+    answers 10.10.34.36 for blocked names): the list's update for each case, and how the app says what went wrong.
+    Then the proxies that have a host name, when no name resolves: do their checks still work (tgnet resolves proxy
+    host names over HTTPS itself, falling back to the system)?"""
+    r = {}
+    if not NETLAB:
+        step('dnsfail', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Raydikalx Top 100'
+    cases = [('poison', {'name': r'raw\.githubusercontent\.com', 'action': 'poison', 'ip': '10.10.34.36'}),
+             ('nxdomain', {'name': r'raw\.githubusercontent\.com', 'action': 'nxdomain'}),
+             ('no-answer', {'name': r'raw\.githubusercontent\.com', 'action': 'drop'})]
+    out = {}
+    for name, rule in cases:
+        netlab('/profile', {'name': 'dns-' + name, 'dns': [rule],
+                            'rules': [{'id': 'blockpage', 'hosts': ['10.10.34.36'], 'action': 'refuse'}]})
+        # The device caches answers: a new network state drops them (airplane off and on clears the resolver cache).
+        airplane(True)
+        time.sleep(3)
+        airplane(False)
+        time.sleep(8)
+        ensure_proxy_screen()
+        tap_tab_scrolling(label)
+        page_to_top()
+        t = time.time()
+        tap_label('Update', attempts=2, exact=True)
+        said = None
+        for _ in range(24):
+            time.sleep(5)
+            said = next((x for x in texts_now() if "Can't" in x or 'Can’t' in x or 'up to date' in x or 'updated ·' in x), None)
+            if said:
+                break
+        st = dump_state(read_prefs()[1], 'dns-' + name)
+        lst = the_list(st) or {}
+        out[name] = {'said': said, 's': round(time.time() - t), 'lastError': lst.get('lastError')}
+        screenshot('dns-' + name)
+    r['update'] = out
+    ips, servers, names = list_proxy_hosts(list_url())
+    r['proxies_with_host_names'] = len(names)
+    if names:
+        netlab('/profile', {'name': 'dns-proxy-names', 'dns': [{'name': '|'.join(re.escape(n) for n in names), 'action': 'nxdomain'}]})
+        airplane(True)
+        time.sleep(3)
+        airplane(False)
+        time.sleep(8)
+        st, secs, checked, total = test_all_and_wait(label, tag='dns-names')
+        v = app_verdicts(st)
+        named = {i: x[0] for i, x in v.items() if i.split('|')[1] in names}
+        r['named_proxies'] = {'available': list(named.values()).count('available'), 'total': len(named)}
+        dns = netlab('/dns?since=0')['entries']
+        r['doh_or_other_lookups'] = len([e for e in dns if 'dns.google' in e['name'] or 'cloudflare-dns' in e['name']])
+    netlab('/profile', {'name': 'pass'})
+    r['anr'] = len(APP_ANRS)
+    step('dnsfail', ok=r['anr'] == 0, **r)
+    return dump_state(read_prefs()[1], 'dnsfail-end')
+
+
+def scenario_countries(state, lc):
+    """The app on other countries' networks: every connection of the device leaves through one exit (a V2Ray config of
+    that country; labcheck in the same run measures where each one really leaves and whether Telegram answers there).
+    Per exit: whether Telegram connects without a proxy, Test All on the list of 100 (how many answer, how fast), and
+    the list's own update."""
+    r = {}
+    if not NETLAB:
+        step('countries', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Raydikalx Top 100'
+    eg = json.load(open(os.path.join(OUT, 'netlab-egress.json'), encoding='utf-8')) if os.path.exists(os.path.join(OUT, 'netlab-egress.json')) else None
+    if not eg:
+        codes = [c.strip() for c in os.environ.get('NETLAB_COUNTRIES', 'IR,RU,TR,AE,TM,CN,DE').split(',') if c.strip()]
+        eg, _ = egress_links(codes)
+        netlab('/egress', eg, timeout=600)
+    probe = netlab('/egress/probe', {}, timeout=900)
+    usable = []
+    for x in eg:
+        p = probe.get(x['name'])
+        if p and p['exit'].get('ok'):
+            kv = dict(l.split('=', 1) for l in (p['exit'].get('body') or '').splitlines() if '=' in l)
+            usable.append((x['name'], kv.get('loc'), any(v.get('ok') for k, v in p.items() if k.startswith('tg_'))))
+    r['usable_exits'] = usable
+    per_country = {}
+    out = {}
+    for name, cc, tg_ok in usable:
+        if per_country.get(cc, 0) >= 2:
+            continue
+        per_country[cc] = per_country.get(cc, 0) + 1
+        netlab('/profile', {'name': 'via-' + name, 'default': {'action': 'egress', 'egress': name}})
+        netlab('/kill', {})
+        st, secs, checked, total = test_all_and_wait(label, seconds=360, tag='cc-' + name)
+        counts = verdict_counts(st)
+        tap_label('Update', attempts=2, exact=True)
+        said = None
+        for _ in range(18):
+            time.sleep(5)
+            said = next((x for x in texts_now() if "Can't" in x or 'Can’t' in x or 'up to date' in x or 'updated ·' in x), None)
+            if said:
+                break
+        out[name] = {'exit_country': cc, 'telegram_direct_ok': tg_ok, 'test_all_s': secs, 'checked': '%d/%d' % (checked, total),
+                     'available': counts['available'], 'median_ms': counts['median_ms'], 'update': said}
+        screenshot('cc-' + name)
+        log('countries', name, out[name])
+    r['exits'] = out
+    netlab('/profile', {'name': 'pass'})
+    netlab('/kill', {})
+    r['anr'] = len(APP_ANRS)
+    step('countries', ok=r['anr'] == 0 and bool(out), **r)
+    return dump_state(read_prefs()[1], 'countries-end')
 
 
 def main():
@@ -4718,6 +4939,12 @@ def main():
             state = scenario_trickle(state, lc)
         if 'iranlike' in SCENARIOS:
             state = scenario_iranlike(state, lc)
+        if 'weaknet' in SCENARIOS:
+            state = scenario_weaknet(state, lc)
+        if 'dnsfail' in SCENARIOS:
+            state = scenario_dnsfail(state, lc)
+        if 'countries' in SCENARIOS:
+            state = scenario_countries(state, lc)
     except Exception as e:
         code = 1
         RESULTS['error'] = repr(e)

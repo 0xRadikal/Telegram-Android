@@ -328,7 +328,10 @@ class Lab:
         transports.append(up_w.transport)
         state = {'stalled': False, 'done': False}
         if spec.get('die_after_s'):
-            asyncio.get_running_loop().call_later(float(spec['die_after_s']), self._die, rec, transports, state)
+            d = spec['die_after_s']   # seconds, or [min, max]: a random time for each connection
+            d = random.uniform(float(d[0]), float(d[1])) if isinstance(d, list) else float(d)
+            rec['die_after_s'] = round(d, 1)
+            asyncio.get_running_loop().call_later(d, self._die, rec, transports, state)
         await asyncio.gather(
             self._pipe(reader, up_w, first, rec, spec, state, transports, upward=True),
             self._pipe(up_r, writer, b'', rec, spec, state, transports, upward=False))
@@ -577,6 +580,15 @@ class Lab:
                 j = json.loads(p.stdout[p.stdout.index('{'):])
                 ob = j['outbounds'][0]
                 ob['tag'] = 'out-' + name
+                # Each exit is checked alone first: Xray refuses a whole config for one outbound it does not accept
+                # (run 50785312405: v26.11.9 prohibits VLESS without TLS to a public IP, and every exit was down).
+                one = {'log': {'loglevel': 'warning'}, 'outbounds': [ob]}
+                one_path = os.path.join(self.out, 'xray-check-%s.json' % name)
+                with open(one_path, 'w', encoding='utf-8') as f:
+                    json.dump(one, f)
+                t1 = subprocess.run([self.args.xray, 'run', '-test', '-c', one_path], capture_output=True, text=True, timeout=60)
+                if t1.returncode != 0:
+                    raise ValueError('xray refuses it: ' + (t1.stdout + t1.stderr).strip().splitlines()[-1][-200:])
                 outbounds.append(ob)
                 inbounds.append({'tag': 'in-' + name, 'listen': '127.0.0.1', 'port': port, 'protocol': 'socks',
                                  'settings': {'udp': False}})
