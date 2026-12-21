@@ -4295,7 +4295,7 @@ def scenario_labcheck(state, lc):
     r['tg_conns'] = len(tg)
     r['tg_ports'] = sorted(set(c['port'] for c in tg))
     r['tg_bytes_down'] = sum(c['down'] for c in tg)
-    r['kinds'] = sorted(set((c['kind'], c['port'] == 80) for c in conns))
+    r['kinds'] = sorted(set((str(c['kind']), c['port'] == 80) for c in conns))  # kind is None for a connection that sent no request
     r['port80'] = [(c['host'], c['kind'], c['end'], c['down']) for c in conns if c['port'] == 80][:12]
     r['github_conns'] = len([c for c in conns if (c.get('sni') or '').endswith('githubusercontent.com')])
     dns = netlab('/dns?since=0')['entries']
@@ -4347,6 +4347,295 @@ def scenario_labcheck(state, lc):
           and table.get('direct', {}).get('exit_ok') and bool(reach))
     step('labcheck', ok=bool(ok), **r)
     return dump_state(read_prefs()[1], 'labcheck-end')
+
+
+def list_proxy_hosts(url):
+    """The servers (IPv4 addresses; host names resolved here, every address) of the proxies a list document has, as
+    the runner downloads it now: the lab's rules for them must be in place before the app checks them."""
+    import socket as _s
+    text = urllib.request.urlopen(url, timeout=60).read().decode('utf-8', 'replace')
+    servers = []
+    for line in text.splitlines():
+        line = line.strip()
+        if 'server=' not in line:
+            continue
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(line.replace('tg://', 'tg://x/', 1)).query))
+        host, port = q.get('server') or q.get('host'), q.get('port')
+        if host and port and port.isdigit():
+            servers.append((host, int(port)))
+    ips = set()
+    names = {}
+    for host, port in servers:
+        try:
+            infos = _s.getaddrinfo(host, port, _s.AF_INET, _s.SOCK_STREAM)
+            addrs = sorted(set(i[4][0] for i in infos))
+        except OSError:
+            addrs = []
+        if host != (addrs[0] if addrs else None):
+            names[host] = addrs
+        ips.update(addrs)
+    return sorted(ips), servers, names
+
+
+def app_verdicts(state):
+    """The app's own result for each proxy of the url list: available, unavailable (a stored failure) or unchecked."""
+    lst = the_list(state) or {}
+    prox = state.get('proxies', {})
+    out = {}
+    for m in lst.get('members', []):
+        p = prox.get(m['id']) or {}
+        if p.get('lastCheckAt', 0) and p.get('lastOkAt') == p.get('lastCheckAt') and p.get('latency', -1) >= 0:
+            out[m['id']] = ('available', p.get('latency'))
+        elif p.get('failStreak', 0) > 0:
+            out[m['id']] = ('unavailable', None)
+        else:
+            out[m['id']] = ('unchecked', None)
+    return out
+
+
+def iran_rules(tg_action, proxy_ips, seed, spread):
+    """Iran's filtering as OONI measured it (Dec 2026): Telegram's datacenters time out (TCI, most) or are refused
+    (Rightel, Irancell); GitHub raw mostly works. Proxies get a spread of the DPI behaviours reported for Iran (net4people,
+    MTProxy issue 35): blocked by address (time out, or refused), cut after the first bytes (silence, or a reset),
+    throttled, or untouched."""
+    return [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': tg_action, 'hang_s': 600},
+            {'id': 'proxies', 'hosts': proxy_ips, 'buckets': {'seed': seed, 'spread': spread}}]
+
+
+IRAN_SPREAD = [
+    {'weight': 30, 'label': 'works', 'action': 'direct'},
+    {'weight': 20, 'label': 'ip-timeout', 'action': 'hang', 'hang_s': 600},
+    {'weight': 10, 'label': 'ip-refused', 'action': 'refuse'},
+    {'weight': 15, 'label': 'dpi-silence', 'action': 'direct', 'stall_after': 1},
+    {'weight': 10, 'label': 'dpi-reset', 'action': 'direct', 'reset_after': 1},
+    {'weight': 15, 'label': 'throttled', 'action': 'direct', 'bps': 3000, 'delay_ms': 300}]
+WORKING_LABELS = ('works', 'throttled')
+
+
+def truth_by_endpoint(conns):
+    """ip:port -> the lab's bucket label, from the connections it saw (what it really did to each proxy)."""
+    out = {}
+    for c in conns:
+        if c.get('bucket'):
+            out['%s:%s' % (c['host'], c['port'])] = c['bucket']
+    return out
+
+
+def confusion(state, truth, names):
+    """The app's verdict per proxy against what the lab did: the counts, and every proxy the app got wrong."""
+    verdicts = app_verdicts(state)
+    table, wrong = {}, []
+    for ident, (verdict, ms) in verdicts.items():
+        t, server, port = ident.split('|')[:3]
+        ips = names.get(server, [server])
+        label = next((truth.get('%s:%s' % (ip, port)) for ip in ips if truth.get('%s:%s' % (ip, port))), None) or 'unseen'
+        key = '%s/%s' % (label, verdict)
+        table[key] = table.get(key, 0) + 1
+        good = label in WORKING_LABELS
+        if (verdict == 'available' and not good and label != 'unseen') or (verdict == 'unavailable' and good):
+            wrong.append({'proxy': '%s:%s' % (server, port), 'lab': label, 'app': verdict, 'ms': ms})
+    return table, wrong
+
+
+def reinstall_app():
+    """A new user: the app's data gone, the same APK again, permissions granted as at setup."""
+    adb('uninstall', PKG, timeout=120)
+    r = adb('install', '-r', '-g', APK_PATH[0], timeout=300)
+    return 'Success' in (r.stdout + r.stderr).decode('utf-8', 'replace')
+
+
+def wait_checked(fraction=0.97, seconds=300, tag='checks'):
+    """Waits until the url list's proxies (that fraction of them) have a check result saved; returns (state, seconds)."""
+    t0 = time.time()
+    state = {}
+    while time.time() - t0 < seconds:
+        state = dump_state(read_prefs()[1], tag)
+        v = app_verdicts(state)
+        if v and sum(1 for x in v.values() if x[0] != 'unchecked') >= fraction * len(v):
+            break
+        time.sleep(8)
+    return state, round(time.time() - t0)
+
+
+def lab_rate(conns, ips, seconds):
+    """Connections per minute the app opened to the given proxy addresses (checks and connection attempts)."""
+    n = len([c for c in conns if c['host'] in ips])
+    return round(n * 60.0 / max(1, seconds), 1)
+
+
+def scenario_iranlike(state, lc):
+    """A new user in Iran, then a working session under Iran's filtering (OONI's measurements as the model, see
+    iran_rules). Every proxy of the list is given one of six behaviours; the app does not know which.
+    (1) A fresh install opens while Telegram's datacenters time out: the login screen keeps connecting; its proxy button
+    opens Proxy Settings; the list link adds the list (GitHub works). (2) The checks: how long, and the app's verdict
+    against what the lab did to each proxy: a proxy it calls Available must really pass traffic. (3) Connect to the
+    fastest: Telegram must answer through it. (4) Auto-switch on, then Iran cuts the proxy in use (its new connections
+    fall silent after the first bytes): time until the app is on a working proxy. (5) Every proxy blocked for 3 min:
+    how hard the app keeps trying (connections per minute), and no crash or ANR. (6) The working ones come back."""
+    r = {}
+    if not NETLAB:
+        step('iranlike', ok=False, error='NETLAB is not 1')
+        return state
+    variant = os.environ.get('IRAN_VARIANT', 'tci')
+    tg_action = 'refuse' if variant == 'rightel' else 'hang'
+    ips, servers, names = list_proxy_hosts(list_url())
+    r['variant'], r['proxy_ips'], r['host_names'] = variant, len(ips), len(names)
+    seed = 'iran-%d' % int(time.time() // 86400)
+    netlab('/profile', {'name': 'iran-' + variant, 'rules': iran_rules(tg_action, ips, seed, IRAN_SPREAD)})
+    netlab('/kill', {})
+    _, since0 = lab_since(10 ** 9)
+    # (1) a new user
+    r['reinstalled'] = reinstall_app()
+    t_launch = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    time.sleep(4)
+    screenshot('ir-01-launch')
+    tap_label('Start Messaging', attempts=5, name='ir-02-intro')
+    time.sleep(6)
+    screenshot('ir-02-login-connecting')
+    r['connected_without_proxy'] = wait_connected(lc, t_launch, timeout=20) is not None
+    r['login_texts'] = [x for x in ui_texts(ui_nodes()) if len(x) < 60][:12]
+    t_btn = open_proxy_screen()
+    r['proxy_button'] = t_btn is not None
+    time.sleep(2.5)
+    screenshot('ir-03-proxy-settings-empty')
+    t_add = device_ms()
+    r['list_added'] = add_via_sheet(LIST_LINK, 'ir-add')
+    r['add_s'] = round((device_ms() - t_add) / 1000)
+    screenshot('ir-04-list-added')
+    # (2) the checks, against the lab's truth
+    st, r['checks_s'] = wait_checked(tag='ir-checked')
+    conns, since1 = lab_since(since0)
+    truth = truth_by_endpoint(conns)
+    table, wrong = confusion(st, truth, names)
+    r['verdict_vs_lab'] = table
+    r['false_available'] = [w for w in wrong if w['app'] == 'available']
+    r['false_unavailable'] = [w for w in wrong if w['app'] == 'unavailable']
+    r['lab_labels'] = {k: list(truth.values()).count(k) for k in set(truth.values())}
+    screenshot('ir-05-checked')
+    # (3) connect to the fastest
+    t_fast = device_ms()
+    tapped = tap_label('Connect to the fastest', attempts=3)
+    r['fastest_tapped'] = tapped is not None
+    c = wait_connected(lc, t_fast, timeout=60)
+    r['fastest_connected_ms'] = (c - t_fast) if c else None
+    cur = current_proxy(read_prefs()[1])
+    r['current'] = proxy_key(cur)
+    r['current_lab_label'] = truth.get('%s:%s' % (cur.get('ip'), cur.get('port')), 'unseen')
+    screenshot('ir-06-connected')
+    # (4) Iran cuts the proxy in use
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)
+    rules = iran_rules(tg_action, ips, seed, IRAN_SPREAD)
+    rules.insert(1, {'id': 'cut-current', 'hosts': [cur.get('ip')], 'ports': [int(cur.get('port') or 0)], 'action': 'direct', 'stall_after': 1})
+    netlab('/profile', {'name': 'iran-cut-current', 'rules': rules})
+    t_cut = device_ms()
+    netlab('/kill', {})
+    switched = None
+    for _ in range(40):
+        time.sleep(3)
+        now = current_proxy(read_prefs()[1])
+        if proxy_key(now) != r['current']:
+            switched = now
+            break
+    r['switch_s'] = round((device_ms() - t_cut) / 1000) if switched else None
+    r['switched_to'] = proxy_key(switched) if switched else None
+    r['switched_to_label'] = truth.get('%s:%s' % (switched.get('ip'), switched.get('port')), 'unseen') if switched else None
+    c = wait_connected(lc, t_cut, timeout=60) if switched else None
+    r['connected_after_switch_ms'] = (c - t_cut) if c else None
+    screenshot('ir-07-after-cut')
+    # (5) everything blocked for 3 minutes
+    netlab('/profile', {'name': 'iran-total', 'rules': [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': tg_action, 'hang_s': 600},
+                                                        {'id': 'proxies', 'hosts': ips, 'action': 'hang', 'hang_s': 600}]})
+    netlab('/kill', {})
+    _, since2 = lab_since(10 ** 9)
+    t_total = time.time()
+    time.sleep(180)
+    conns, _ = lab_since(since2)
+    r['total_block_conns_per_min'] = lab_rate(conns, set(ips), time.time() - t_total)
+    r['total_block_distinct_proxies'] = len(set(c['host'] for c in conns if c['host'] in set(ips)))
+    r['current_during_block'] = proxy_key(current_proxy(read_prefs()[1]))
+    screenshot('ir-08-total-block')
+    # (6) the working ones come back
+    netlab('/profile', {'name': 'iran-' + variant, 'rules': iran_rules(tg_action, ips, seed, IRAN_SPREAD)})
+    t_back = device_ms()
+    c = wait_connected(lc, t_back, timeout=150)
+    r['recovered_ms'] = (c - t_back) if c else None
+    r['current_after_recovery'] = proxy_key(current_proxy(read_prefs()[1]))
+    screenshot('ir-09-recovered')
+    r['anr'] = len(APP_ANRS)
+    ok = (r['list_added'] and not r['false_available'] and r['fastest_connected_ms'] is not None
+          and r['switch_s'] is not None and r['recovered_ms'] is not None)
+    step('iranlike', ok=bool(ok), **r)
+    netlab('/profile', {'name': 'pass'})
+    return dump_state(read_prefs()[1], 'iranlike-end')
+
+
+def scenario_trickle(state, lc):
+    """REVIEW (lab, H1): a list download that never times out. ListFetcher has a 15 s connect and a 15 s read timeout and
+    no overall deadline, and every list download runs on one thread. GitHub raw sends the file a little at a time (the
+    TLS handshake at full speed, then 100 bytes every 10 s): each read gets data before 15 s. (1) Update the list: how long
+    it stays in progress. (2) Meanwhile another list's sheet: does its preview wait behind? (3) The stuck connection reset:
+    does everything come back?"""
+    r = {}
+    if not NETLAB:
+        step('trickle', ok=False, error='NETLAB is not 1')
+        return state
+    netlab('/profile', {'name': 'github-trickle', 'rules': [
+        {'id': 'github-raw', 'cidr': ['185.199.108.0/22'], 'ports': [443], 'action': 'direct',
+         'trickle': {'after_down': 6500, 'bytes': 100, 'every_s': 10}}]})
+    _, since = lab_since(10 ** 9)
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    t_up = time.time()
+    r['update_tapped'] = tap_label('Update', attempts=2, exact=True) is not None
+    seen = []
+    for i in range(24):  # 6 minutes
+        time.sleep(15)
+        texts = texts_now()
+        mark = next((x for x in texts if 'Updating' in x or 'updated' in x or "Can't" in x or 'Can’t' in x), None)
+        seen.append((round(time.time() - t_up), mark))
+        if mark and 'Updating' not in mark:
+            break
+    r['update_states'] = seen[-6:]
+    r['update_still_running_after_s'] = round(time.time() - t_up) if seen and seen[-1][1] and 'Updating' in seen[-1][1] else None
+    screenshot('tr-01-update-running')
+    conns, since = lab_since(since)
+    gh = [c for c in conns if c['host'].startswith('185.199.')]
+    r['github_conns'] = [(c['host'], c['down'], c['end']) for c in gh][:5]
+    # (2) another list's sheet meanwhile
+    curated = PERF_BASE + 'curated.txt'
+    t_sheet = time.time()
+    view('tg://proxy?list=' + rfc3986_encode(curated) + '&name=' + rfc3986_encode('Curated test'))
+    sheet = None
+    for i in range(16):  # 2 minutes
+        time.sleep(7.5)
+        texts = texts_now()
+        if any('proxies' in x and 'from' in x for x in texts):
+            sheet = round(time.time() - t_sheet)
+            break
+    r['second_sheet_preview_s'] = sheet
+    screenshot('tr-02-second-sheet')
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    # (3) the stuck connection reset
+    netlab('/profile', {'name': 'pass'})
+    t_kill = time.time()
+    netlab('/kill', {})
+    after = []
+    for i in range(12):
+        time.sleep(5)
+        texts = texts_now()
+        mark = next((x for x in texts if 'Updating' in x or 'updated' in x or "Can't" in x or 'Can’t' in x), None)
+        after.append((round(time.time() - t_kill), mark))
+        if mark and 'Updating' not in mark:
+            break
+    r['after_reset'] = after[-4:]
+    screenshot('tr-03-after-reset')
+    r['anr'] = len(APP_ANRS)
+    # The bug is confirmed when the update is still running after minutes of trickle (no overall deadline).
+    step('trickle', ok=True, **r)
+    return dump_state(read_prefs()[1], 'trickle-end')
 
 
 def main():
@@ -4425,6 +4714,10 @@ def main():
             state = scenario_slowpath(state, lc)
         if 'labcheck' in SCENARIOS:
             state = scenario_labcheck(state, lc)
+        if 'trickle' in SCENARIOS:
+            state = scenario_trickle(state, lc)
+        if 'iranlike' in SCENARIOS:
+            state = scenario_iranlike(state, lc)
     except Exception as e:
         code = 1
         RESULTS['error'] = repr(e)
