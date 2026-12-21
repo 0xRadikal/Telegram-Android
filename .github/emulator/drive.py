@@ -2705,7 +2705,13 @@ def set_rotation_timeout_index(index):
         fh.write(xml)
     # Written by the app's own user (run-as), from adb's stdin: a file under /data/local/tmp may not be readable to it.
     subprocess.run(['adb', 'exec-in', f"run-as {PKG} sh -c 'cat > {f}'"], input=xml.encode('utf-8'), capture_output=True, timeout=60)
-    return pref(shell(f'run-as {PKG} cat {f}'), 'int', 'proxyRotationTimeout')
+    back = None
+    for _ in range(4):  # run 50854938123 read an empty file right after the write (the app then used the new value)
+        back = pref(shell(f'run-as {PKG} cat {f}'), 'int', 'proxyRotationTimeout')
+        if back is not None:
+            break
+        time.sleep(0.5)
+    return back
 
 
 def scenario_menustress(state, lc):
@@ -4862,6 +4868,64 @@ def state_changes(lc, since):
     return [re.search(STATE_RX, line).group(0) for _, line in lc.lines_since(since, STATE_RX)]
 
 
+def check_outcomes(lc, since):
+    """How the app's checks ended since `since` (device ms), from its log: counts, durations of the ones that answered,
+    how many failures came at the engine's 10 s limit, and the most checks at once."""
+    started, ok, failed, most = {}, [], [], 0
+    for t, line in lc.lines_since(since, r'proxy lists: check '):
+        m = re.search(r'check ([0-9a-f]+) started \(running (\d+), queued \d+\)', line)
+        if m:
+            started[m.group(1)] = t
+            most = max(most, int(m.group(2)))
+            continue
+        m = re.search(r'check ([0-9a-f]+) (ok|failed)', line)
+        if m and m.group(1) in started:
+            (ok if m.group(2) == 'ok' else failed).append((t - started.pop(m.group(1))) / 1000.0)
+    ok.sort()
+    return {'answered': len(ok), 'failed': len(failed), 'failed_at_10s': len([d for d in failed if d >= 9.0]),
+            'answer_s': [round(ok[int(len(ok) * q)], 1) for q in (0.5, 0.9)] + [round(ok[-1], 1)] if ok else None,
+            'most_at_once': most, 'unfinished': len(started)}
+
+
+def page_to_end(swipes=18):
+    """The open list's end: with By speed, the proxies that did not answer are there."""
+    w, h = SCREEN
+    for _ in range(swipes):
+        shell(f'input swipe {w // 2} {int(h * 0.8)} {w // 2} {int(h * 0.3)} 120')
+        time.sleep(0.35)
+    time.sleep(1.2)
+
+
+def alone_checks(lc, ids, most=4):
+    """Check Now, one at a time, on proxies of the open list that Test All called Unavailable: does each answer when
+    it has the link to itself? {host:port: the app's final answer}. Decides whether too many checks at once made the
+    verdict, or the network."""
+    want = {'%s:%s' % tuple(i.split('|')[1:3]): i for i in ids}
+    out = {}
+    w, h = SCREEN
+    page_to_end()
+    for _ in range(16):
+        if len(out) >= min(most, len(want)):
+            break
+        row = next((n for n in visible_rows() if n['text'].strip() in want and n['text'].strip() not in out), None)
+        if row is None:
+            shell(f'input swipe {w // 2} {int(h * 0.4)} {w // 2} {int(h * 0.7)} 700')  # a little back towards the top
+            time.sleep(1)
+            continue
+        addr = row['text'].strip()
+        long_press(row)
+        t = device_ms()
+        if tap_label('Check Now', attempts=2, exact=True) is None:
+            out[addr] = 'no Check Now in the menu'
+            shell('input keyevent KEYCODE_BACK')
+            time.sleep(1)
+            continue
+        hit = wait_log(lc, r'proxy lists: check %s (ok, \d+ ms|failed( again)?\s*$)' % check_tag(want[addr]), t, 45)
+        out[addr] = hit[1].split('proxy lists: check ')[-1].split(' ', 1)[-1] if hit else None
+        time.sleep(3)
+    return out
+
+
 # Round 20: EDGE and GPRS as the whole device's link, shared by every connection (the `bps` of WEAK_PROFILES limits each
 # connection alone, so 8 to 12 checks at once each got the whole rate; run 50854938123 measured that model).
 SHARED_PROFILES = [
@@ -4887,7 +4951,9 @@ def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
         step(name_of_step, ok=False, error='NETLAB is not 1')
         return state
     label = 'Raydikalx Top 100'
-    clean = verdict_counts(dump_state(read_prefs()[1], 'wn-clean'))
+    clean_state = dump_state(read_prefs()[1], 'wn-clean')
+    clean = verdict_counts(clean_state)
+    clean_ok = [i for i, v in app_verdicts(clean_state).items() if v[0] == 'available']
     r['clean'] = clean
     r['rotation_on'] = ensure_rotation_on()
     r['timeout_index'] = set_rotation_timeout_index(0)  # stops the app to write its prefs
@@ -4911,14 +4977,22 @@ def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
         cur0 = proxy_key(current_proxy(read_prefs()[1]))
         st, secs, checked, total = test_all_and_wait(label, seconds=420, tag='wn-' + name)
         counts = verdict_counts(st)
+        checks = check_outcomes(lc, t)
+        now = app_verdicts(st)
+        lost = [i for i in clean_ok if now.get(i, ('gone', None))[0] == 'unavailable']
         time.sleep(45)  # the connection, after the checks
         cur1 = proxy_key(current_proxy(read_prefs()[1]))
         changes = state_changes(lc, t)
         out[name] = {'test_all_s': secs, 'checked': '%d/%d' % (checked, total), 'available': counts['available'],
                      'median_ms': counts['median_ms'], 'lost_vs_clean': clean['available'] - counts['available'],
                      'state_changes': len(changes), 'connected_at_end': bool(changes and changes[-1].endswith('-> 3')) or not changes,
-                     'proxy_changed': cur0 != cur1}
+                     'proxy_changed': cur0 != cur1, 'checks': checks,
+                     'answered_clean_unavailable_now': len(lost)}
         screenshot('wn-' + name)
+        if lost:
+            ensure_proxy_screen()
+            tap_tab_scrolling(label)
+            out[name]['alone_on_the_same_link'] = alone_checks(lc, lost)
         log('weaknet', name, out[name])
     r['networks'] = out
     netlab('/profile', {'name': 'pass'})

@@ -179,7 +179,11 @@ public final class ListFetcher {
                     try {
                         r.body = readLimited(in, Limits.MAX_BODY_BYTES, deadline, totalMs, handle);
                     } finally {
-                        in.close();
+                        // A cancelled or expired download's connection is disconnected already, and closing its body
+                        // stream again can block: on the JDK it waits for the stream's lock, which the keep-alive
+                        // cleaner holds while it reads the rest of a trickling answer (a thread dump of a unit test
+                        // that hung, 2026-12-21: hours, at 10 bytes a second).
+                        if (!handle.isCancelled() && !expired[0]) in.close();
                     }
                 }
                 // What closing the connection does to a read depends on the HTTP stack and on timing: on the JDK, probes
