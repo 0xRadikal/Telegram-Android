@@ -540,6 +540,22 @@ public class ProxyListPage extends FrameLayout {
         return online;
     }
 
+    /** Proxies with a result that are not being checked now: a stored check, or an answer since the app started. */
+    private int countDone() {
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        int done = 0;
+        for (SharedConfig.ProxyInfo info : members) {
+            if (scheduler.isPending(info)) {
+                continue;
+            }
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+            if (scheduler.resultCount(info) > 0 || (meta != null && meta.lastCheckAt > 0)) {
+                done++;
+            }
+        }
+        return done;
+    }
+
     private int countPending() {
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
         int pending = 0;
@@ -1123,15 +1139,18 @@ public class ProxyListPage extends FrameLayout {
             }
             final int count = members.size();
             final int pending = countPending();
+            // R181: "how far the checks are" counts proxies that have a result, not every proxy that is not being
+            // checked: a proxy nobody asked for (a list added right after a sweep) read as done, "Checking… 94/100".
+            final int done = pending > 0 ? countDone() : count;
             if (pending > 0) {
-                statsView.setText(LocaleController.formatString(R.string.ProxyListCheckingOf, count - pending, count));
+                statsView.setText(LocaleController.formatString(R.string.ProxyListCheckingOf, done, count));
                 ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteBlueText4);
             } else {
                 statsView.setText(LocaleController.formatPluralString("ProxyListProxyCount", count)
                         + " · " + LocaleController.formatString(R.string.ProxyListOnline, countOnline()));
                 ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteGrayText2);
             }
-            progressView.set(count == 0 ? 0f : (count - pending) / (float) count, pending > 0);
+            progressView.set(count == 0 ? 0f : done / (float) count, pending > 0);
         }
     }
 

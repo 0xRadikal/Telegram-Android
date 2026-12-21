@@ -1382,8 +1382,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     }
 
     private void checkProxyList() {
-        // Proxy Lists (SPEC §5.4): through the check scheduler. Rows on screen are asked for in onBindViewHolder;
-        // the rest is swept at most once per 10 minutes, at most 4 checks at once, WEB proxies one at a time.
+        // Proxy Lists (SPEC §5.4): through the check scheduler. Rows on screen are asked for in onBindViewHolder; the
+        // rest is swept on every change of the rows: a proxy once per 30 s window, but a new one (a list just added) at
+        // once (REVIEW R181); 8 checks at once with the MTProto engine, 4 without, WEB proxies one at a time.
         ProxyCheckScheduler.getInstance().requestSweep(SharedConfig.proxyList); // every proxy, lists included
     }
 

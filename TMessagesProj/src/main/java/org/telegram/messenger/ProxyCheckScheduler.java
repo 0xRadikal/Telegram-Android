@@ -81,6 +81,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private int nextToken;
     /** Elapsed time of the last sweep of the screens (debounce only: what is checked follows each proxy's own age). */
     private long lastSweepAt;
+    /** Identities the current sweep window (SWEEP_DEBOUNCE_MS) asked for (R181). */
+    private final Set<String> sweptIds = new HashSet<>();
     private boolean savePending;
     /** Elapsed time of the last check that answered: the network worked then. */
     private long lastAnswerAt = -1;
@@ -261,15 +263,23 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /**
      * The proxy screen: every proxy whose last result is older than 15 minutes (or that has none), behind the visible
      * rows. Proxies checked less than 15 minutes ago keep their result, also after a restart (round 12).
+     * The screen asks on every change of its rows; within SWEEP_DEBOUNCE_MS of a sweep only proxies that sweep did not
+     * ask for yet are asked for (REVIEW R181: a list added right after the screen opened, whose sweep had nothing to
+     * check, was left unchecked but for its rows on screen, until the rows changed again, minutes later or never).
      */
     public void requestSweep(List<SharedConfig.ProxyInfo> proxies) {
         final long now = SystemClock.elapsedRealtime();
-        if (lastSweepAt > 0 && now >= lastSweepAt && now - lastSweepAt < SWEEP_DEBOUNCE_MS) {
-            return;
+        final boolean sameWindow = lastSweepAt > 0 && now >= lastSweepAt && now - lastSweepAt < SWEEP_DEBOUNCE_MS;
+        if (!sameWindow) {
+            lastSweepAt = now;
+            sweptIds.clear();
         }
-        lastSweepAt = now;
         for (int i = 0; i < proxies.size(); i++) {
-            request(proxies.get(i), CheckQueue.Priority.SWEEP, false);
+            final SharedConfig.ProxyInfo info = proxies.get(i);
+            if (info == null || info.settings == null || !sweptIds.add(ProxyListsStore.identity(info.settings))) {
+                continue; // asked for by this window's sweep already
+            }
+            request(info, CheckQueue.Priority.SWEEP, false);
         }
     }
 
@@ -333,6 +343,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** The proxy screen closed: what it asked for and has not started yet is dropped (running checks finish). */
     public void cancelScreenChecks() {
         lastSweepAt = 0; // the next visit looks at every proxy's age again
+        sweptIds.clear();
         queue.cancel(CheckQueue.Priority.USER);
         queue.cancel(CheckQueue.Priority.VISIBLE);
         queue.cancel(CheckQueue.Priority.SWEEP);
