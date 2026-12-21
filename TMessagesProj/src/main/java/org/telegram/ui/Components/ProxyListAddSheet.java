@@ -232,7 +232,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
     @Override
     public void dismiss() {
         if (cancel != null) {
-            cancel.run(); // a download still running: its result is dropped
+            cancel.run(); // a download still running: stopped, and its result dropped (R182)
             cancel = null;
         }
         super.dismiss();

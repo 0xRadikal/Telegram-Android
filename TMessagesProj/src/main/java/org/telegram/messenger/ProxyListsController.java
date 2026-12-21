@@ -3,6 +3,7 @@ package org.telegram.messenger;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import org.telegram.utils.proxy.ProxySettings;
@@ -148,6 +149,8 @@ public final class ProxyListsController {
 
     private DispatchQueue queue;
     private final Map<String, Integer> generations = new HashMap<>();
+    /** The running download of each list (UI thread): a newer one, a removal or a closed sheet stops it (R182). */
+    private final Map<String, ListFetcher.Cancel> downloads = new HashMap<>();
     private final Set<String> updating = new HashSet<>();
     private final Set<String> adding = new HashSet<>();
     private final Map<String, Long> lastManualUpdate = new HashMap<>();
@@ -585,6 +588,12 @@ public final class ProxyListsController {
         final Integer g = generations.get(listId);
         final int next = g == null ? 1 : g + 1;
         generations.put(listId, next);
+        // Its running download is stale now: stopped, not only dropped (REVIEW R182: a closed sheet's download went on
+        // for minutes on a slow link, and every other list's download waited behind it on the one download thread).
+        final ListFetcher.Cancel running = downloads.remove(listId);
+        if (running != null) {
+            running.cancel();
+        }
         return next;
     }
 
@@ -601,9 +610,14 @@ public final class ProxyListsController {
         final boolean personal = l.personal;
         final List<String> mirrors = new ArrayList<>(l.mirrors);
         final String lastPrimaryChannel = l.providerChannel;
+        final ListFetcher.Cancel cancel = new ListFetcher.Cancel();
+        downloads.put(listId, cancel);
         queue().postRunnable(() -> {
-            final FetchResult result = fetchBlocking(url, etag, lastModified, personal, mirrors, lastPrimaryChannel, userInitiated);
+            final FetchResult result = fetchBlocking(url, etag, lastModified, personal, mirrors, lastPrimaryChannel, userInitiated, cancel);
             AndroidUtilities.runOnUIThread(() -> {
+                if (downloads.get(listId) == cancel) {
+                    downloads.remove(listId);
+                }
                 final Integer g = generations.get(listId);
                 if (g == null || g != generation) {
                     updating.remove(listId); // superseded or removed: a stale result is dropped (§5.3)
@@ -615,32 +629,30 @@ public final class ProxyListsController {
     }
 
     private static FetchResult fetchBlocking(String url, String etag, String lastModified, boolean personal,
-                                             List<String> mirrors, String lastPrimaryChannel, boolean userInitiated) {
+                                             List<String> mirrors, String lastPrimaryChannel, boolean userInitiated,
+                                             ListFetcher.Cancel cancel) {
         FetchResult r;
         for (int retries = 0; ; retries++) {
-            r = fetchOnce(url, etag, lastModified, personal);
+            r = fetchOnce(url, etag, lastModified, personal, cancel);
             r.attempts = retries + 1;
-            if (r.failure == null || !userInitiated) {
+            if (r.failure == null || !userInitiated || cancel.isCancelled()) {
                 break;
             }
             final long wait = FetchPolicy.quickRetryDelayMs(retries, r.failure, r.networkKind, r.httpCode, r.retryAfterMs);
-            if (wait < 0) {
-                break;
-            }
-            try {
-                Thread.sleep(wait);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            if (wait < 0 || !pause(wait, cancel)) {
                 break;
             }
         }
         if (r.failure != null && r.attempts > 1) {
             FileLog.d("proxy lists: gave up after " + r.attempts + " attempts");
         }
-        if (r.failure != null && FetchPolicy.mayTryMirror(personal, r.httpCode, mirrors.size())) {
+        if (r.failure != null && !cancel.isCancelled() && FetchPolicy.mayTryMirror(personal, r.httpCode, mirrors.size())) {
             for (String mirror : mirrors) {
+                if (cancel.isCancelled()) {
+                    break;
+                }
                 try {
-                    final ListFetcher.Response response = ListFetcher.get(mirror, null, null);
+                    final ListFetcher.Response response = ListFetcher.get(mirror, null, null, cancel);
                     if (response.code != 200) {
                         continue;
                     }
@@ -663,11 +675,28 @@ public final class ProxyListsController {
         return r;
     }
 
+    /** Waits between quick retries; false when the download was cancelled meanwhile. */
+    private static boolean pause(long ms, ListFetcher.Cancel cancel) {
+        final long end = SystemClock.elapsedRealtime() + ms;
+        try {
+            while (!cancel.isCancelled()) {
+                final long left = end - SystemClock.elapsedRealtime();
+                if (left <= 0) {
+                    return true;
+                }
+                Thread.sleep(Math.min(left, 250));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
     /** One GET. Failures keep what the message and the log need: the kind of network error, the status, Retry-After. */
-    private static FetchResult fetchOnce(String url, String etag, String lastModified, boolean personal) {
+    private static FetchResult fetchOnce(String url, String etag, String lastModified, boolean personal, ListFetcher.Cancel cancel) {
         final FetchResult r = new FetchResult();
         try {
-            final ListFetcher.Response response = ListFetcher.get(url, etag, lastModified);
+            final ListFetcher.Response response = ListFetcher.get(url, etag, lastModified, cancel);
             r.httpCode = response.code;
             if (response.code == 304) {
                 r.notModified = true;
@@ -694,6 +723,9 @@ public final class ProxyListsController {
         } catch (IOException e) {
             r.failure = FetchPolicy.Failure.NETWORK;
             r.networkKind = FetchPolicy.classify(e);
+            if (cancel.isCancelled()) {
+                return r; // stopped on purpose (R182): its result is dropped
+            }
             // The evidence for "why": the exception class always; its message only for lists that are not personal,
             // so a member's token can never end up in a log.
             FileLog.e("proxy lists: " + hostOf(url) + " failed, " + r.networkKind + ": " + e.getClass().getName()

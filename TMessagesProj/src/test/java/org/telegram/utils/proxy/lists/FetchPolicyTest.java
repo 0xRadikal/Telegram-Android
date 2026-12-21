@@ -187,4 +187,10 @@ public class FetchPolicyTest {
         // A request more than a day past the normal time is not trusted (a broken header or clock).
         assertTrue(FetchPolicy.isDue(now, now - 7 * H, now - 20 * M, 1, 6, now + 3 * 24 * H));
     }
+
+    @Test public void aWholeDownloadIsLimitedToAMinute() {
+        // REVIEW R182: the per-read timeouts never end a trickle; one download, redirects included, gets a minute.
+        assertEquals(60_000, FetchPolicy.TOTAL_TIMEOUT_MS);
+        assertTrue(FetchPolicy.TOTAL_TIMEOUT_MS > FetchPolicy.READ_TIMEOUT_MS + FetchPolicy.CONNECT_TIMEOUT_MS);
+    }
 }
