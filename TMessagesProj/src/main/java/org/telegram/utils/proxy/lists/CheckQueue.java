@@ -19,6 +19,8 @@ import java.util.Set;
  *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session. With the
  *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
  *   checks to end (round 15).</li>
+ *   <li>Fewer at once on a link that cannot carry them ({@link CheckPace}, REVIEW R189); the urgent extra shrinks with
+ *   it.</li>
  *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
  *   <li>A result is reused while it is young enough for whoever asks: 2 minutes for failover ({@link #FRESH_MS}), 15
  *   minutes for the proxy screens ({@link #STALE_MS}, round 12), never when the user asked.</li>
@@ -66,8 +68,10 @@ public final class CheckQueue {
 
     private final int maxInFlight;
     private final int urgentExtra;
+    private final CheckPace pace;
     private final Map<String, Item> queued = new LinkedHashMap<>();
     private final Set<String> inFlight = new HashSet<>();
+    private final Map<String, Long> startedAt = new HashMap<>();
     private final Map<String, Priority> runningPriority = new HashMap<>();
     private final Set<String> webInFlight = new HashSet<>();
 
@@ -85,10 +89,16 @@ public final class CheckQueue {
      *                    {@link #URGENT_EXTRA_ENGINE} with the engine
      */
     public CheckQueue(int maxInFlight, int urgentExtra) {
+        this(maxInFlight, urgentExtra, null);
+    }
+
+    /** @param pace lowers the number at once on a slow link (with the engine), or null: always maxInFlight */
+    public CheckQueue(int maxInFlight, int urgentExtra, CheckPace pace) {
         if (maxInFlight < 1) throw new IllegalArgumentException("maxInFlight < 1");
         if (urgentExtra < 0) throw new IllegalArgumentException("urgentExtra < 0");
         this.maxInFlight = maxInFlight;
         this.urgentExtra = urgentExtra;
+        this.pace = pace;
     }
 
     public int urgentExtra() { return urgentExtra; }
@@ -134,6 +144,11 @@ public final class CheckQueue {
 
     /** The ids to start now, best first. They count as in flight until {@link #finished}. */
     public List<String> dispatch() {
+        return dispatch(0);
+    }
+
+    /** @param now a monotonic clock in ms, the one {@link #finished(String, long, boolean)} gets */
+    public List<String> dispatch(long now) {
         List<String> start = new ArrayList<>();
         while (true) {
             Item next = null;
@@ -143,14 +158,47 @@ public final class CheckQueue {
             }
             if (next == null) break;
             final boolean urgent = next.priority == Priority.FAILOVER || next.priority == Priority.USER;
-            if (inFlight.size() >= maxInFlight + (urgent ? urgentExtra : 0)) break; // the extra is theirs alone
+            if (!mayStart(urgent, now)) break;
             queued.remove(next.id);
             inFlight.add(next.id);
+            startedAt.put(next.id, now);
             runningPriority.put(next.id, next.priority);
             if (next.web) webInFlight.add(next.id);
             start.add(next.id);
         }
         return start;
+    }
+
+    private boolean mayStart(boolean urgent, long now) {
+        if (inFlight.size() >= maxInFlight + (urgent ? urgentExtra : 0)) return false; // the extra is theirs alone
+        if (pace == null) return true;
+        final int limit = Math.min(maxInFlight, pace.limit());
+        return counted(now) < limit + (urgent ? urgentExtra * limit / maxInFlight : 0);
+    }
+
+    /** The running checks that load the link: at a reduced pace, not one that has been silent for too long. */
+    private int counted(long now) {
+        final long patience = pace.patienceMs();
+        if (patience == Long.MAX_VALUE) return inFlight.size();
+        int n = 0;
+        for (long at : startedAt.values()) if (now - at < patience) n++;
+        return n;
+    }
+
+    /**
+     * Checks wait because the pace is reduced, and a running one stops counting in this many ms: {@link #dispatch}
+     * then has room, though nothing ended. -1: nothing to wait for.
+     */
+    public long nextLookMs(long now) {
+        if (pace == null || queued.isEmpty()) return -1;
+        final long patience = pace.patienceMs();
+        if (patience == Long.MAX_VALUE) return -1;
+        long next = -1;
+        for (long at : startedAt.values()) {
+            final long left = at + patience - now;
+            if (left > 0 && (next < 0 || left < next)) next = left;
+        }
+        return next;
     }
 
     /** Higher priority first; inside a priority non-WEB before WEB; otherwise keep request order. */
@@ -159,10 +207,19 @@ public final class CheckQueue {
         return !a.web && b.web;
     }
 
+    /** The check ended, or never ran: nothing is learned about the link. */
     public void finished(String id) {
         inFlight.remove(id);
+        startedAt.remove(id);
         webInFlight.remove(id);
         runningPriority.remove(id);
+    }
+
+    /** The check ended with this result (the pace learns from it; WEB checks are slow by nature and teach nothing). */
+    public void finished(String id, long now, boolean answered) {
+        final Long at = startedAt.get(id);
+        if (pace != null && at != null && !webInFlight.contains(id)) pace.finished(at, now, answered);
+        finished(id);
     }
 
     /** The priority a running check was started with (round 12: failover results are judged apart), or null. */

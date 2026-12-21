@@ -107,6 +107,17 @@ public final class FetchPolicy {
         return -1;
     }
 
+    /** A list this long that came within {@link CheckPace#QUICK_MS} proves a link of some 40 kbit/s and more. */
+    public static final int QUICK_LIST_BYTES = 8 * 1024;
+
+    /**
+     * Whether a download shows that the link is quick (REVIEW R189): the list itself (not a 304, which is a few bytes),
+     * long enough to say something, at once. Its proxies that stay silent are then dead, not starved by each other.
+     */
+    public static boolean cameQuickly(int httpCode, int bytes, long tookMs) {
+        return httpCode == 200 && bytes >= QUICK_LIST_BYTES && tookMs <= CheckPace.QUICK_MS;
+    }
+
     /**
      * The limit of the next attempt of a user-started download (REVIEW R183). Its attempts and the waits between them
      * share one TOTAL_TIMEOUT_MS: each attempt on a throttled link may use the whole minute, so three of them kept a
