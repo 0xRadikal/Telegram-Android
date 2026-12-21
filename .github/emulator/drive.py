@@ -4593,9 +4593,12 @@ def scenario_trickle(state, lc):
     if not NETLAB:
         step('trickle', ok=False, error='NETLAB is not 1')
         return state
+    # From the first byte (run 50790395766: a conditional update was a resumed TLS session and a 304, 1017 bytes in
+    # all, and a trickle that started after 6500 bytes never started). 60 bytes every 8 s: each read gets data well
+    # inside the 15 s read timeout.
     netlab('/profile', {'name': 'github-trickle', 'rules': [
         {'id': 'github-raw', 'cidr': ['185.199.108.0/22'], 'ports': [443], 'action': 'direct',
-         'trickle': {'after_down': 6500, 'bytes': 100, 'every_s': 10}}]})
+         'trickle': {'after_down': 0, 'bytes': 60, 'every_s': 8}}]})
     _, since = lab_since(10 ** 9)
     r['proxy_screen'] = ensure_proxy_screen()
     tap_tab_scrolling('Raydikalx Top 100')
@@ -4603,19 +4606,26 @@ def scenario_trickle(state, lc):
     t_up = time.time()
     r['update_tapped'] = tap_label('Update', attempts=2, exact=True) is not None
     seen = []
+    running = None
     for i in range(24):  # 6 minutes
         time.sleep(15)
         texts = texts_now()
-        mark = next((x for x in texts if 'Updating' in x or 'updated' in x or "Can't" in x or 'Can’t' in x), None)
-        seen.append((round(time.time() - t_up), mark))
-        if mark and 'Updating' not in mark:
+        upd = any(x.startswith('Updating') for x in texts)
+        done = next((x for x in texts if 'up to date' in x or 'updated ·' in x or 'updated.' in x or "Can't" in x or 'Can’t' in x), None)
+        seen.append((round(time.time() - t_up), 'Updating' if upd else None, done))
+        if upd:
+            running = round(time.time() - t_up)
+        if done or not upd:
             break
-    r['update_states'] = seen[-6:]
-    r['update_still_running_after_s'] = round(time.time() - t_up) if seen and seen[-1][1] and 'Updating' in seen[-1][1] else None
+    r['update_states'] = seen[-8:]
+    r['update_still_running_after_s'] = running
     screenshot('tr-01-update-running')
     conns, since = lab_since(since)
-    gh = [c for c in conns if c['host'].startswith('185.199.')]
-    r['github_conns'] = [(c['host'], c['down'], c['end']) for c in gh][:5]
+    gh = [c for c in conns if (c['host'] or '').startswith('185.199.')]
+    r['github_conns'] = [(c['host'], c['up'], c['down'], c['end'], c['dur_ms']) for c in gh][:5]
+    # Update again while it runs: what the app says.
+    tap_label('Update', attempts=1, exact=True)
+    r['second_tap_says'] = seen_soon(lambda x: 'already running' in x or 'Updating' in x, 5)
     # (2) another list's sheet meanwhile
     curated = PERF_BASE + 'curated.txt'
     t_sheet = time.time()
