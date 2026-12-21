@@ -613,6 +613,10 @@ class Lab:
                 self.xray.kill()
             self.xray = None
         if test.returncode == 0 and inbounds:
+            for name in ('xray-access.log', 'xray-error.log'):   # readable by the upload step (Xray makes them 0600)
+                path_log = os.path.join(self.out, name)
+                open(path_log, 'a').close()
+                os.chmod(path_log, 0o644)
             self.xray = subprocess.Popen([self.args.xray, 'run', '-c', path], stdin=subprocess.DEVNULL,
                                          stdout=open(os.path.join(self.out, 'xray-stdout.log'), 'a'),
                                          stderr=subprocess.STDOUT)

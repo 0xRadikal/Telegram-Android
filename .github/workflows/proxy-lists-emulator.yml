@@ -142,6 +142,11 @@ jobs:
           mkdir -p out/host && cp -r /tmp/android-runner/emu-crash-* out/host/ 2>/dev/null || true
           du -sh out/host 2>/dev/null || true
 
+      # netlab.py and the Xray it starts run as root; Xray's logs are 0600 (run 50787825576: the upload failed, EACCES).
+      - name: Make the lab's files readable
+        if: always() && env.NETLAB == '1'
+        run: sudo chmod -R a+rX out || true
+
       - name: Upload the results
         if: always()
         uses: actions/upload-artifact@v7
