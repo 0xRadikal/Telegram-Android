@@ -1,5 +1,7 @@
 package org.telegram.utils.proxy.lists;
 
+import java.util.ArrayDeque;
+
 /**
  * SPEC §5.4 (REVIEW R189): how many proxy checks run at once on the network as it is now.
  * <p>
@@ -10,14 +12,19 @@ package org.telegram.utils.proxy.lists;
  * blocked proxies, and a list full of them must not become slow. So the pace goes down only when the link itself shows
  * that it cannot carry it:
  * <ol>
- *   <li>An answer that took {@link #SLOW_MS} or more halves the number of checks at once, never under {@link #MIN};
- *   one within {@link #FAST_MS} adds one.</li>
+ *   <li>An answer near the engine's limit ({@link #SLOW_MS}, for a fake-TLS proxy {@link #SLOW_HEAVY_MS}) halves the
+ *   pace, never under {@link #MIN}; every second one with room to spare ({@link #FAST_MS}, {@link #FAST_HEAVY_MS}) adds
+ *   one check, if the pace was used: checks that answered in the same time must have filled it but for one place. An
+ *   answer beside dead proxies had the link to itself, and says nothing about more.</li>
  *   <li>While nothing answers, each check that ends in silence gives its place back, down to MIN. If MIN at once get no
- *   answer for {@link #TRIAL_MS} either, it is not our load: back to full speed until something answers.</li>
+ *   answer for {@link #TRIAL_MS} either, it is not our load: back to full speed until something answers. A link that
+ *   has answered, but slowly, gets twice as long: eight at once would only silence it again.</li>
  *   <li>An answer within {@link #QUICK_MS} proves the link for {@link #TRUST_MS}, because eight checks of its size fit
  *   into the engine's 10 s; so does a list that came quickly. Slow answers and silence are then the proxies' own.</li>
- *   <li>At a reduced pace a check that has been silent for half as long again as answers take is not counted: it is
- *   dead, and holds nobody up.</li>
+ *   <li>At a reduced pace a fake-TLS check counts as two, because it moves three times the bytes of a plain one (run
+ *   50920962642: with every check counted alike, plain proxies set a pace at which 12 of 43 fake-TLS ones failed). A
+ *   plain check that has been silent for half as long again as plain answers take is not counted: it is dead, and
+ *   holds nobody up.</li>
  * </ol>
  * The numbers come from a model of the link (tools/check-pace/model.py), which has the same rule and is replayed
  * against this class. Pure bookkeeping on a monotonic clock in ms; not thread-safe (the app: the UI thread).
@@ -25,80 +32,93 @@ package org.telegram.utils.proxy.lists;
 public final class CheckPace {
     /** Never fewer checks at once than this. */
     public static final int MIN = 2;
-    /** An answer this slow is near the engine's 10 s: too many checks share the link. */
+    /** At a reduced pace a fake-TLS check counts as this many. */
+    public static final int HEAVY = 2;
+    /** An answer this slow is near the engine's limit (10 s, and a new start 5 s after the request): too many at once. */
     public static final long SLOW_MS = 6_000;
-    /** An answer this fast leaves room for one more check. */
+    public static final long SLOW_HEAVY_MS = 8_000;
+    /** An answer this fast leaves room for more. */
     public static final long FAST_MS = 3_000;
+    public static final long FAST_HEAVY_MS = 5_000;
     /** An answer this fast proves the link: eight checks like it end within 10 s. */
     public static final long QUICK_MS = 1_500;
-    /** A failure this late is silence (the engine's limit is 10 s); an earlier one is an answer of its own: refused, reset. */
+    /** A failure this late is silence (the engine's limit is 10 s); an earlier one would be a refusal, no silence. */
     public static final long SILENT_MS = 9_000;
     /** How long MIN checks at once may get no answer before the silence is not blamed on our own load. */
     public static final long TRIAL_MS = 40_000;
     /** How long a quick answer, or a list that came quickly, proves the link. */
-    public static final long TRUST_MS = 90_000;
+    public static final long TRUST_MS = 180_000;
 
     private static final long NEVER = Long.MIN_VALUE / 4;
 
     private final int max;
-    private int allowed;
+    private int halves;                      // the pace, in half checks
     private int silent;                      // checks that ended in silence since the last answer
     private long cutAt = NEVER;              // when the pace last went down: checks started before it ran at the old one
     private long lastAnswerAt = NEVER;
     private long quickAt = NEVER;
     private long trialSince = NEVER;         // since when MIN at once have been getting no answer
     private boolean notOurLoad;
-    private long answersTakeMs;              // at the reduced pace, the slowest lately; 0: none yet
+    private long plainTakesMs;               // plain answers at the reduced pace, the slowest lately; 0: none yet
+    private boolean slowly;                  // the last answer was not a quick one
+    /** The latest answers, {when, weight}: as far back as a check with room to spare may have started. */
+    private final ArrayDeque<long[]> answers = new ArrayDeque<>();
 
     /** @param max checks at once on a network that carries them */
     public CheckPace(int max) {
         if (max < MIN) throw new IllegalArgumentException("max < " + MIN);
         this.max = max;
-        this.allowed = max;
+        this.halves = 2 * max;
     }
 
-    /** How many checks may run at once now, {@link #MIN} to max. */
+    /** How many (plain) checks may run at once now, {@link #MIN} to max. */
     public int limit() {
-        return Math.max(MIN, allowed - silent);
+        return Math.max(MIN, halves / 2 - silent);
     }
 
-    /** At a reduced pace, a check running for longer than this is not counted any more; Long.MAX_VALUE: every one is. */
+    /** At a reduced pace, a plain check running for longer than this is not counted; Long.MAX_VALUE: every one is. */
     public long patienceMs() {
-        if (limit() >= max || answersTakeMs == 0) return Long.MAX_VALUE;
-        return Math.max(SLOW_MS, answersTakeMs * 3 / 2);
+        if (limit() >= max || plainTakesMs == 0) return Long.MAX_VALUE;
+        return Math.max(SLOW_MS, plainTakesMs * 3 / 2);
     }
 
-    /** A check has ended. Not for WEB proxies: theirs run one at a time and take up to 30 s by nature. */
-    public void finished(long startedAt, long now, boolean answered) {
+    /**
+     * A check has ended. Not for WEB proxies: theirs run one at a time and take up to 30 s by nature.
+     * @param heavy a fake-TLS proxy's
+     */
+    public void finished(long startedAt, long now, boolean answered, boolean heavy) {
         final long took = now - startedAt;
         if (answered) {
             lastAnswerAt = now;
             trialSince = NEVER;
             notOurLoad = false;
-            if (took <= QUICK_MS) {
+            slowly = took > QUICK_MS;
+            if (!slowly) {
                 quickAt = now;
-                allowed = max;
+                halves = 2 * max;
                 silent = 0;
                 return;
             }
+            while (!answers.isEmpty() && now - answers.peekFirst()[0] >= FAST_HEAVY_MS) answers.removeFirst();
+            answers.addLast(new long[] {now, heavy ? HEAVY : 1});
             if (silent > 0) {
                 slower(now, limit()); // it answered at the pace that silence had left
                 silent = 0;
             }
             if (startedAt < cutAt) return; // at the old pace: it says nothing about this one
-            answersTakeMs = Math.max(took, answersTakeMs * 4 / 5);
-            if (took >= SLOW_MS) {
-                if (allowed > MIN && now - quickAt >= TRUST_MS) slower(now, Math.max(MIN, allowed / 2));
-            } else if (took <= FAST_MS && allowed < max) {
-                allowed++;
+            if (!heavy) plainTakesMs = Math.max(took, plainTakesMs * 4 / 5);
+            if (took >= (heavy ? SLOW_HEAVY_MS : SLOW_MS)) {
+                if (halves / 2 > MIN && now - quickAt >= TRUST_MS) slower(now, Math.max(MIN, halves / 4));
+            } else if (took <= (heavy ? FAST_HEAVY_MS : FAST_MS) && halves < 2 * max && answeredSince(startedAt) >= halves / 2 - 1) {
+                halves++;
             }
             return;
         }
         if (took < SILENT_MS || lastAnswerAt >= startedAt || now - quickAt < TRUST_MS || notOurLoad) {
             return; // refused, or others answered meanwhile, or the link is proven: the proxy is dead
         }
-        if (trialSince != NEVER && now - trialSince >= TRIAL_MS) {
-            allowed = max;
+        if (trialSince != NEVER && now - trialSince >= (slowly ? 2 : 1) * TRIAL_MS) {
+            halves = 2 * max;
             silent = 0;
             trialSince = NEVER;
             notOurLoad = true;
@@ -108,10 +128,17 @@ public final class CheckPace {
         if (limit() == MIN && trialSince == NEVER) trialSince = now;
     }
 
+    /** What the checks weigh that have answered since then: they shared the link with one that started then. */
+    private int answeredSince(long at) {
+        int n = 0;
+        for (long[] a : answers) if (a[0] > at) n += (int) a[1];
+        return n;
+    }
+
     private void slower(long now, int to) {
-        allowed = to;
+        halves = 2 * to;
         cutAt = now;
-        answersTakeMs = 0;
+        plainTakesMs = 0;
     }
 
     /** Other evidence that the link is quick: a list of some size came at once. */
@@ -121,13 +148,15 @@ public final class CheckPace {
 
     /** Another network (Wi-Fi to mobile data): nothing learned about the old one holds. */
     public void reset() {
-        allowed = max;
+        halves = 2 * max;
         silent = 0;
         cutAt = NEVER;
         lastAnswerAt = NEVER;
         quickAt = NEVER;
         trialSince = NEVER;
         notOurLoad = false;
-        answersTakeMs = 0;
+        plainTakesMs = 0;
+        slowly = false;
+        answers.clear();
     }
 }

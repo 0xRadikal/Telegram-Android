@@ -4537,6 +4537,9 @@ def scenario_iranlike(state, lc):
     r['false_unavailable'] = [w for w in wrong if w['app'] == 'unavailable' and w['proxy'] in clean_ok]
     r['unavailable_also_on_clean_network'] = len([w for w in wrong if w['app'] == 'unavailable' and w['proxy'] not in clean_ok])
     r['lab_labels'] = {k: list(truth.values()).count(k) for k in set(truth.values())}
+    # REVIEW R192: the last blocked ones fail after the last answer; without Telegram connected they waited for ever.
+    r['unchecked'] = len([1 for v in app_verdicts(st).values() if v[0] == 'unchecked'])
+    r['card_still_checking'] = card_checking()
     screenshot('ir-05-checked')
     # (3) connect to the fastest
     t_fast = device_ms()
@@ -4587,6 +4590,8 @@ def scenario_iranlike(state, lc):
     r['total_block_conns_per_min'] = lab_rate(conns, set(ips), time.time() - t_total)
     r['total_block_distinct_proxies'] = len(set(c['host'] for c in conns if c['host'] in set(ips)))
     r['current_during_block'] = proxy_key(current_proxy(read_prefs()[1]))
+    r['rows_during_block'] = rows_saying()
+    r['card_during_block'] = card_checking()
     screenshot('ir-08-total-block')
     # (6) the working ones come back
     netlab('/profile', {'name': 'iran-' + variant, 'rules': iran_rules(tg_action, ips, seed, IRAN_SPREAD)})
@@ -4597,10 +4602,147 @@ def scenario_iranlike(state, lc):
     screenshot('ir-09-recovered')
     r['anr'] = len(APP_ANRS)
     ok = (r['list_added'] and not r['false_available'] and r['fastest_connected_ms'] is not None
-          and r['switch_s'] is not None and r['recovered_ms'] is not None)
+          and r['unchecked'] == 0 and r['card_still_checking'] is None and r['switch_s'] is not None and r['recovered_ms'] is not None)
     step('iranlike', ok=bool(ok), **r)
     netlab('/profile', {'name': 'pass'})
     return dump_state(read_prefs()[1], 'iranlike-end')
+
+
+LOOK_RX = r'proxy lists: does the network work\? asking '
+UNCONFIRMED_RX = r'proxy lists: nothing answers: \d+ failures shown, not stored'
+
+
+def rows_saying():
+    """The statuses of the proxy rows on screen, counted: {'Unavailable': 7, ...}."""
+    nodes = ui_nodes()
+    out = {}
+    for n in visible_rows(nodes):
+        said = str(row_status(nodes, n)[0])
+        out[said] = out.get(said, 0) + 1
+    return out
+
+
+def ensure_rotation_off():
+    for _ in range(3):
+        if not rotation_on()[0]:
+            return True
+        tap_autoswitch(True)
+        time.sleep(2)
+    return not rotation_on()[0]
+
+
+def scenario_blackout(state, lc):
+    """REVIEW R192: "Checking…" must end when nothing answers, and the list must come right by itself afterwards. After
+    the sweep, with Auto-switch off and the list's tab open, every connection hangs. (1) Test All: when does the card
+    stop saying "Checking…", what do the rows say then, and is a failure stored for proxies that worked a minute ago?
+    (2) Three minutes more: how often does the app look for the network? (3) Check Now on a row: when does it have its
+    answer? (4) The proxies work again, while Telegram's datacenters and the proxy in use stay blocked: Telegram cannot
+    connect, so only the app's own look can tell. When is the list right again?"""
+    r = {}
+    if not NETLAB:
+        step('blackout', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Raydikalx Top 100'
+    clean_ok = [i for i, v in app_verdicts(dump_state(read_prefs()[1], 'bo-clean')).items() if v[0] == 'available']
+    r['clean_available'] = len(clean_ok)
+    ips, _, names = list_proxy_hosts(list_url())
+    ensure_proxy_screen()
+    tap_tab('My Proxies')
+    page_to_top()
+    r['rotation_off'] = ensure_rotation_off()
+    tap_tab_scrolling(label)
+    netlab('/profile', {'name': 'blackout', 'default': {'action': 'hang', 'hang_s': HANG_S}})
+    netlab('/kill', {})
+    # (1)
+    tapped, t0 = None, 0
+    for _ in range(7):
+        page_to_top()
+        t0 = device_ms()
+        tapped = tap_label('Test All', attempts=1, exact=True)
+        if tapped is not None:
+            break
+    r['test_all_tapped'] = tapped is not None
+    seen, ended, last = False, None, None
+    while (device_ms() - t0) / 1000 < 420:
+        time.sleep(4)
+        now = card_checking()
+        if now is not None:
+            seen, last = True, now
+        elif seen:
+            time.sleep(3)
+            if card_checking() is None:
+                ended = round((device_ms() - t0) / 1000)
+                break
+    r['card_said_checking'], r['last_checking'], r['checking_ended_s'] = seen, last, ended
+    time.sleep(2)
+    r['card_then'] = [x for x in texts_now() if len(x) < 60][:14]
+    r['rows_then'] = rows_saying()
+    screenshot('bo-01-nothing-answers')
+    st = dump_state(read_prefs()[1], 'bo-blackout')
+    now = app_verdicts(st)
+    r['stored_as_failed'] = len([i for i in clean_ok if now.get(i, ('gone',))[0] == 'unavailable'])
+    # (2)
+    _, since = lab_since(10 ** 9)
+    t_quiet = device_ms()
+    time.sleep(180)
+    conns, _ = lab_since(since)
+    secs = (device_ms() - t_quiet) / 1000
+    r['looks_in_3_min'] = len(lc.lines_since(t_quiet, LOOK_RX))
+    r['checks_in_3_min'] = sched_checks(lc, t_quiet)
+    r['proxy_conns_per_min'] = lab_rate(conns, set(ips), secs)
+    r['card_after_3_min'] = card_checking()
+    r['rows_after_3_min'] = rows_saying()
+    # (3)
+    row = next(iter(visible_rows()), None)
+    if row is None:
+        swipe_up_small()
+        time.sleep(1)
+        row = next(iter(visible_rows()), None)
+    if row is not None:
+        long_press(row)
+        t_now = device_ms()
+        r['check_now_tapped'] = tap_label('Check Now', attempts=2, exact=True) is not None
+        hit = wait_log(lc, UNCONFIRMED_RX, t_now, 60)
+        r['check_now_answer_s'] = round((hit[0] - t_now) / 1000) if hit else None
+        time.sleep(0.6)
+        screenshot('bo-02-check-now')
+    # (4)
+    cur = current_proxy(read_prefs()[1])
+    hosts_cur = names.get(cur.get('ip'), [cur.get('ip')])
+    netlab('/profile', {'name': 'proxies-back', 'rules': [
+        {'id': 'tg-dc', 'cidr': ['telegram'], 'action': 'hang', 'hang_s': HANG_S},
+        {'id': 'in-use', 'hosts': hosts_cur, 'action': 'hang', 'hang_s': HANG_S}]})
+    t_back = device_ms()
+    back, available = None, 0
+    while (device_ms() - t_back) / 1000 < 240:
+        time.sleep(5)
+        st = dump_state(read_prefs()[1], 'bo-back')
+        prox = st.get('proxies', {})
+        available = len([i for i in clean_ok if prox.get(i, {}).get('lastOkAt', 0) >= t_back])
+        if available >= 0.9 * len(clean_ok):
+            back = round((device_ms() - t_back) / 1000)
+            break
+    first = next(iter(lc.lines_since(t_back, r'proxy lists: check [0-9a-f]+ started')), None)
+    r['second_tries_start_s'] = round((first[0] - t_back) / 1000) if first else None
+    r['available_again'], r['available_again_s'] = available, back
+    r['connected_meanwhile'] = any(x.endswith('-> 3') for x in state_changes(lc, t_back))
+    time.sleep(4)
+    r['rows_at_the_end'] = rows_saying()
+    screenshot('bo-03-back')
+    netlab('/profile', {'name': 'pass'})
+    netlab('/kill', {})
+    t = device_ms()
+    r['reconnected_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=90))
+    r['anr'] = len(APP_ANRS)
+    r['checks'] = {
+        'checking_ends': ended is not None and ended <= 260 and not r['rows_then'].get('Checking...'),
+        'nothing_stored': r['stored_as_failed'] == 0,
+        'looks_once_a_minute': 1 <= r['looks_in_3_min'] <= 5 and r['checks_in_3_min'] == 0,
+        'check_now_answers': (r.get('check_now_answer_s') or 99) <= 45,
+        'list_right_again_within_2_min': back is not None and back <= 120,
+    }
+    step('blackout', ok=r['anr'] == 0 and all(r['checks'].values()), **r)
+    return dump_state(read_prefs()[1], 'blackout-end')
 
 
 TRICKLE_PROFILE = {'name': 'github-trickle', 'rules': [
@@ -5309,6 +5451,8 @@ def main():
             state = scenario_labcheck(state, lc)
         if 'trickle' in SCENARIOS:
             state = scenario_trickle(state, lc)
+        if 'blackout' in SCENARIOS:
+            state = scenario_blackout(state, lc)
         if 'iranlike' in SCENARIOS:
             state = scenario_iranlike(state, lc)
         if 'weaknet' in SCENARIOS:
