@@ -12156,7 +12156,7 @@
     <string name="ProxyListRemoved">%1$s removed</string>
     <string name="ProxyListUpdated">%1$s updated. Proxies: %2$d</string>
     <string name="ProxyListUpToDate">%1$s is up to date</string>
-    <string name="ProxyListUpdateBusy">An update is already running. Try again in a few seconds.</string>
+    <string name="ProxyListUpdateBusy">An update is already running.</string>
     <string name="ProxyListCantAdd">Can\'t add the list: %1$s</string>
     <string name="ProxyListCantUpdate">Can\'t update: %1$s</string>
     <string name="ProxyListReasonNoConnection">no connection</string>

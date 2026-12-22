@@ -1012,8 +1012,9 @@ public class ProxyListPage extends FrameLayout {
             final ArrayList<TextView> order = new ArrayList<>();
             if (url) {
                 setButton(updateButton, R.drawable.msg_retry, getString(R.string.ProxyListUpdateShort));
-                updateButton.setEnabled(!updating);
-                updateButton.setAlpha(updating ? .5f : 1f);
+                final boolean asked = ProxyListsController.getInstance().isUserUpdating(list.id); // a background one gives way (R196)
+                updateButton.setEnabled(!asked);
+                updateButton.setAlpha(asked ? .5f : 1f);
                 order.add(updateButton);
             }
             if (!members.isEmpty()) { // nothing to test yet: the hint under the card says how to fill it

@@ -155,7 +155,8 @@ public final class ProxyListsController {
     private final Map<String, Integer> generations = new HashMap<>();
     /** The running download of each list (UI thread): a newer one, a removal or a closed sheet stops it (R182). */
     private final Map<String, ListFetcher.Cancel> downloads = new HashMap<>();
-    private final Set<String> updating = new HashSet<>();
+    /** The lists being updated. True: the user asked for it and waits, so a background update gives way to it (R196). */
+    private final Map<String, Boolean> updating = new HashMap<>();
     private final Set<String> adding = new HashSet<>();
     private final Map<String, Long> lastManualUpdate = new HashMap<>();
     private final Map<String, Long> lastEarlyUpdate = new HashMap<>(); // elapsed (R195)
@@ -288,7 +289,7 @@ public final class ProxyListsController {
      */
     public void updateEarly(String listId) {
         final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
-        if (!resumed || l == null || !l.autoUpdate || !"url".equals(l.sourceType) || updating.contains(listId)) {
+        if (!resumed || l == null || !l.autoUpdate || !"url".equals(l.sourceType) || updating.containsKey(listId)) {
             return;
         }
         final long elapsed = SystemClock.elapsedRealtime();
@@ -543,12 +544,14 @@ public final class ProxyListsController {
     }
 
     /**
+     * A manual update takes the place of a background one that is running (REVIEW R196). On a blocked network that one may
+     * take two minutes, and more behind other lists: the user was told that an update runs already, and then nothing.
      * @return false if nothing was started (not a URL list, already updating, or a manual update within 10 s);
      * otherwise the callback, if any, runs once with the result unless the list is removed meanwhile
      */
     public boolean updateList(String listId, boolean manual, UpdateCallback callback) {
         final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
-        if (l == null || !"url".equals(l.sourceType) || updating.contains(listId)) {
+        if (l == null || !"url".equals(l.sourceType) || (manual ? isUserUpdating(listId) : updating.containsKey(listId))) {
             return false;
         }
         final long now = System.currentTimeMillis();
@@ -567,8 +570,8 @@ public final class ProxyListsController {
     /** @param early before its time (R195): if it fails, nothing is noted */
     private void startUpdate(ListsState.ListInfo l, boolean manual, boolean early, UpdateCallback callback) {
         final String listId = l.id;
-        updating.add(listId);
-        fetch(l, true, manual, result -> {
+        updating.put(listId, manual);
+        fetch(l, true, manual, result -> { // a running download of the list is stopped
             updating.remove(listId);
             final ListsState.ListInfo current = ProxyListsStore.get().list(listId);
             if (current != l) {
@@ -630,7 +633,12 @@ public final class ProxyListsController {
 
     /** True while the list is being downloaded (its card says so). */
     public boolean isUpdating(String listId) {
-        return listId != null && updating.contains(listId);
+        return listId != null && updating.containsKey(listId);
+    }
+
+    /** True while an update that the user asked for runs: until its result comes, another one makes no sense. */
+    public boolean isUserUpdating(String listId) {
+        return Boolean.TRUE.equals(updating.get(listId));
     }
 
     /** Removes a list (UI thread). Proxies in other lists stay; pinned and current ones move to My Proxies. */
@@ -1884,7 +1892,7 @@ public final class ProxyListsController {
             if (l == null || !"url".equals(l.sourceType)) {
                 return;
             }
-            if (getInstance().isUpdating(listId)) {
+            if (getInstance().isUserUpdating(listId)) {
                 bulletin(Bulletin.TYPE_ERROR, LocaleController.getString(R.string.ProxyListUpdateBusy));
             } else {
                 // Updated less than 10 s ago (the debounce, §5.1): that result stands. Saying "an update is already
