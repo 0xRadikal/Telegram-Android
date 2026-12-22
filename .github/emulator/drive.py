@@ -4631,6 +4631,110 @@ def ensure_rotation_off():
     return not rotation_on()[0]
 
 
+NO_PROXY_RX = r'proxy lists: auto-switch round ended: no working proxy'
+ROUND_RX = r'proxy lists: auto-switch round \('
+
+
+def scenario_comeback(state, lc):
+    """REVIEW R193, R194: nothing works for a while, and then every proxy works again but the one in use. Telegram's
+    state stays "connecting" all the time, so no change of it tells auto-switch to look again. After the sweep (every
+    proxy answered a moment ago), Auto-switch on with 5 s, Proxy Settings closed: (1) Telegram's datacenters and every
+    proxy hang, for a minute after the first round that found nothing (4 minutes at most): does the app leave the user's
+    proxy though nothing answers, and how hard does it try? (2) Every proxy but the one in use works again: seconds until
+    the app has switched, and until it is connected (6 minutes at most). (3) The app behind the launcher for 90 s, all
+    blocked again: how many checks there?"""
+    r = {}
+    if not NETLAB:
+        step('comeback', ok=False, error='NETLAB is not 1')
+        return state
+    ips, _, names = list_proxy_hosts(list_url())
+    good = best_working(state)
+    if not good:
+        step('comeback', ok=False, error='no working proxy')
+        return state
+    connect_good(lc, good[0][2], 'cb-00-good')
+    ensure_proxy_screen()
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)
+    t_re = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    c = wait_connected(lc, t_re, timeout=60)
+    r['restarted_connected_ms'] = (c - t_re) if c else None
+    time.sleep(12)  # its first reconnects are no drops
+    r['proxy_before'] = current_key()
+    hang_tg = {'id': 'tg-dc', 'cidr': ['telegram'], 'action': 'hang', 'hang_s': HANG_S}
+    # (1)
+    netlab('/profile', {'name': 'cb-total', 'rules': [hang_tg, {'id': 'proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
+    netlab('/kill', {})
+    t_block = device_ms()
+    _, since = lab_since(10 ** 9)
+    hops, last, over = [], r['proxy_before'], None
+    while (device_ms() - t_block) / 1000 < 240:
+        time.sleep(5)
+        k = current_key()
+        if k != last:
+            hops.append({'s': round((device_ms() - t_block) / 1000), 'to': k})
+            last = k
+        over = next((t for t, _ in lc.lines_since(t_block, NO_PROXY_RX)), None)
+        if over is not None and device_ms() - over > 60_000:
+            break
+    secs = (device_ms() - t_block) / 1000
+    conns, _ = lab_since(since)
+    r['hops_while_nothing_answers'] = hops
+    r['first_round_over_s'] = round((over - t_block) / 1000) if over else None
+    r['blocked_s'] = round(secs)
+    r['proxy_conns_per_min'] = lab_rate(conns, set(ips), secs)
+    r['checks'] = sched_checks(lc, t_block)
+    r['rounds'] = len(lc.lines_since(t_block, ROUND_RX))
+    if over is not None:
+        r['checks_in_the_minute_after'] = sched_checks(lc, over)
+        r['rounds_in_the_minute_after'] = len(lc.lines_since(over, ROUND_RX))
+    screenshot('cb-01-nothing-answers')
+    # (2)
+    used = current_proxy(read_prefs()[1])
+    r['proxy_in_use'] = proxy_key(used)
+    hosts_used = names.get(used.get('ip'), [used.get('ip')])
+    in_use = {'id': 'in-use', 'hosts': hosts_used, 'action': 'hang', 'hang_s': HANG_S}
+    netlab('/profile', {'name': 'cb-back', 'rules': [hang_tg, in_use]})
+    t_back = device_ms()
+    switched = None
+    while (device_ms() - t_back) / 1000 < 360:
+        time.sleep(3)
+        if current_key() != r['proxy_in_use']:
+            switched = round((device_ms() - t_back) / 1000)
+            break
+    r['switched_after_s'] = switched
+    c = wait_connected(lc, t_back, timeout=60) if switched is not None else None
+    r['connected_after_s'] = round((c - t_back) / 1000) if c else None
+    r['rounds_until_then'] = len(lc.lines_since(t_back, ROUND_RX))
+    r['checks_until_then'] = sched_checks(lc, t_back)
+    r['states'] = [(t - t_back, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t_back, STATE_RX)][:20]
+    r['app_log'] = [e for e in app_events(lc, t_back) if e[1].startswith(('auto-switch', 'kept', 'connection'))][:30]
+    screenshot('cb-02-back')
+    # (3)
+    netlab('/profile', {'name': 'cb-total-2', 'rules': [hang_tg, {'id': 'proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
+    netlab('/kill', {})
+    time.sleep(100)  # a whole round, so that only later looks are left
+    shell('input keyevent KEYCODE_HOME')
+    time.sleep(12)
+    t_bg = device_ms()
+    time.sleep(90)
+    r['checks_in_background_90s'] = sched_checks(lc, t_bg)
+    netlab('/profile', {'name': 'pass'})
+    t_fg = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    c = wait_connected(lc, t_fg, timeout=120)
+    r['connected_at_the_end_ms'] = (c - t_fg) if c else None
+    r['anr'] = len(APP_ANRS)
+    r['verdicts'] = {
+        'stays_on_the_users_proxy_while_nothing_answers': not hops,
+        'on_a_working_proxy_within_120s': switched is not None and switched <= 120 and r['connected_after_s'] is not None,
+        'quiet_in_the_background': r['checks_in_background_90s'] <= 12,
+    }
+    step('comeback', ok=r['anr'] == 0 and all(r['verdicts'].values()), **r)
+    return dump_state(read_prefs()[1], 'comeback-end')
+
+
 def scenario_blackout(state, lc):
     """REVIEW R192: "Checking…" must end when nothing answers, and the list must come right by itself afterwards. After
     the sweep, with Auto-switch off and the list's tab open, every connection hangs. (1) Test All: when does the card
@@ -5451,6 +5555,8 @@ def main():
             state = scenario_labcheck(state, lc)
         if 'trickle' in SCENARIOS:
             state = scenario_trickle(state, lc)
+        if 'comeback' in SCENARIOS:
+            state = scenario_comeback(state, lc)
         if 'blackout' in SCENARIOS:
             state = scenario_blackout(state, lc)
         if 'iranlike' in SCENARIOS:
