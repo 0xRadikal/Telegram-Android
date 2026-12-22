@@ -12,8 +12,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class ProxyRotationController implements NotificationCenter.NotificationCenterDelegate {
     private final static ProxyRotationController INSTANCE = new ProxyRotationController();
@@ -52,6 +54,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // the proxy is looked at again as a kept one is, but such a round asks only eight candidates, in turn, until
     // something answers. A proxy that is down also gets its timeout when Auto-switch is turned on, when proxies are
     // added, and when the app comes back to the foreground, not only when the state changes.
+    // Where proxies get blocked, a whole list may be dead hours before its next update, while its source has new ones
+    // (REVIEW R195). So when the proxy in use has failed and nobody answers in its place, the lists are updated before
+    // their time, and what is new is asked next.
     // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
     // reports "connecting"); the same rules hold.
     private static final long VERDICT_WAIT_MS = 12_000; // the engine's own check timeout is 10 s
@@ -93,6 +98,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long verdictCount;            // the current proxy's result count when the round asked for its check
     private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
     private int failoverBatch;
+    private long batchStartedAt;          // elapsed
     private final ArrayDeque<Long> trouble = new ArrayDeque<>(); // drops and kept-while-down rounds (elapsed)
     private long lastUnstableSwitchAt = NEVER;
     private long keptDelayMs;             // the wait before a kept proxy that stays down is looked at again
@@ -101,6 +107,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private int foundNothingOn;           // the kind of network (Wi-Fi, mobile data) that round began on
     private int roundOn;                  // and the round that runs
     private int nextCandidate;            // whose turn it is, while a round asks only a few
+    private final Set<SharedConfig.ProxyInfo> askedInVain = new HashSet<>(); // the candidates since then: others are new
     private long connectedAt = NEVER;
     private long heldAt = NEVER;          // when a connection that had held for HELD_MS dropped
     private int lastState = -1;
@@ -172,12 +179,17 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     /** The proxy is down and no timer runs, though no change of the state may follow: it gets its timeout (R194). */
     private void armIfDown() {
         if (isCurrentlyChecking || armed || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()
-                || SharedConfig.proxyList.size() <= 1 || !connectingToProxy()) {
+                || !somewhereToGo() || !connectingToProxy()) {
             return;
         }
         final int seconds = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout);
         FileLog.d("proxy lists: the proxy is down; auto-switch after " + seconds + " s");
         lookAgain(seconds * 1000L);
+    }
+
+    /** There is another proxy, or a list may bring one: a channel's list may have only the proxy in use (R195). */
+    private static boolean somewhereToGo() {
+        return SharedConfig.proxyList.size() > 1 || ProxyListsController.mayBringProxies();
     }
 
     private void lookAgain(long delayMs) {
@@ -221,8 +233,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (few) {
             failoverBatches = nextFew(failoverBatches);
         } else {
-            foundNothingAt = NEVER;
-            nextCandidate = 0;
+            somethingAnswers();
         }
         pruneTrouble(roundStartedAt);
         unstableRound = trouble.size() >= TROUBLE_LIMIT && roundStartedAt - lastUnstableSwitchAt >= UNSTABLE_SWITCH_GAP_MS;
@@ -230,8 +241,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 + (ApplicationLoader.mainInterfacePaused ? ", in the background" : "")
                 + (unstableRound ? ", unstable: " + trouble.size() + " drops in 3 min" : "") + "), "
                 + (few ? "nothing answered so far: a few of the candidates" : failoverBatches.size() + " batches"));
-        if (failoverBatches.isEmpty()) {
-            endRound("no candidates"); // nothing to switch to: nothing to check either
+        if (failoverBatches.isEmpty()) { // nothing to switch to: nothing to check either
+            if (connected() || !ProxyListsController.mayBringProxies()) {
+                endRound("no candidates");
+            } else {
+                foundNothing();
+                ProxyListsController.getInstance().onNothingAnswers(true); // but the lists may bring somebody (R195)
+            }
             return;
         }
         checkCurrent();
@@ -273,7 +289,44 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         endRound("no working proxy");
         foundNothingAt = SystemClock.elapsedRealtime();
         foundNothingOn = roundOn; // the network may have changed meanwhile: then the next round asks all of them there
+        for (List<SharedConfig.ProxyInfo> batch : failoverBatches) {
+            askedInVain.addAll(batch);
+        }
         lookAgainLater("nothing answers");
+    }
+
+    private void somethingAnswers() {
+        foundNothingAt = NEVER;
+        nextCandidate = 0;
+        askedInVain.clear();
+    }
+
+    /** Nothing answers, and a list's update has brought proxies nobody has asked: no need to wait for the later look. */
+    private void lookAtNewOnes() {
+        if (keptRecheck && foundNothingAt != NEVER && !without(askedInVain, ProxyListsController.failoverBatches()).isEmpty()) {
+            lookAgain(0);
+        }
+    }
+
+    /** The proxies that lists' updates have brought while this round ran are asked next, before the rest (R195). */
+    private void insertNewOnes() {
+        final Set<SharedConfig.ProxyInfo> known = new HashSet<>(askedInVain);
+        for (List<SharedConfig.ProxyInfo> batch : failoverBatches) {
+            known.addAll(batch);
+        }
+        failoverBatches.addAll(failoverBatch, without(known, ProxyListsController.failoverBatches()));
+    }
+
+    private static List<List<SharedConfig.ProxyInfo>> without(Set<SharedConfig.ProxyInfo> known, List<List<SharedConfig.ProxyInfo>> batches) {
+        final List<List<SharedConfig.ProxyInfo>> left = new ArrayList<>();
+        for (List<SharedConfig.ProxyInfo> batch : batches) {
+            final List<SharedConfig.ProxyInfo> some = new ArrayList<>(batch);
+            some.removeAll(known);
+            if (!some.isEmpty()) {
+                left.add(some);
+            }
+        }
+        return left;
     }
 
     /** Nobody answered in the last round, nothing has shown since that a network works, and it is the same kind of network. */
@@ -282,8 +335,12 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 && foundNothingOn == ApplicationLoader.getAutodownloadNetworkType();
     }
 
-    /** After a whole round in vain, the later ones ask this many candidates each, in turn (R194). */
+    /** After a whole round in vain, the later ones ask the new candidates, or else FAILOVER_TOP_N of them, in turn (R194). */
     private List<List<SharedConfig.ProxyInfo>> nextFew(List<List<SharedConfig.ProxyInfo>> batches) {
+        final List<List<SharedConfig.ProxyInfo>> fresh = without(askedInVain, batches);
+        if (!fresh.isEmpty()) {
+            return fresh;
+        }
         final List<SharedConfig.ProxyInfo> all = new ArrayList<>();
         for (List<SharedConfig.ProxyInfo> batch : batches) {
             all.addAll(batch);
@@ -295,7 +352,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         for (int i = 0; i < Limits.FAILOVER_TOP_N; i++) {
             few.add(all.get(nextCandidate++ % all.size()));
         }
-        return Collections.singletonList(few);
+        return new ArrayList<>(Collections.singletonList(few));
     }
 
     private void startFailoverBatch() {
@@ -305,8 +362,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return;
         }
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        batchStartedAt = SystemClock.elapsedRealtime();
+        final Set<SharedConfig.ProxyInfo> there = new HashSet<>(SharedConfig.proxyList);
         int good = 0;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
+            if (!there.contains(info)) {
+                continue; // removed since the round began, by its list's update
+            }
             // A failure younger than 2 minutes is reused. A good result is not: it is from before the drop, and where
             // nothing worked any more, auto-switch went from one such proxy to the next every 15 s (REVIEW R193).
             if (scheduler.isPending(info) || scheduler.latestLatency(info, CheckQueue.FRESH_MS) <= 0) {
@@ -396,12 +458,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return;
         }
 
+        final Set<SharedConfig.ProxyInfo> there = new HashSet<>(SharedConfig.proxyList);
         SharedConfig.ProxyInfo best = null;
         long bestPing = Long.MAX_VALUE;
         boolean waiting = false;
         boolean notAsked = false;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
-            if (info == null || info == SharedConfig.currentProxy || !SharedConfig.proxyList.contains(info)) {
+            if (info == null || info == SharedConfig.currentProxy || !there.contains(info)) {
                 continue; // the current one, or removed meanwhile (its list was removed)
             }
             if (scheduler.isPending(info)) {
@@ -417,11 +480,16 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
         }
         if (best == null) {
+            final boolean nobody = !waiting || now - batchStartedAt >= ASK_OTHERS_MS;
             if (!waiting && notAsked) {
                 askOthers(false);
             } else if (!waiting) {
                 failoverBatch++; // every candidate of this batch failed: try the rest
+                insertNewOnes();
                 startFailoverBatch();
+            }
+            if (nobody) { // the current one failed, and nobody takes its place: the lists may bring others (R195)
+                ProxyListsController.getInstance().onNothingAnswers(true);
             }
             return;
         }
@@ -568,7 +636,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (id == NotificationCenter.proxyCheckDone) {
             if (!isCurrentlyChecking) {
                 if (keptRecheck && foundNothingAt != NEVER && !nothingWorks()) {
-                    foundNothingAt = NEVER;
+                    somethingAnswers();
                     lookAgain(0); // somebody answers again (the user tests a list): no need to wait for the later look
                 }
                 maybeSwitchToFaster();
@@ -577,6 +645,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             switchToAvailable(); // also ends the round if auto-switch or the proxy was turned off meanwhile
         } else if (id == NotificationCenter.proxyListsUpdated) {
             armIfDown(); // there may be somewhere to go now
+            lookAtNewOnes();
         } else if (id == NotificationCenter.proxySettingsChanged) {
             if (!switching) {
                 lastUserChoiceAt = SystemClock.elapsedRealtime(); // the user's own choice is kept a while (R142)
@@ -596,7 +665,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 arm();
             }
         } else if (id == NotificationCenter.didUpdateConnectionState && account == UserConfig.selectedAccount) {
-            if (!SharedConfig.isProxyEnabled() && !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1) {
+            if (!SharedConfig.isProxyEnabled() && !SharedConfig.proxyRotationEnabled || !somewhereToGo()) {
                 return;
             }
 

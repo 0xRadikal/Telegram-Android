@@ -183,7 +183,7 @@ public class CheckPaceTest {
 
     @Test public void aLinkThatAnsweredSlowlyGetsTwiceTheTrial() {
         // Model: on a link a little slower than GPRS, a row of dead proxies ended the trial, and at eight at once nothing
-        // answered again: 57 of 60 working proxies called Unavailable.
+        // answered again: nearly every working proxy was called Unavailable.
         CheckPace p = new CheckPace(8);
         silentRound(p, 0);
         p.finished(35_000, 45_000, true, FAKE_TLS);  // an answer inside the trial ends it

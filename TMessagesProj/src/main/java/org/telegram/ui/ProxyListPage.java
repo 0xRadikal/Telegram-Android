@@ -425,6 +425,9 @@ public class ProxyListPage extends FrameLayout {
             }
         });
         refreshUnavailable(); // round 16: at most four times a second too
+        if (list != null && !members.isEmpty() && countOnline() == 0 && countDone() == members.size()) {
+            ProxyListsController.getInstance().updateEarly(list.id); // R195: nothing here works, its source may have new ones
+        }
     }
 
     /** The card follows the list's state now, e.g. "Updating..." right after Update (R136). */

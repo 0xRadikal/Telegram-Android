@@ -214,4 +214,24 @@ public class FetchPolicyTest {
         assertEquals(60_000, FetchPolicy.TOTAL_TIMEOUT_MS);
         assertTrue(FetchPolicy.TOTAL_TIMEOUT_MS > FetchPolicy.READ_TIMEOUT_MS + FetchPolicy.CONNECT_TIMEOUT_MS);
     }
+
+    // REVIEW R195: every proxy of a list was blocked, and its next update was hours away while its source had new ones.
+    @Test public void aListThatHasStoppedWorkingIsUpdatedBeforeItsTime() {
+        long now = 1_800_000_000_000L;
+        assertTrue(FetchPolicy.isEarlyDue(now, now - 15 * M, now - 15 * M, 0));
+        assertFalse("its content is young", FetchPolicy.isEarlyDue(now, now - 15 * M + 1, now - 3 * H, 0));
+        assertFalse("that is hours before its time", FetchPolicy.isDueMinutes(now, now - 15 * M, now - 15 * M, 0, 360, 0));
+        assertTrue("never updated, never tried", FetchPolicy.isEarlyDue(now, 0, 0, 0));
+        assertTrue("the last attempt failed 3 minutes ago", FetchPolicy.isEarlyDue(now, now - 3 * H, now - 3 * M, 0));
+        assertFalse("a moment ago", FetchPolicy.isEarlyDue(now, now - 3 * H, now - 3 * M + 1, 0));
+        assertTrue("a clock that moved back", FetchPolicy.isEarlyDue(now, now + H, now + H, 0));
+    }
+
+    @Test public void anEarlyUpdateWaitsForTheServersTimeToo() {
+        long now = 1_800_000_000_000L;
+        assertFalse(FetchPolicy.isEarlyDue(now, now - 3 * H, now - H, now + 1));
+        assertTrue("that time has come", FetchPolicy.isEarlyDue(now, now - 3 * H, now - H, now));
+        assertFalse(FetchPolicy.isEarlyDue(now, now - 3 * H, now - H, now + 24 * H));
+        assertTrue("over a day away is not trusted, as for the updates on time", FetchPolicy.isEarlyDue(now, now - 3 * H, now - H, now + 24 * H + 1));
+    }
 }

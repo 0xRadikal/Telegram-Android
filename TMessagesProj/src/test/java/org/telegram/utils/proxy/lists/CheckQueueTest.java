@@ -216,7 +216,7 @@ public class CheckQueueTest {
     }
 
     @Test public void aFakeTlsCheckCountsAsTwoOnASlowLink() {
-        // Run 50920962642: with every check counted alike, 12 of 43 working fake-TLS proxies still failed on GPRS.
+        // Run 50920962642: with every check counted alike, 12 of 34 working fake-TLS proxies still failed on GPRS.
         CheckQueue q = new CheckQueue(8, 0, new CheckPace(8));
         ask(q, 0, 8);
         q.dispatch(0);

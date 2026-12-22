@@ -3,6 +3,7 @@ package org.telegram.messenger;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import org.telegram.utils.proxy.ProxySettings;
@@ -157,6 +158,7 @@ public final class ProxyListsController {
     private final Set<String> updating = new HashSet<>();
     private final Set<String> adding = new HashSet<>();
     private final Map<String, Long> lastManualUpdate = new HashMap<>();
+    private final Map<String, Long> lastEarlyUpdate = new HashMap<>(); // elapsed (R195)
     private boolean resumed;
     private final Runnable dueCheck = this::checkDue;
 
@@ -253,6 +255,51 @@ public final class ProxyListsController {
             final long delay = Math.max(60_000L, Math.min(6 * 3_600_000L, next - now));
             AndroidUtilities.runOnUIThread(dueCheck, delay);
         }
+    }
+
+    /** A list that auto-switch uses updates itself, so it can bring proxies when there is none to switch to (R195). */
+    public static boolean mayBringProxies() {
+        for (ListsState.ListInfo l : ProxyListsStore.get().lists) {
+            if (l.autoSwitch && l.autoUpdate && "url".equals(l.sourceType)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * SPEC §5.1 (REVIEW R195): nothing answers. Where proxies get blocked, a whole list can be dead hours before its next
+     * update, while its source has new ones: the lists are updated now.
+     * @param autoSwitch the proxy in use has failed, and none of auto-switch's candidates takes its place: the lists it
+     *                   uses; false: the proxy screen's checks fail, and it shows every list
+     */
+    public void onNothingAnswers(boolean autoSwitch) {
+        for (ListsState.ListInfo l : new ArrayList<>(ProxyListsStore.get().lists)) {
+            if (l.autoSwitch || !autoSwitch) {
+                updateEarly(l.id);
+            }
+        }
+    }
+
+    /**
+     * None of this list's proxies answers: it is updated before its time, though not more often than
+     * FetchPolicy.isEarlyDue says, and only in the foreground, as every automatic update. The network itself may be down,
+     * so a failure is not shown on the card, and the updates on time keep their own schedule.
+     */
+    public void updateEarly(String listId) {
+        final ListsState.ListInfo l = ProxyListsStore.get().list(listId);
+        if (!resumed || l == null || !l.autoUpdate || !"url".equals(l.sourceType) || updating.contains(listId)) {
+            return;
+        }
+        final long elapsed = SystemClock.elapsedRealtime();
+        final Long last = lastEarlyUpdate.get(listId);
+        if (last != null && elapsed - last < FetchPolicy.EARLY_RETRY_MS
+                || !FetchPolicy.isEarlyDue(System.currentTimeMillis(), l.lastUpdatedAt, l.lastAttemptAt, l.retryNotBefore)) {
+            return;
+        }
+        lastEarlyUpdate.put(listId, elapsed);
+        FileLog.d("proxy lists: nothing answers: a list is updated before its time");
+        startUpdate(l, false, true, null);
     }
 
     /** How often a list updates itself, in minutes: the user's choice, else the list's own, else 6 hours (R140). */
@@ -512,8 +559,15 @@ public final class ProxyListsController {
             }
             lastManualUpdate.put(listId, now);
         }
-        updating.add(listId);
         l.lastAttemptAt = now;
+        startUpdate(l, manual, false, callback);
+        return true;
+    }
+
+    /** @param early before its time (R195): if it fails, nothing is noted */
+    private void startUpdate(ListsState.ListInfo l, boolean manual, boolean early, UpdateCallback callback) {
+        final String listId = l.id;
+        updating.add(listId);
         fetch(l, true, manual, result -> {
             updating.remove(listId);
             final ListsState.ListInfo current = ProxyListsStore.get().list(listId);
@@ -538,8 +592,10 @@ public final class ProxyListsController {
             }
             if (result.failure != null) {
                 final Problem problem = result.problem();
-                l.failStreak++;
-                l.lastError = problem.code();
+                if (!early) {
+                    l.failStreak++;
+                    l.lastError = problem.code();
+                }
                 // GitHub asks clients not to come back before the time it gives (Retry-After); background refreshes obey.
                 l.retryNotBefore = result.retryAfterMs > 0 ? System.currentTimeMillis() + result.retryAfterMs : 0;
                 ProxyListsStore.save(); // nothing else changes (§5.3: a bad response changes nothing)
@@ -570,7 +626,6 @@ public final class ProxyListsController {
             }
             checkDue();
         });
-        return true;
     }
 
     /** True while the list is being downloaded (its card says so). */

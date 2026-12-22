@@ -6,6 +6,7 @@ import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.CheckPace;
 import org.telegram.utils.proxy.lists.CheckQueue;
+import org.telegram.utils.proxy.lists.Limits;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyHealth;
 import org.telegram.utils.proxy.lists.ProxyLink;
@@ -107,6 +108,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private boolean savePending;
     /** Elapsed time of the last check that answered: the network worked then. */
     private long lastAnswerAt = -1;
+    /** The checks that failed since then (R195). */
+    private int failedInARow;
 
     /** A failure waiting for its second try: when it failed (elapsed), who asked, and the rows waiting for it. */
     private static final class Retry {
@@ -330,13 +333,38 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             lastSweepAt = now;
             sweptIds.clear();
         }
+        final boolean newFirst = nothingAnswers();
         for (int i = 0; i < proxies.size(); i++) {
             final SharedConfig.ProxyInfo info = proxies.get(i);
-            if (info == null || info.settings == null || !sweptIds.add(ProxyListsStore.identity(info.settings))) {
+            if (info == null || info.settings == null) {
+                continue;
+            }
+            final String id = ProxyListsStore.identity(info.settings);
+            if (!sweptIds.add(id)) {
                 continue; // asked for by this window's sweep already
             }
-            request(info, CheckQueue.Priority.SWEEP, false);
+            // A list has been updated where nothing answers (R195): what is new in it does not wait for a hundred dead ones.
+            final ListsState.ProxyMeta meta = newFirst ? ProxyListsStore.meta(id, false) : null;
+            final boolean isNew = newFirst && (meta == null || meta.lastCheckAt == 0);
+            request(info, isNew ? CheckQueue.Priority.VISIBLE : CheckQueue.Priority.SWEEP, false);
         }
+    }
+
+    /**
+     * A whole batch has failed in a row, or all there are, and the screens show no other proxy that works; the one in use
+     * does not, or Telegram would be connected.
+     */
+    private boolean nothingAnswers() {
+        if (failedInARow == 0 || connectionUp()
+                || failedInARow < Limits.FAILOVER_TOP_N && (queue.runningCount() > 0 || queue.queuedCount() > 0)) {
+            return false;
+        }
+        for (SharedConfig.ProxyInfo info : SharedConfig.proxyList) {
+            if (info.available && info != SharedConfig.currentProxy && !isPending(info)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** "Test All" on a list's card (round 13): its proxies are checked again now, whatever the age of their results. */
@@ -602,6 +630,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         final CheckQueue.Priority priority = failoverWanted.remove(id) ? CheckQueue.Priority.FAILOVER : queue.runningPriority(id);
         final boolean secondTry = secondTries.remove(id);
+        if (time == -1) {
+            failedInARow++;
+        }
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         final int before = pace != null ? pace.limit() : 0;
         queue.finished(id, SystemClock.elapsedRealtime(), time != -1);
@@ -645,6 +676,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         pump();
         if (!retries.isEmpty() && queue.runningCount() == 0 && queue.queuedCount() == 0) {
             scheduleRetryPoll(0); // nothing left that could show the network works: look for it now (R192)
+        }
+        if (time == -1 && priority != CheckQueue.Priority.FAILOVER && nothingAnswers()) {
+            // R195: the lists' sources may have others. (Auto-switch, off unless turned on, does this by rules of its own.)
+            ProxyListsController.getInstance().onNothingAnswers(false);
         }
     }
 
@@ -772,6 +807,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** A check was answered: second tries may go. */
     private void networkWorks() {
         lastAnswerAt = SystemClock.elapsedRealtime();
+        failedInARow = 0;
         for (long[] check : runningSince.values()) {
             if (check[1] == 0) {
                 check[1] = lastAnswerAt;
