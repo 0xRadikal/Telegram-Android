@@ -215,6 +215,51 @@ public class CheckQueueTest {
         assertEquals("nothing waits", -1, q.nextLookMs(14_000));
     }
 
+    @Test public void aFakeTlsCheckCountsAsTwoOnASlowLink() {
+        // Run 50920962642: with every check counted alike, 12 of 43 working fake-TLS proxies still failed on GPRS.
+        CheckQueue q = new CheckQueue(8, 0, new CheckPace(8));
+        ask(q, 0, 8);
+        q.dispatch(0);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 6_500, true);   // slow: four at once from now on
+        ask(q, 10, 12);
+        q.dispatch(6_500);
+        q.finished("p10", 11_000, true);                                 // plain answers take 4.5 s: 6.75 s of patience
+        q.finished("p11", 11_000, true);
+        for (int i = 0; i < 6; i++) q.request("t" + i, false, true, CheckQueue.Priority.SWEEP, 1_000, 0, 0L);
+        ask(q, 20, 30);
+        assertEquals("two fake-TLS ones weigh four", java.util.Arrays.asList("t0", "t1"), q.dispatch(11_000));
+        q.finished("t0", 17_100, true);                                  // 6.1 s: neither fast nor slow for one
+        assertEquals("in turn, not a plain one past it", java.util.Arrays.asList("t2"), q.dispatch(17_100));
+        assertEquals("one that is silent keeps its weight until it ends", 0, q.dispatch(19_000).size());
+        assertEquals("so there is no time to look again at", -1, q.nextLookMs(19_000));
+        q.cancel(CheckQueue.Priority.SWEEP);
+        ask(q, 20, 30);
+        q.finished("t1", 21_000, false);
+        assertEquals("beside one fake-TLS check, two plain ones", 2, q.dispatch(21_000).size());
+        assertEquals("which do run out of patience", 6_750, q.nextLookMs(21_000));
+        q.finished("t2", 22_000, true);
+        assertEquals("then four plain ones", 2, q.dispatch(22_000).size());
+    }
+
+    @Test public void oneHeavyCheckRunsWhereEvenTwoIsTooMuch() {
+        CheckPace pace = new CheckPace(8);
+        CheckQueue q = new CheckQueue(8, 0, pace);
+        ask(q, 0, 8);
+        q.dispatch(0);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 10_000, false);  // silence: two at once
+        assertEquals(2, pace.limit());
+        ask(q, 20, 21);
+        q.request("t", false, true, CheckQueue.Priority.SWEEP, 1_000, 0, 0L);
+        assertEquals("a plain one, and the fake-TLS one waits for its end", java.util.Arrays.asList("p20"), q.dispatch(10_000));
+        q.finished("p20", 14_000, true);
+        assertEquals(java.util.Arrays.asList("t"), q.dispatch(14_000));
+        ask(q, 21, 23);
+        assertEquals("which has the link to itself", 0, q.dispatch(14_100).size());
+        q.finished("t", 14_900, true);                                   // quick: full speed, and kinds no longer matter
+        for (int i = 0; i < 8; i++) q.request("u" + i, false, true, CheckQueue.Priority.SWEEP, 1_000, 0, 0L);
+        assertEquals(8, q.dispatch(14_900).size());
+    }
+
     @Test public void evenAtAReducedPaceNeverMoreThanTheEngineRunsAtOnce() {
         CheckQueue q = new CheckQueue(8, 0, new CheckPace(8));
         ask(q, 0, 60);

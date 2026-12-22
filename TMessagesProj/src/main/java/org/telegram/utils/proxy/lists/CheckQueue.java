@@ -57,11 +57,13 @@ public final class CheckQueue {
     private static final class Item {
         final String id;
         final boolean web;
+        final boolean heavy;
         Priority priority;
 
-        Item(String id, boolean web, Priority priority) {
+        Item(String id, boolean web, boolean heavy, Priority priority) {
             this.id = id;
             this.web = web;
+            this.heavy = heavy;
             this.priority = priority;
         }
     }
@@ -72,6 +74,7 @@ public final class CheckQueue {
     private final Map<String, Item> queued = new LinkedHashMap<>();
     private final Set<String> inFlight = new HashSet<>();
     private final Map<String, Long> startedAt = new HashMap<>();
+    private final Set<String> heavyInFlight = new HashSet<>();
     private final Map<String, Priority> runningPriority = new HashMap<>();
     private final Set<String> webInFlight = new HashSet<>();
 
@@ -121,6 +124,11 @@ public final class CheckQueue {
      * @return true if the proxy is queued (or already queued / running); false if a young enough result is reused
      */
     public boolean request(String id, boolean web, Priority priority, long now, long lastCheckAt, long maxAgeMs) {
+        return request(id, web, false, priority, now, lastCheckAt, maxAgeMs);
+    }
+
+    /** @param heavy a fake-TLS proxy: its check moves three times the bytes of a plain one ({@link CheckPace#HEAVY}) */
+    public boolean request(String id, boolean web, boolean heavy, Priority priority, long now, long lastCheckAt, long maxAgeMs) {
         if (inFlight.contains(id)) return true;
         Item existing = queued.get(id);
         if (existing != null) {
@@ -128,7 +136,7 @@ public final class CheckQueue {
             return true;
         }
         if (maxAgeMs > 0 && isFresh(now, lastCheckAt, maxAgeMs)) return false;
-        queued.put(id, new Item(id, web, priority));
+        queued.put(id, new Item(id, web, heavy, priority));
         return true;
     }
 
@@ -158,30 +166,33 @@ public final class CheckQueue {
             }
             if (next == null) break;
             final boolean urgent = next.priority == Priority.FAILOVER || next.priority == Priority.USER;
-            if (!mayStart(urgent, now)) break;
+            if (!mayStart(next, urgent, now)) break;
             queued.remove(next.id);
             inFlight.add(next.id);
             startedAt.put(next.id, now);
             runningPriority.put(next.id, next.priority);
             if (next.web) webInFlight.add(next.id);
+            if (next.heavy) heavyInFlight.add(next.id);
             start.add(next.id);
         }
         return start;
     }
 
-    private boolean mayStart(boolean urgent, long now) {
+    private boolean mayStart(Item next, boolean urgent, long now) {
         if (inFlight.size() >= maxInFlight + (urgent ? urgentExtra : 0)) return false; // the extra is theirs alone
-        if (pace == null) return true;
-        final int limit = Math.min(maxInFlight, pace.limit());
-        return counted(now) < limit + (urgent ? urgentExtra * limit / maxInFlight : 0);
+        if (pace == null || pace.limit() >= maxInFlight) return true;
+        final int limit = pace.limit() + (urgent ? urgentExtra * pace.limit() / maxInFlight : 0);
+        return load(now) + (next.heavy ? CheckPace.HEAVY : 1) <= limit; // HEAVY fits into CheckPace.MIN: each gets its turn
     }
 
-    /** The running checks that load the link: at a reduced pace, not one that has been silent for too long. */
-    private int counted(long now) {
+    /** What the running checks weigh at a reduced pace: not a plain one that has been silent for too long. */
+    private int load(long now) {
         final long patience = pace.patienceMs();
-        if (patience == Long.MAX_VALUE) return inFlight.size();
         int n = 0;
-        for (long at : startedAt.values()) if (now - at < patience) n++;
+        for (Map.Entry<String, Long> e : startedAt.entrySet()) {
+            if (heavyInFlight.contains(e.getKey())) n += CheckPace.HEAVY;
+            else if (now - e.getValue() < patience) n++;
+        }
         return n;
     }
 
@@ -194,8 +205,8 @@ public final class CheckQueue {
         final long patience = pace.patienceMs();
         if (patience == Long.MAX_VALUE) return -1;
         long next = -1;
-        for (long at : startedAt.values()) {
-            final long left = at + patience - now;
+        for (Map.Entry<String, Long> e : startedAt.entrySet()) {
+            final long left = heavyInFlight.contains(e.getKey()) ? 0 : e.getValue() + patience - now;
             if (left > 0 && (next < 0 || left < next)) next = left;
         }
         return next;
@@ -211,6 +222,7 @@ public final class CheckQueue {
     public void finished(String id) {
         inFlight.remove(id);
         startedAt.remove(id);
+        heavyInFlight.remove(id);
         webInFlight.remove(id);
         runningPriority.remove(id);
     }
@@ -218,7 +230,7 @@ public final class CheckQueue {
     /** The check ended with this result (the pace learns from it; WEB checks are slow by nature and teach nothing). */
     public void finished(String id, long now, boolean answered) {
         final Long at = startedAt.get(id);
-        if (pace != null && at != null && !webInFlight.contains(id)) pace.finished(at, now, answered);
+        if (pace != null && at != null && !webInFlight.contains(id)) pace.finished(at, now, answered, heavyInFlight.contains(id));
         finished(id);
     }
 

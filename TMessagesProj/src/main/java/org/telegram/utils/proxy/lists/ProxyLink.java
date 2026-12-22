@@ -212,6 +212,21 @@ public final class ProxyLink {
         return b.toString();
     }
 
+    /**
+     * Whether an MTProxy secret, as links carry it, asks for fake-TLS. As tgnet decides it (ConnectionsManager.cpp
+     * decodeSecret, ConnectionSocket.cpp openConnection): hex if every character is a hex digit, else Base64; then
+     * more than 17 bytes, the first one 0xEE (16 bytes of key follow, and a domain). Such a connection starts with a
+     * TLS hello each way (measured: 1.8 KB up, 1.5 to 7.5 KB down) before the first request.
+     */
+    public static boolean isFakeTls(String secret) {
+        if (secret == null) return false;
+        boolean hex = true;
+        for (int i = 0; hex && i < secret.length(); i++) hex = secret.charAt(i) < 128 && Character.digit(secret.charAt(i), 16) >= 0;
+        if (hex) return secret.length() / 2 > 17 && secret.regionMatches(true, 0, "ee", 0, 2);
+        byte[] bytes = Base64Lite.decode(secret);
+        return bytes != null && bytes.length > 17 && (bytes[0] & 0xff) == 0xEE;
+    }
+
     /** Inverse of {@link #decodeMarkedWebSecret}: Base64url (no padding) of 0x70 followed by the secret's bytes. */
     static String encodeMarkedWebSecret(String hex) {
         byte[] b = new byte[hex.length() / 2 + 1];

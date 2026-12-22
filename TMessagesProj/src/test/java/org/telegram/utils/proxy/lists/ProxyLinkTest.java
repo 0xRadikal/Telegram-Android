@@ -192,4 +192,26 @@ public class ProxyLinkTest {
         assertNull(ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&channel=bad%20name").channel);
         assertEquals("good_1", ProxyLink.parse("tg://proxy?server=h&port=1&secret=00&channel=%40good_1").channel);
     }
+
+    @Test public void fakeTlsIsDecidedAsTgnetDoes() {
+        final String key = "0123456789abcdef0123456789abcdef";
+        assertTrue(ProxyLink.isFakeTls("ee" + key + "676f6f676c652e636f6d"));       // google.com
+        assertTrue(ProxyLink.isFakeTls("EE" + key.toUpperCase(java.util.Locale.ROOT) + "676F6F676C652E636F6D"));
+        assertTrue("one byte of domain is enough", ProxyLink.isFakeTls("ee" + key + "61"));
+        assertTrue("an odd digit at the end is dropped", ProxyLink.isFakeTls("ee" + key + "616"));
+        assertFalse("no domain: the key alone", ProxyLink.isFakeTls("ee" + key));
+        assertFalse(ProxyLink.isFakeTls("ee" + key + "6"));
+        assertFalse(ProxyLink.isFakeTls("dd" + key + "676f6f676c652e636f6d"));
+        assertFalse(ProxyLink.isFakeTls(key.substring(2) + "ee"));
+        // The same in Base64, as many links carry it.
+        assertTrue(ProxyLink.isFakeTls("7gEjRWeJq83vASNFZ4mrze9nb29nbGUuY29t"));
+        assertTrue(ProxyLink.isFakeTls("7gEjRWeJq83vASNFZ4mrze9h"));
+        assertFalse("no domain", ProxyLink.isFakeTls("7gEjRWeJq83vASNFZ4mrze8"));
+        assertFalse("0xEF", ProxyLink.isFakeTls("7wEjRWeJq83vASNFZ4mrze9nb29nbGUuY29t"));
+        assertFalse("0xDD", ProxyLink.isFakeTls("3QEjRWeJq83vASNFZ4mrze8"));
+        assertFalse(ProxyLink.isFakeTls("not a secret, not Base64 either"));
+        assertFalse("Persian digits are no hex", ProxyLink.isFakeTls("ee" + key + "\u06f6\u06f1"));
+        assertFalse(ProxyLink.isFakeTls(""));
+        assertFalse(ProxyLink.isFakeTls(null));
+    }
 }

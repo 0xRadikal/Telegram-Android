@@ -8,6 +8,7 @@ import org.telegram.utils.proxy.lists.CheckPace;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyHealth;
+import org.telegram.utils.proxy.lists.ProxyLink;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,8 +22,9 @@ import java.util.Set;
  * Proxy Lists (SPEC §5.4): every proxy check of the proxy screen and of failover goes through here.
  * Failover first, then rows the user sees, then sweeps; at most 4 at once (tgnet runs 4 proxy connections,
  * Defines.h PROXY_CONNECTIONS_COUNT), or 8 with tgnet's MTProto engine, where each check is its own session (REVIEW
- * R118), and fewer on a link too slow for them ({@link CheckPace}, REVIEW R189); WEB proxies one at a time. Results set the same ProxyInfo fields as before and are also kept on wall-clock
- * time (R24), so they survive restarts and feed the failover order. UI thread only.
+ * R118), and fewer on a link too slow for them ({@link CheckPace}, REVIEW R189); WEB proxies one at a time. Results
+ * set the same ProxyInfo fields as before and are also kept on wall-clock time (R24), so they survive restarts and
+ * feed the failover order. UI thread only.
  * <p>
  * Round 12 (the owner: "I leave the screen, come back, and it tests all of them again"; "proxies shown as Unavailable
  * connect fine"):
@@ -221,11 +223,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             lastCheckAt = age >= 0 && age < (failover ? CheckQueue.FRESH_MS : UNSTORED_REUSE_MS) ? now : 0;
         }
         final long maxAge = force || waiting != null ? 0 : failover ? CheckQueue.FRESH_MS : CheckQueue.STALE_MS;
-        final boolean web = info.settings.getType() == ProxySettings.Type.WEB;
         if (failover && queue.isRunning(id)) {
             failoverWanted.add(id);
         }
-        final boolean queued = queue.request(id, web, priority, now, lastCheckAt, maxAge);
+        final boolean queued = enqueue(id, info.settings, priority, now, lastCheckAt, maxAge);
         if (queued) {
             addInfo(pendingInfos(id), info);
             // Shown as "Checking" from the moment it is queued, as the previous code did for every proxy it asked
@@ -234,6 +235,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         pump();
         return queued;
+    }
+
+    /** Tells the queue what the check costs: WEB ones run one at a time, a fake-TLS one weighs two on a slow link (R189). */
+    private boolean enqueue(String id, ProxySettings settings, CheckQueue.Priority priority, long now, long lastCheckAt, long maxAge) {
+        final ProxySettings.Type type = settings.getType();
+        final boolean fakeTls = type == ProxySettings.Type.MTPROTO && ProxyLink.isFakeTls(settings.getSecret());
+        return queue.request(id, type == ProxySettings.Type.WEB, fakeTls, priority, now, lastCheckAt, maxAge);
     }
 
     /**
@@ -637,8 +645,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 addInfo(infos, info);
             }
             secondTries.add(id);
-            final boolean web = infos.get(0).settings.getType() == ProxySettings.Type.WEB;
-            queue.request(id, web, r.priority, System.currentTimeMillis(), 0, 0L);
+            enqueue(id, infos.get(0).settings, r.priority, System.currentTimeMillis(), 0, 0L);
             started = true;
         }
         if (!retries.isEmpty()) {
