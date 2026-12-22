@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,9 +38,9 @@ import java.util.Set;
  *   answer, or a moment without network, no longer marks a working proxy Unavailable.</li>
  *   <li>Checks that auto-switch runs while the connection is in trouble never count against a proxy: their failures
  *   show, but are not stored (a stalled network fails them all). Their answers count as any other.</li>
- *   <li>Waiting for the network has an end (REVIEW R192): when nothing else would show that it works, one proxy is asked
- *   only for that ({@link #lookForTheNetwork}), and a row whose second try still waits after {@link #UNCONFIRMED_MS}
- *   shows its failure, not stored, instead of "Checking".</li>
+ *   <li>Waiting for the network has an end (REVIEW R192): when nothing else would show that it works, a few proxies are
+ *   asked only for that ({@link #lookForTheNetwork}), and a row whose second try still waits after
+ *   {@link #UNCONFIRMED_MS} shows its failure, not stored, instead of "Checking".</li>
  * </ul>
  */
 public final class ProxyCheckScheduler implements NotificationCenter.NotificationCenterDelegate {
@@ -58,8 +59,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private static final long RETRY_POLL_MS = 10_000;
     /** A second try that has waited this long for a sign of the network: its row shows the failure meanwhile (R192). */
     private static final long UNCONFIRMED_MS = 20_000;
-    /** After asking a proxy only to see whether the network works, the next is asked this much later, then 2 and 3 times. */
+    /** The gap between two looks for the network ({@link #lookForTheNetwork}): this, then twice, then three times as long. */
     private static final long LOOK_GAP_MS = 20_000;
+    /** So many proxies are asked at each look: where most of a list is blocked, one alone would often be a blocked one. */
+    private static final int LOOK_AT = 3;
+    /** A failed check says something about its proxy if the network had been seen working for this long by then (R193). */
+    private static final long NETWORK_PROOF_MS = 3_000;
     /** The screens check a proxy again this long after a failure that was not stored. */
     private static final long UNSTORED_REUSE_MS = 60_000;
     private static final long SAVE_DELAY_MS = 3_000;
@@ -133,12 +138,17 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Runnable retryPoll = this::dispatchRetries;
     /** Elapsed time retryPoll runs at; 0: it does not. */
     private long retryPollAt;
-    /** The proxy that answered last, and the looks for the network since then (R192). */
+    /** The proxy that answered last, the looks for the network since then, and whose turn it is at the next (R192). */
     private ProxySettings lastAnswered;
     private int looks;
     private long nextLookAt;
+    private int lookTurn;
     /** The network the last look was on: -1 none, else ApplicationLoader.getAutodownloadNetworkType(). */
     private int lookedOn = -1;
+    /** The checks that run: {started, the first answer of another proxy since then, 0: none}, both elapsed (R193). */
+    private final Map<String, long[]> runningSince = new HashMap<>();
+    /** The proxies whose last check failed when an outage may have been to blame ({@link #mayHaveFailedInAnOutage}). */
+    private final Set<String> maybeOutage = new HashSet<>();
     /** Round 13, "Check Now": who waits for a proxy's next final answer (its ping, or -1 for none). */
     private final Map<String, List<Utilities.Callback<Long>>> answerWaiters = new HashMap<>();
     private boolean startedPostScheduled;
@@ -470,6 +480,17 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return n == null ? 0 : n;
     }
 
+    /**
+     * Whether the proxy's last check failed, and an outage may be to blame (REVIEW R193): it timed out, and no other proxy
+     * had answered while it ran, or only within the last 3 s of it. The network may have come back just after the engine's
+     * last try: auto-switch left a working proxy 1.4 s after Telegram had reconnected through it (emulator run
+     * 50854938123: 20 s of network, 10 s without). When only the proxy is cut, the others answer long before: 6.8 s and
+     * more in runs 50925536354 and 50843164384.
+     */
+    public boolean mayHaveFailedInAnOutage(SharedConfig.ProxyInfo info) {
+        return info != null && info.settings != null && maybeOutage.contains(ProxyListsStore.identity(info.settings));
+    }
+
     /** Whether the proxy's last finished check answered (false when it failed, or when there was none yet). */
     public boolean lastResultOk(SharedConfig.ProxyInfo info) {
         if (info == null || info.settings == null) {
@@ -550,6 +571,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         final int token = ++nextToken;
         tokens.put(id, token);
+        runningSince.put(id, new long[]{SystemClock.elapsedRealtime(), 0});
         for (SharedConfig.ProxyInfo info : infos) {
             markChecking(info);
         }
@@ -565,6 +587,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             return; // answered after the watchdog freed the slot
         }
         tokens.remove(id);
+        final long[] ran = runningSince.remove(id);
+        final long end = SystemClock.elapsedRealtime();
+        if (time == -1 && ran != null && end - ran[0] >= NETWORK_PROOF_MS && (ran[1] == 0 || end - ran[1] < NETWORK_PROOF_MS)) {
+            maybeOutage.add(id);
+        } else {
+            maybeOutage.remove(id); // it answered, was refused, or was silent while the network was seen working
+        }
         final CheckQueue.Priority priority = failoverWanted.remove(id) ? CheckQueue.Priority.FAILOVER : queue.runningPriority(id);
         final boolean secondTry = secondTries.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
@@ -737,6 +766,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** A check was answered: second tries may go. */
     private void networkWorks() {
         lastAnswerAt = SystemClock.elapsedRealtime();
+        for (long[] check : runningSince.values()) {
+            if (check[1] == 0) {
+                check[1] = lastAnswerAt;
+            }
+        }
         looks = 0;
         nextLookAt = 0;
     }
@@ -745,8 +779,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * R192: second tries wait for a sign that the network works, and once nothing else is left to check, none would come.
      * A blocked proxy takes the engine's whole 10 s to fail, so a list's last failures come after its last answer: on the
      * login screen of a filtered network the card said "Checking 91/100" for ever, and the list never sorted (emulator
-     * run 50925536354). So one proxy is asked, only to see whether it answers: the one that answered last and, in turn
-     * with it, those that wait. Not in the background, and once a minute while nothing answers; on another network
+     * run 50925536354). So three proxies are asked, only to see whether one answers: the one that answered last, and two
+     * of those that wait, in turn. Not in the background, and once a minute while nothing answers; on another network
      * (Wi-Fi instead of mobile data, or a network again after none) within 10 s, because that one may work.
      * @return when to come back (elapsed)
      */
@@ -763,26 +797,37 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (now < nextLookAt) {
             return Math.min(nextLookAt, now + RETRY_POLL_MS);
         }
-        ProxySettings ask = looks % 2 == 0 ? lastAnswered : null;
-        if (ask == null) {
-            int skip = (lastAnswered == null ? looks : looks / 2) % retries.size();
-            for (Retry r : retries.values()) {
-                if (skip-- == 0) {
-                    ask = r.infos.get(0).settings;
-                    break;
-                }
+        final Map<String, ProxySettings> ask = new LinkedHashMap<>(); // of WEB proxies one at most: they are checked in a row
+        if (lastAnswered != null) {
+            ask.put(lookKey(lastAnswered), lastAnswered);
+        }
+        final List<Retry> waiting = new ArrayList<>(retries.values());
+        for (int i = 0; i < waiting.size() && ask.size() < LOOK_AT; i++) {
+            final ProxySettings settings = waiting.get(lookTurn++ % waiting.size()).infos.get(0).settings;
+            if (!ask.containsKey(lookKey(settings))) {
+                ask.put(lookKey(settings), settings);
             }
         }
         looks++;
         nextLookAt = now + LOOK_GAP_MS * Math.min(3, looks);
-        FileLog.d("proxy lists: does the network work? asking " + tag(ProxyListsStore.identity(ask)));
-        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(ask, time -> AndroidUtilities.runOnUIThread(() -> {
-            if (time != -1) {
-                networkWorks();
-                dispatchRetries();
-            }
-        }));
+        final StringBuilder tags = new StringBuilder();
+        for (ProxySettings settings : ask.values()) {
+            tags.append(' ').append(tag(ProxyListsStore.identity(settings)));
+        }
+        FileLog.d("proxy lists: does the network work? asking" + tags);
+        for (ProxySettings settings : ask.values()) {
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, time -> AndroidUtilities.runOnUIThread(() -> {
+                if (time != -1) {
+                    networkWorks();
+                    dispatchRetries();
+                }
+            }));
+        }
         return Math.min(nextLookAt, now + RETRY_POLL_MS);
+    }
+
+    private static String lookKey(ProxySettings settings) {
+        return settings.getType() == ProxySettings.Type.WEB ? "web" : ProxyListsStore.identity(settings);
     }
 
     private void onWatchdog(String id, int token) {
@@ -791,6 +836,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             return;
         }
         tokens.remove(id);
+        runningSince.remove(id);
         secondTries.remove(id);
         failoverWanted.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);

@@ -7,6 +7,7 @@ import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.lists.CheckQueue;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -33,13 +34,16 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // verdict at all. Before, a proxy still connecting when the timeout ran out counted as down, and on a network
     // where connecting takes longer than the timeout (5 s, the owner's setting) every proxy was "down" in turn: the
     // simulator counted 24 switches in 2 minutes. Now, when the timeout runs out:
-    //   - the current proxy is checked, and the candidates 3 s later (their results younger than 2 minutes are reused).
-    //     With the engine a dead proxy's check runs its whole 10 s, so theirs are there in time, and a drop the proxy
-    //     survives costs one check, not nine (REVIEW R190). Without the engine they are checked at the same time;
+    //   - the current proxy is checked, and the candidates 3 s later. With the engine a dead proxy's check runs its
+    //     whole 10 s, so theirs are there in time, and a drop the proxy survives costs one check, not nine (REVIEW
+    //     R190). Without the engine they are checked at the same time. Results younger than 2 minutes save checks: a
+    //     failure is reused, and of the proxies that answered only the fastest two are asked again, and the others once
+    //     these have failed or been silent for 2 s;
     //   - it is kept if it answers (stickiness, §5.5: a working proxy is never switched away from). Still not
     //     connected afterwards, it is looked at again later, waiting twice as long each time (up to a minute);
-    //   - it is left for the best candidate that answered only if its own check failed, or gave no answer within
-    //     12 s while still not connected. Nothing answers (a dead network): nothing switches;
+    //   - it is left for the best candidate that answered in this round, and only if its own check failed, or gave no
+    //     answer within 12 s while still not connected. Nothing answers (a dead network): nothing switches. If an outage
+    //     may have made its check fail, it is asked once more, now that the network works (REVIEW R193);
     //   - a proxy that answers its checks but keeps dropping (3 drops, or kept-while-down rounds, in 3 minutes) is
     //     "unstable": the next round leaves it for a candidate that answered, at most once in 10 minutes.
     // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
@@ -52,6 +56,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
      * check always ends at 10 s (459 of 459 in five runs), also when the proxy refuses the connection.
      */
     private static final long HEAD_START_MS = 3_000;
+    /** So many of the candidates that answered within the last 2 minutes are asked again at first, the fastest ones. */
+    private static final int ASK_AGAIN = 2;
+    /** The others are asked if none has answered this long after those: they may share the fate of the proxy in use. */
+    private static final long ASK_OTHERS_MS = 2_000;
     private static final long TROUBLE_WINDOW_MS = 3 * 60_000L;
     private static final int TROUBLE_LIMIT = 3;
     private static final long UNSTABLE_SWITCH_GAP_MS = 10 * 60_000L;
@@ -72,6 +80,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private boolean batchesStarted;
     private SharedConfig.ProxyInfo roundProxy;
     private long roundStartedAt;          // elapsed
+    private long askedAt;                 // elapsed time the current proxy's check was asked for
+    private boolean askedAgain;           // that is its second check in this round (R193)
     private long verdictCount;            // the current proxy's result count when the round asked for its check
     private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
     private int failoverBatch;
@@ -109,6 +119,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             startFailoverBatch();
         }
     };
+    private final Runnable askOthers = () -> askOthers(true);
 
     public static void init() {
         INSTANCE.initInternal();
@@ -143,6 +154,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         isCurrentlyChecking = true;
         roundProxy = SharedConfig.currentProxy;
         roundStartedAt = SystemClock.elapsedRealtime();
+        askedAgain = false;
         batchesStarted = false;
         failoverBatches = ProxyListsController.failoverBatches();
         failoverBatch = 0;
@@ -155,16 +167,26 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             endRound("no candidates"); // nothing to switch to: nothing to check either
             return;
         }
-        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
-        verdictCount = scheduler.resultCount(roundProxy);
-        FileLog.d("proxy lists: auto-switch: checking the current proxy " + ProxyCheckScheduler.tag(ProxyListsStore.identity(roundProxy.settings)));
-        scheduler.request(roundProxy, CheckQueue.Priority.FAILOVER, true);
-        AndroidUtilities.runOnUIThread(verdictDeadline, VERDICT_WAIT_MS);
-        if (!scheduler.runsOnEngine()) {
+        checkCurrent();
+        if (!isCurrentlyChecking) {
+            return; // it could not be checked, and the round is over: nobody else is asked
+        }
+        if (!ProxyCheckScheduler.getInstance().runsOnEngine()) {
             startFailoverBatch(); // its check may fail at once: they must be ready then
         } else {
             AndroidUtilities.runOnUIThread(headStartOver, HEAD_START_MS);
         }
+    }
+
+    private void checkCurrent() {
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        askedAt = SystemClock.elapsedRealtime();
+        verdictCount = scheduler.resultCount(roundProxy);
+        FileLog.d("proxy lists: auto-switch: checking the current proxy " + ProxyCheckScheduler.tag(ProxyListsStore.identity(roundProxy.settings))
+                + (askedAgain ? " again: the network may have been down" : ""));
+        AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
+        AndroidUtilities.runOnUIThread(verdictDeadline, VERDICT_WAIT_MS);
+        scheduler.request(roundProxy, CheckQueue.Priority.FAILOVER, true);
     }
 
     private void endRound(String why) {
@@ -173,6 +195,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         }
         AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
         AndroidUtilities.cancelRunOnUIThread(headStartOver);
+        AndroidUtilities.cancelRunOnUIThread(askOthers);
         isCurrentlyChecking = false;
         unstableRound = false;
         batchesStarted = false;
@@ -185,10 +208,51 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             endRound("no working proxy"); // the next drop starts a new round
             return;
         }
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        int good = 0;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
-            ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.FAILOVER, false);
+            // A failure younger than 2 minutes is reused. A good result is not: it is from before the drop, and where
+            // nothing worked any more, auto-switch went from one such proxy to the next every 15 s (REVIEW R193).
+            if (scheduler.isPending(info) || scheduler.latestLatency(info, CheckQueue.FRESH_MS) <= 0) {
+                scheduler.request(info, CheckQueue.Priority.FAILOVER, false);
+            } else if (good++ < ASK_AGAIN) { // the batch is in the order of their latency
+                scheduler.request(info, CheckQueue.Priority.FAILOVER, true);
+            }
         }
-        switchToAvailable(); // a result younger than 2 minutes may already be good
+        AndroidUtilities.cancelRunOnUIThread(askOthers);
+        if (good > ASK_AGAIN) {
+            AndroidUtilities.runOnUIThread(askOthers, ASK_OTHERS_MS);
+        }
+        switchToAvailable(); // they may all have failed a moment ago
+    }
+
+    /**
+     * Asks the candidates of this batch whose good result is from before the drop, unless one has answered since.
+     * @param silent those asked first have had their time; false: only if they have failed already
+     */
+    private void askOthers(boolean silent) {
+        if (!isCurrentlyChecking || failoverBatch >= failoverBatches.size()) {
+            return;
+        }
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        final List<SharedConfig.ProxyInfo> others = new ArrayList<>();
+        for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
+            final boolean pending = scheduler.isPending(info);
+            if (answeredInRound(info) > 0 || pending && !silent) {
+                return;
+            }
+            if (!pending && SharedConfig.proxyList.contains(info) && scheduler.latestLatency(info, CheckQueue.FRESH_MS) > 0) {
+                others.add(info);
+            }
+        }
+        for (SharedConfig.ProxyInfo info : others) {
+            scheduler.request(info, CheckQueue.Priority.FAILOVER, true);
+        }
+    }
+
+    /** The candidate's latency, if its latest result is an answer it gave in this round; a later failure rules it out. */
+    private long answeredInRound(SharedConfig.ProxyInfo info) {
+        return ProxyCheckScheduler.getInstance().latestLatency(info, SystemClock.elapsedRealtime() - roundStartedAt + 1);
     }
 
     private void switchToAvailable() {
@@ -212,7 +276,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         } else if (answered) {
             failing = !scheduler.lastResultOk(roundProxy);
         } else if (scheduler.isPending(roundProxy)) {
-            if (now - roundStartedAt < VERDICT_WAIT_MS) {
+            if (now - askedAt < VERDICT_WAIT_MS) {
+                if (batchesStarted) {
+                    askOthers(false);
+                }
                 return; // the current proxy's own answer decides
             }
             failing = !connected(); // no answer in 12 s: down only if it is still not connected
@@ -236,6 +303,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         SharedConfig.ProxyInfo best = null;
         long bestPing = Long.MAX_VALUE;
         boolean waiting = false;
+        boolean notAsked = false;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
             if (info == null || info == SharedConfig.currentProxy || !SharedConfig.proxyList.contains(info)) {
                 continue; // the current one, or removed meanwhile (its list was removed)
@@ -244,18 +312,26 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 waiting = true;
                 continue;
             }
-            // Its latest result, answered and younger than 2 minutes; a later failure (stored or not) rules it out.
-            final long ms = scheduler.latestLatency(info, CheckQueue.FRESH_MS);
+            final long ms = answeredInRound(info);
             if (ms > 0 && ms < bestPing) {
                 best = info;
                 bestPing = ms;
+            } else if (ms <= 0 && scheduler.latestLatency(info, CheckQueue.FRESH_MS) > 0) {
+                notAsked = true;
             }
         }
         if (best == null) {
-            if (!waiting) {
+            if (!waiting && notAsked) {
+                askOthers(false);
+            } else if (!waiting) {
                 failoverBatch++; // every candidate of this batch failed: try the rest
                 startFailoverBatch();
             }
+            return;
+        }
+        if (answered && !unstableRound && !askedAgain && scheduler.mayHaveFailedInAnOutage(roundProxy)) {
+            askedAgain = true;
+            checkCurrent(); // the others answer now: if it does too, it is kept (R193)
             return;
         }
         final boolean unstable = unstableRound;
