@@ -4978,6 +4978,101 @@ def scenario_refreshtap(state, lc):
     return dump_state(read_prefs()[1], 'refreshtap-end')
 
 
+FASTEST_RX = re.compile(r'^(Connect|Connecting|Connected) to the fastest')
+
+
+def fastest_row():
+    """The row "Connect to the fastest" of a list's tab: (its title, its value, its node), or None if it is not on screen."""
+    for n in ui_nodes():
+        t = n['desc'] or n['text']
+        if FASTEST_RX.match(t):
+            title, _, value = t.partition('\n')
+            return title, value, n
+    return None
+
+
+def scenario_fastdead(state, lc):
+    """REVIEW R200: the proxy in use is its list's fastest, and dies. What does "Connect to the fastest" do, the way out of
+    one tap? Auto-switch is off, as by default, and all results are minutes old, so for a quarter of an hour nothing is checked
+    again by itself. Each round, the row's proxy is connected and left alone for 45 s; then the open connections to it get
+    nothing more, and new ones hang, or are accepted and never answered (as behind a filter). "elsewhere": the user notices it on
+    another screen, and opens the list's tab 30 s later; "watching": the tab is open all along. The row is read every few
+    seconds: seconds until it offers another proxy, and until a tap on it has the app connected. After 100 s it is tapped
+    whatever it says, as a user would."""
+    r = {'rounds': []}
+    if not NETLAB:
+        step('fastdead', ok=False, error='NETLAB is not 1')
+        return state
+    _, _, names = list_proxy_hosts(list_url())
+    title = the_list(state).get('title') or the_list(state).get('providerTitle')
+    ensure_proxy_screen()
+    r['rotation_off'] = ensure_rotation_off()
+    for i, (where, action) in enumerate((('elsewhere', 'hang'), ('elsewhere', 'blackhole'), ('watching', 'hang'))):
+        one = {'where': where, 'action': action}
+        tag = 'fd-%d-%s-%s' % (i + 1, where, action)
+        ensure_proxy_screen()
+        tap_tab(title)
+        page_to_top()
+        row = fastest_row()
+        one['row_at_first'] = row[:2] if row else None
+        if row and not row[0].startswith('Connected'):
+            t = tap_timed(row[2])
+            c = wait_connected(lc, t, 40)
+            one['first_connect_s'] = round((c - t) / 1000, 1) if c else None
+            time.sleep(2)
+            row = fastest_row()
+            one['row_connected'] = row[:2] if row else None
+        if where == 'elsewhere':
+            shell('input keyevent KEYCODE_BACK')
+        time.sleep(45)  # settled: the connection has held
+        used = current_proxy(read_prefs()[1])
+        one['proxy'] = proxy_key(used)
+        hosts_used = names.get(used.get('ip')) or [used.get('ip')]
+        rule = {'id': 'in-use', 'hosts': hosts_used, 'action': action}
+        netlab('/profile', {'name': 'fastdead-%d' % (i + 1), 'rules': [dict(rule, hang_s=HANG_S) if action == 'hang' else rule]})
+        cut = device_ms()
+        one['frozen'] = sum(netlab('/freeze?host=' + h, {}).get('frozen', 0) for h in hosts_used)
+        t0 = cut
+        if where == 'elsewhere':
+            time.sleep(30)
+            one['on_the_proxy_screen'] = ensure_proxy_screen()
+            tap_tab(title)
+            t0 = device_ms()  # the row is in front of the user
+        seen, offers, last = [], None, None
+        while (device_ms() - t0) / 1000 < 100:
+            row = fastest_row()
+            now = device_ms()
+            if row:
+                last = row
+                if not seen or tuple(seen[-1][1:]) != row[:2]:
+                    seen.append((round((now - t0) / 1000, 1),) + row[:2])
+                    screenshot('%s-row-%d' % (tag, len(seen)))
+                if row[0].startswith('Connect to'):
+                    offers = now
+                    break
+            time.sleep(1)
+        one['row'] = seen
+        one['offers_another_s'] = round((offers - t0) / 1000, 1) if offers else None
+        t_tap = tap_timed(last[2]) if last else None
+        c = wait_connected(lc, t_tap, 40) if t_tap else None
+        time.sleep(2)
+        row = fastest_row()
+        one['row_after_the_tap'] = row[:2] if row else None
+        screenshot(tag + '-tapped')
+        one['proxy_changed'] = current_key() != one['proxy']
+        one['connected_s'] = round((c - t0) / 1000, 1) if c and one['proxy_changed'] else None
+        one['states_since_the_cut'] = [(t - cut, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(cut, STATE_RX)][:16]
+        one['app_log'] = [(t - (t0 - cut), x) for t, x in app_events(lc, cut)][:40]
+        r['rounds'].append(one)
+        log('fastdead', json.dumps(one, ensure_ascii=False)[:900])
+        netlab('/profile', {'name': 'pass'})
+        time.sleep(5)
+    r['anr'] = len(APP_ANRS)
+    step('fastdead', ok=r['anr'] == 0 and all(o['frozen'] > 0 and o['offers_another_s'] is not None and o['connected_s'] is not None
+                                              for o in r['rounds']), **r)
+    return dump_state(read_prefs()[1], 'fastdead-end')
+
+
 def scenario_vanish(state, lc):
     """The connection in use dies without a word: nothing passes on it any more, but nothing ends it either. After the
     sweep, Auto-switch on with 5 s. Three times: the proxy is gone altogether (its server lost power: new connections to
@@ -5870,6 +5965,8 @@ def main():
             state = scenario_refreshtap(state, lc)
         if 'deadpage' in SCENARIOS:
             state = scenario_deadpage(state, lc)
+        if 'fastdead' in SCENARIOS:
+            state = scenario_fastdead(state, lc)
         if 'vanish' in SCENARIOS:
             state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:
