@@ -4361,9 +4361,11 @@ def scenario_labcheck(state, lc):
     return dump_state(read_prefs()[1], 'labcheck-end')
 
 
-def list_proxy_hosts(url):
+def list_proxy_hosts(url, state=None):
     """The servers (IPv4 addresses; host names resolved here, every address) of the proxies a list document has, as
-    the runner downloads it now: the lab's rules for them must be in place before the app checks them."""
+    the runner downloads it now: the lab's rules for them must be in place before the app checks them. With the app's
+    state, also those its list has from before: the source changes every quarter of an hour, and in run 51052148642 the
+    proxy in use was no longer in it, so that it was the only one the lab had not blocked."""
     import socket as _s
     text = urllib.request.urlopen(url, timeout=60).read().decode('utf-8', 'replace')
     servers = []
@@ -4374,6 +4376,10 @@ def list_proxy_hosts(url):
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(line.replace('tg://', 'tg://x/', 1)).query))
         host, port = q.get('server') or q.get('host'), q.get('port')
         if host and port and port.isdigit():
+            servers.append((host, int(port)))
+    for m in (the_list(state) or {}).get('members', []) if state else ():
+        _, host, port = m['id'].split('|')[:3]
+        if port.isdigit() and (host, int(port)) not in servers:
             servers.append((host, int(port)))
     ips = set()
     names = {}
@@ -4496,7 +4502,7 @@ def scenario_iranlike(state, lc):
         return state
     variant = os.environ.get('IRAN_VARIANT', 'tci')
     tg_action = 'refuse' if variant == 'rightel' else 'hang'
-    ips, servers, names = list_proxy_hosts(list_url())
+    ips, servers, names = list_proxy_hosts(list_url(), state)
     r['variant'], r['proxy_ips'], r['host_names'] = variant, len(ips), len(names)
     # The same proxies on a clean network (the run's sweep came first): a proxy that is simply dead is not the app's
     # mistake under filtering.
@@ -4647,7 +4653,7 @@ def scenario_comeback(state, lc):
     if not NETLAB:
         step('comeback', ok=False, error='NETLAB is not 1')
         return state
-    ips, _, names = list_proxy_hosts(list_url())
+    ips, _, names = list_proxy_hosts(list_url(), state)
     good = best_working(state)
     if not good:
         step('comeback', ok=False, error='no working proxy')
@@ -4775,7 +4781,7 @@ def scenario_deadpage(state, lc):
     if not NETLAB:
         step('deadpage', ok=False, error='NETLAB is not 1')
         return state
-    ips, _, _ = list_proxy_hosts(list_url())
+    ips, _, _ = list_proxy_hosts(list_url(), state)
     text = urllib.request.urlopen(NEW_SOURCE, timeout=60).read().decode('utf-8', 'replace')
     others = [l.strip() for l in text.splitlines() if re.search(r'server=\d+\.\d+\.\d+\.\d+&', l)]
     others = [l for l in others if re.search(r'server=([\d.]+)&', l).group(1) not in ips]
@@ -4835,7 +4841,7 @@ def scenario_deadlist(state, lc):
     if not NETLAB:
         step('deadlist', ok=False, error='NETLAB is not 1')
         return state
-    ips, _, _ = list_proxy_hosts(list_url())
+    ips, _, _ = list_proxy_hosts(list_url(), state)
     ips_new, servers_new, _ = list_proxy_hosts(NEW_SOURCE)
     fresh = set(ips_new) - set(ips)
     r['proxies_in_the_app'] = len(the_list(state)['members'])
@@ -4991,6 +4997,14 @@ def fastest_row():
     return None
 
 
+def tag_of(identity):
+    """A proxy's name in the app's log, ProxyCheckScheduler.tag: Integer.toHexString of the identity's hashCode."""
+    h, raw = 0, identity.encode('utf-16-be')
+    for i in range(0, len(raw), 2):
+        h = (31 * h + int.from_bytes(raw[i:i + 2], 'big')) & 0xFFFFFFFF
+    return format(h, 'x')
+
+
 def scenario_fastdead(state, lc):
     """REVIEW R200: the proxy in use is its list's fastest, and dies. What does "Connect to the fastest" do, the way out of
     one tap? Auto-switch is off, as by default, and all results are minutes old, so for a quarter of an hour nothing is checked
@@ -4998,16 +5012,31 @@ def scenario_fastdead(state, lc):
     nothing more, and new ones hang, or are accepted and never answered (as behind a filter). "elsewhere": the user notices it on
     another screen, and opens the list's tab 30 s later; "watching": the tab is open all along. The row is read every few
     seconds: seconds until it offers another proxy, and until a tap on it has the app connected. After 100 s it is tapped
-    whatever it says, as a user would."""
+    whatever it says, as a user would. In the last round the next proxy dies too, 13 s after it was chosen (it has answered
+    its check by then, and its connection has not held for 30 s yet): seconds until the app has noticed, and until a tap has
+    it connected again."""
     r = {'rounds': []}
     if not NETLAB:
         step('fastdead', ok=False, error='NETLAB is not 1')
         return state
-    _, _, names = list_proxy_hosts(list_url())
+    _, _, names = list_proxy_hosts(list_url(), state)
     title = the_list(state).get('title') or the_list(state).get('providerTitle')
+    ids = {key_of_identity(k): k for k in state.get('proxies', {}) if k.startswith('mtproto|')}
+
+    def hosts_of(used):
+        return names.get(used.get('ip')) or [used.get('ip')]
+
+    def failed_s(used, since):
+        """Seconds until a check of that proxy has failed, by the app's log."""
+        k = ids.get(proxy_key(used))
+        t = next((t for t, _ in lc.lines_since(since, 'check %s failed' % tag_of(k))), None) if k else None
+        return round((t - since) / 1000, 1) if t else None
+
     ensure_proxy_screen()
     r['rotation_off'] = ensure_rotation_off()
     for i, (where, action) in enumerate((('elsewhere', 'hang'), ('elsewhere', 'blackhole'), ('watching', 'hang'))):
+        if i:
+            time.sleep(35)  # the last round's trouble is over once a connection has held for 30 s
         one = {'where': where, 'action': action}
         tag = 'fd-%d-%s-%s' % (i + 1, where, action)
         ensure_proxy_screen()
@@ -5027,7 +5056,7 @@ def scenario_fastdead(state, lc):
         time.sleep(45)  # settled: the connection has held
         used = current_proxy(read_prefs()[1])
         one['proxy'] = proxy_key(used)
-        hosts_used = names.get(used.get('ip')) or [used.get('ip')]
+        hosts_used = hosts_of(used)
         rule = {'id': 'in-use', 'hosts': hosts_used, 'action': action}
         netlab('/profile', {'name': 'fastdead-%d' % (i + 1), 'rules': [dict(rule, hang_s=HANG_S) if action == 'hang' else rule]})
         cut = device_ms()
@@ -5061,16 +5090,127 @@ def scenario_fastdead(state, lc):
         screenshot(tag + '-tapped')
         one['proxy_changed'] = current_key() != one['proxy']
         one['connected_s'] = round((c - t0) / 1000, 1) if c and one['proxy_changed'] else None
+        one['failed_s'] = failed_s(used, cut)
         one['states_since_the_cut'] = [(t - cut, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(cut, STATE_RX)][:16]
         one['app_log'] = [(t - (t0 - cut), x) for t, x in app_events(lc, cut)][:40]
+        if where == 'watching' and one['connected_s'] is not None:
+            time.sleep(max(0, 13 - (device_ms() - t_tap) / 1000))
+            used2 = current_proxy(read_prefs()[1])
+            nxt = {'proxy': proxy_key(used2), 'row': []}
+            netlab('/profile', {'name': 'fastdead-next', 'rules': [dict(rule, hosts=hosts_used + hosts_of(used2), hang_s=HANG_S)]})
+            cut2 = device_ms()
+            nxt['frozen'] = sum(netlab('/freeze?host=' + h, {}).get('frozen', 0) for h in hosts_of(used2))
+            while (device_ms() - cut2) / 1000 < 120 and nxt.get('failed_s') is None:
+                row = fastest_row()
+                if row and (not nxt['row'] or tuple(nxt['row'][-1][1:]) != row[:2]):
+                    nxt['row'].append((round((device_ms() - cut2) / 1000, 1),) + row[:2])
+                time.sleep(1)
+                nxt['failed_s'] = failed_s(used2, cut2)
+            time.sleep(1.5)
+            row = fastest_row()
+            nxt['row'].append((round((device_ms() - cut2) / 1000, 1),) + (row[:2] if row else ()))
+            screenshot(tag + '-next-row')
+            t_tap = tap_timed(row[2]) if row else None
+            c = wait_connected(lc, t_tap, 40) if t_tap else None
+            time.sleep(1)
+            screenshot(tag + '-next-tapped')
+            nxt['proxy_changed'] = current_key() != nxt['proxy']
+            nxt['connected_s'] = round((c - cut2) / 1000, 1) if c and nxt['proxy_changed'] else None
+            nxt['app_log'] = app_events(lc, cut2)[:30]
+            one['next'] = nxt
         r['rounds'].append(one)
         log('fastdead', json.dumps(one, ensure_ascii=False)[:900])
         netlab('/profile', {'name': 'pass'})
         time.sleep(5)
     r['anr'] = len(APP_ANRS)
     step('fastdead', ok=r['anr'] == 0 and all(o['frozen'] > 0 and o['offers_another_s'] is not None and o['connected_s'] is not None
-                                              for o in r['rounds']), **r)
+                                              and (o['where'] != 'watching' or (o['next'].get('failed_s') or 999) <= 60
+                                                   and o['next']['connected_s'] is not None) for o in r['rounds']), **r)
     return dump_state(read_prefs()[1], 'fastdead-end')
+
+
+def scenario_otherlist(state, lc):
+    """REVIEW R201, R202: the user has more than one list, and only one is in trouble. (1) Its host is throttled (GitHub
+    raw, 60 bytes every 8 s). The user taps Update on it, then opens a list link from a fast host (jsDelivr): seconds until
+    that link's sheet has its list. (2) Every proxy of the list is blocked: the open connections get nothing more, new ones
+    hang. My Proxies has one that works (a relay on the runner in front of a proxy the lab does not touch), the proxy in use
+    is only in the list, Auto-switch is on with its 10 s, and nobody touches the app: seconds until it is connected again."""
+    r = {}
+    if not NETLAB:
+        step('otherlist', ok=False, error='NETLAB is not 1')
+        return state
+    title = the_list(state).get('title') or the_list(state).get('providerTitle')
+    # (1)
+    netlab('/profile', TRICKLE_PROFILE)
+    netlab('/kill', {})
+    time.sleep(3)
+    ensure_proxy_screen()
+    tap_tab_scrolling(title)
+    page_to_top()
+    _, since = lab_since(10 ** 9)
+    r['update_tapped'] = tap_label('Update', attempts=2, exact=True) is not None
+    time.sleep(5)
+    d1, t1, said = device_ms(), time.time(), None
+    view('tg://proxy?list=' + rfc3986_encode(JSD_PERF1) + '&name=' + rfc3986_encode('Another host'))
+    while time.time() - t1 < 200 and said is None:
+        time.sleep(1.5)
+        hit = sheet_said(texts_now())
+        if hit:
+            said = (round(time.time() - t1, 1), hit)
+    r['sheet_said'] = said
+    r['failed_downloads'] = failed_downloads(lc, d1)
+    r['the_update_still_ran'] = any(c.get('rule') == 'github-raw' and not c.get('end') for c in lab_since(since)[0])
+    screenshot('ol-01-the-sheet')
+    shell('input keyevent KEYCODE_BACK')
+    time.sleep(2)
+    netlab('/profile', {'name': 'pass'})
+    netlab('/kill', {})
+    ensure_proxy_screen()
+    r['update_ended_s'] = wait_not_updating(150)[0]
+    # (2)
+    good = best_working(state)
+    _, server, port, _, _, secret = good[0][2].split('|')
+    relay = DelayRelay(server, port, listen_port=7075)
+    r['relay_to'] = f'{server}:{port}'
+    t = connect_link(f'tg://proxy?server=10.0.2.2&port={relay.port}&secret={secret}', 'ol-02-relay')
+    r['relay_connected'] = bool(t and wait_connected(lc, t, 45))
+    ensure_proxy_screen()
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = rotation_on()[1]
+    st = dump_state(read_prefs()[1], 'otherlist-relay')
+    mine = {m['id'] for l in st.get('lists', []) if l.get('id') == 'my' for m in l['members']}
+    r['my_proxies'] = [i.split('|')[1] for i in mine]
+    tap_tab_scrolling(title)
+    page_to_top()
+    for _, _, i in [g for g in best_working(st) if g[2] not in mine][:6]:
+        n = next((x for x in ui_nodes() if (x['text'] or '').strip() == ':'.join(i.split('|')[1:3])), None)
+        if n is not None:
+            t = tap_timed(n)
+            if wait_connected(lc, t, 40) and current_key() == key_of_identity(i):
+                r['in_use'] = i.split('|')[1]
+                break
+    time.sleep(40)  # its connection has held
+    key = current_key()
+    ips, _, names = list_proxy_hosts(list_url(), st)
+    netlab('/profile', {'name': 'otherlist', 'rules': [{'id': 'the-list', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
+    cut = device_ms()
+    host = current_proxy(read_prefs()[1]).get('ip')
+    r['frozen'] = sum(netlab('/freeze?host=' + h, {}).get('frozen', 0) for h in names.get(host) or [host])
+    ms, now = wait_switch(key, cut, 240)
+    c = wait_connected(lc, ms, 40) if ms else None
+    r['connected_after_s'] = round((c - cut) / 1000, 1) if c else None
+    r['proxy_after'] = (now or {}).get('ip')
+    r['checks'] = sched_checks(lc, cut)
+    events = app_events(lc, cut)
+    r['dropped_after_s'] = next((round(t / 1000, 1) for t, x in events if x.startswith('connection to the proxy dropped')), None)
+    r['app_log'] = [e for e in events if not e[1].startswith('check ')][:30]
+    screenshot('ol-03-after-the-switch')
+    netlab('/profile', {'name': 'pass'})
+    r['anr'] = len(APP_ANRS)
+    step('otherlist', ok=r['anr'] == 0 and said is not None and said[0] <= 15 and 'proxies' in said[1]
+         and r['connected_after_s'] is not None and r['proxy_after'] == '10.0.2.2'
+         and r['connected_after_s'] - (r['dropped_after_s'] or 0) <= 60, **r)
+    return dump_state(read_prefs()[1], 'otherlist-end')
 
 
 def app_pid():
@@ -5142,7 +5282,7 @@ def scenario_vanish(state, lc):
     if not NETLAB:
         step('vanish', ok=False, error='NETLAB is not 1')
         return state
-    _, _, names = list_proxy_hosts(list_url())
+    _, _, names = list_proxy_hosts(list_url(), state)
     good = best_working(state)
     if not good:
         step('vanish', ok=False, error='no working proxy')
@@ -5201,7 +5341,7 @@ def scenario_blackout(state, lc):
     label = 'Raydikalx Top 100'
     clean_ok = [i for i, v in app_verdicts(dump_state(read_prefs()[1], 'bo-clean')).items() if v[0] == 'available']
     r['clean_available'] = len(clean_ok)
-    ips, _, names = list_proxy_hosts(list_url())
+    ips, _, names = list_proxy_hosts(list_url(), state)
     ensure_proxy_screen()
     tap_tab('My Proxies')
     page_to_top()
@@ -5360,13 +5500,19 @@ def wait_not_updating(seconds, every=3.0):
     return round(time.time() - t0), True, texts
 
 
+def sheet_said(texts):
+    """What the add sheet says once its download is over: the list, or why it can't be added. None: still loading."""
+    return next((x for x in texts if x.startswith("Can't") or x.startswith('Can\u2019t')
+                 or ('proxies' in x and 'from' in x)), None)
+
+
 def scenario_trickle(state, lc):
     """REVIEW R182 (lab). GitHub raw sends a little at a time from the first byte (60 bytes every 8 s, as a throttled
     link may): every read gets data before the 15 s read timeout, and a TLS handshake waits per read only, so only the
     overall limit (60 s for one download) ends such a download. (1) A new list's sheet left open on that link: how long
     until it says it can't, and what ended each attempt (the app's log). (2) The sheet opened again and closed after 15 s,
     the link then fast again: the closed sheet's connection must end at once (the lab notes when the app closed it), and
-    Update on the other list must not wait behind it (all list downloads share one thread). (3) Update on the throttled
+    Update on the other list must not wait behind it (all list downloads shared one thread then). (3) Update on the throttled
     link: how long until it says it can't (R183: its attempts share one minute); its Update button stays disabled
     meanwhile. (4) The link fast again: Update works. (5) R184: the list made due, the app restarted on the throttled
     link: its background refresh starts, and a list link from a fast host (jsDelivr) is opened meanwhile: how long its
@@ -5376,9 +5522,6 @@ def scenario_trickle(state, lc):
         step('trickle', ok=False, error='NETLAB is not 1')
         return state
     sheet_link = 'tg://proxy?list=' + rfc3986_encode(PERF_BASE + 'perf-1.txt') + '&name=' + rfc3986_encode('Trickle test')
-    def sheet_said(texts):
-        return next((x for x in texts if x.startswith("Can't") or x.startswith('Can\u2019t')
-                     or ('proxies' in x and 'from' in x)), None)
     r['proxy_screen'] = ensure_proxy_screen()
     # Rules apply to new connections, and the app keeps a GitHub connection alive between downloads: reset them first.
     netlab('/profile', TRICKLE_PROFILE)
@@ -5843,7 +5986,7 @@ def scenario_dnsfail(state, lc):
     r['update'] = out
     # The proxies that have a host name. Telegram resolves those itself: an HTTPS request to www.google.com/resolve
     # first (1 s to connect, 2 s to read), then the system's resolver (ConnectionsManager.ResolveHostByNameTask).
-    ips, servers, names = list_proxy_hosts(list_url())
+    ips, servers, names = list_proxy_hosts(list_url(), state)
     r['proxies_with_host_names'] = len(names)
     nx = [{'name': '^(' + '|'.join(re.escape(n) for n in names) + r')\.?$', 'action': 'nxdomain'}] if names else []
     doh = {'id': 'doh', 'sni': [r'^www\.google\.com$', r'^dns\.google(\.com)?$', r'cloudflare-dns\.com$'], 'action': 'hang'}
@@ -6027,6 +6170,8 @@ def main():
             state = scenario_fastdead(state, lc)
         if 'longaway' in SCENARIOS:
             state = scenario_longaway(state, lc)
+        if 'otherlist' in SCENARIOS:
+            state = scenario_otherlist(state, lc)
         if 'vanish' in SCENARIOS:
             state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:
