@@ -56,6 +56,15 @@ public final class DumpState {
      * app's next start finds the list due and refreshes it in the background (REVIEW R184, the network lab).
      */
     private static void age(String file, String part, long ms) throws Exception {
+        rewrite(file, part, ms, null);
+    }
+
+    /**
+     * --moved mainconfig.xml PART NEW_URL MS: the same, and the list's source now has what is at NEW_URL: its link is that
+     * one, and the validators and mirrors of the old content are forgotten. The results of the proxies' checks are MS older
+     * as well. It stands for a list whose owner has replaced its proxies since the app's last update (REVIEW R195).
+     */
+    private static void rewrite(String file, String part, long ms, String newUrl) throws Exception {
         String xml = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.UTF_8);
         Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
         if (!m.find()) throw new IllegalStateException("no proxy_lists_v1 in " + file);
@@ -66,10 +75,22 @@ public final class DumpState {
             if (l.sourceValue != null && l.sourceValue.contains(part)) {
                 l.lastUpdatedAt -= ms;
                 l.lastAttemptAt -= ms;
+                if (newUrl != null) {
+                    l.sourceValue = newUrl;
+                    l.etag = null;
+                    l.lastModified = null;
+                    l.mirrors.clear();
+                }
                 n++;
             }
         }
         if (n != 1) throw new IllegalStateException(n + " lists have " + part + " in their link");
+        if (newUrl != null) {
+            for (ListsState.ProxyMeta p : s.proxies.values()) {
+                if (p.lastCheckAt > 0) p.lastCheckAt -= ms;
+                if (p.lastOkAt > 0) p.lastOkAt -= ms;
+            }
+        }
         String encoded = Base64.getEncoder().encodeToString(StateCodec.encode(s));
         System.out.print(xml.substring(0, m.start(1)) + encoded + xml.substring(m.end(1)));
     }
@@ -77,6 +98,10 @@ public final class DumpState {
     public static void main(String[] args) throws Exception {
         if (args.length == 4 && args[0].equals("--age")) {
             age(args[1], args[2], Long.parseLong(args[3]));
+            return;
+        }
+        if (args.length == 5 && args[0].equals("--moved")) {
+            rewrite(args[1], args[2], Long.parseLong(args[4]), args[3]);
             return;
         }
         String xml = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);

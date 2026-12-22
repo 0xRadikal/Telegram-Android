@@ -651,7 +651,7 @@ def wait_switch(from_key, t0, timeout_s=180):
     return None, None
 
 
-APP_RX = r'proxy lists: (connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked)'
+APP_RX = r'proxy lists: (connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked|none of a list)'
 
 
 def app_events(lc, t0, until=None):
@@ -4735,6 +4735,108 @@ def scenario_comeback(state, lc):
     return dump_state(read_prefs()[1], 'comeback-end')
 
 
+NEW_SOURCE = 'https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/fast/tg.txt'
+EARLY_RX = r"proxy lists: none of a list's proxies answers: it is updated before its time"
+
+
+def scenario_deadlist(state, lc):
+    """REVIEW R195: every proxy of a list has been blocked since its last update, 20 minutes ago, and its source has others
+    by now. After the sweep the app is stopped, and its saved state says so: the list's link becomes another list of the
+    same repository (DumpState --moved), and the lab blocks every proxy the app knows, and Telegram's datacenters. (1)
+    Auto-switch off, as by default: the user opens Proxy Settings. Seconds until the list is updated, until the first new
+    proxy has answered, and until one tap on "Connect to the fastest" has the app connected. (2) From the same state,
+    Auto-switch on with 5 s and nobody touching the app: seconds until it is connected. Three minutes at most for (1), four
+    for (2): without R195 the list's next update is hours away."""
+    r = {'parts': []}
+    if not NETLAB:
+        step('deadlist', ok=False, error='NETLAB is not 1')
+        return state
+    ips, _, _ = list_proxy_hosts(list_url())
+    ips_new, servers_new, _ = list_proxy_hosts(NEW_SOURCE)
+    fresh = set(ips_new) - set(ips)
+    r['proxies_in_the_app'] = len(the_list(state)['members'])
+    r['in_its_source_now'] = len(servers_new)
+    r['new_hosts'] = len(fresh)
+    good = best_working(state)
+    if not good or not fresh:
+        step('deadlist', ok=False, error='no working proxy, or nothing new in ' + NEW_SOURCE, **r)
+        return state
+    connect_good(lc, good[0][2], 'dl-00-good')
+    ensure_proxy_screen()
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)  # stops the app
+    part = urllib.parse.urlsplit(list_url()).path.rsplit('/', 1)[1]
+    src = os.path.join(OUT, 'mainconfig-before-moved.xml')
+    with open(src, 'wb') as fh:
+        fh.write(pull_prefs('mainconfig'))
+    m = subprocess.run(['java', '-cp', DUMP_CP, 'DumpState', '--moved', src, part, NEW_SOURCE, str(20 * 60_000)], capture_output=True, timeout=120)
+    if m.returncode != 0 or b'proxy_lists_v1' not in m.stdout:
+        step('deadlist', ok=False, error='--moved failed: ' + m.stderr.decode('utf-8', 'replace')[-300:], **r)
+        return state
+    user = pull_prefs('userconfing')
+    hang_tg = {'id': 'tg-dc', 'cidr': ['telegram'], 'action': 'hang', 'hang_s': HANG_S}
+    for name in ('settings', 'autoswitch'):
+        one = {'part': name}
+        shell(f'am force-stop {PKG}')
+        time.sleep(1)
+        push_prefs('mainconfig', m.stdout)
+        push_prefs('userconfing', re.sub(rb'name="proxyRotationEnabled" value="\w+"',
+                                         b'name="proxyRotationEnabled" value="%s"' % (b'true' if name == 'autoswitch' else b'false'), user))
+        netlab('/profile', {'name': 'deadlist-' + name, 'rules': [hang_tg, {'id': 'old-proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
+        netlab('/kill', {})
+        _, since = lab_since(10 ** 9)
+        t0 = device_ms()
+        shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+        if name == 'settings':
+            ensure_proxy_screen()
+            t0 = device_ms()  # the screen is open: what the user waits from
+            time.sleep(8)
+            screenshot('dl-settings-01-opened')
+        one['proxy_before'] = current_key()
+        limit = 180 if name == 'settings' else 240
+        first = None
+        while (device_ms() - t0) / 1000 < limit:
+            time.sleep(2)
+            if name == 'settings':
+                first = next((t for t, _ in lc.lines_since(t0, r'proxy lists: check [0-9a-f]+ ok, ')), None)
+                if first is not None:
+                    break
+            elif current_key() != one['proxy_before']:
+                one['switched_s'] = round((device_ms() - t0) / 1000)
+                break
+        if name == 'settings':
+            one['first_answer_s'] = round((first - t0) / 1000, 1) if first else None
+            time.sleep(3)
+            screenshot('dl-settings-02-answers')
+            t_tap = tap_label('Connect to the fastest', attempts=2)
+            c = wait_connected(lc, t_tap, timeout=40) if t_tap is not None else None
+            time.sleep(1)
+            screenshot('dl-settings-03-connected')
+        else:
+            c = wait_connected(lc, t0, timeout=60 if one.get('switched_s') is not None else 5)
+            screenshot('dl-autoswitch-connected')
+        one['connected_s'] = round((c - t0) / 1000, 1) if c else None
+        one['proxy_after'] = current_key()
+        updated = [round((t - t0) / 1000, 1) for t, _ in lc.lines_since(t0 - 15_000, EARLY_RX)]
+        one['updated_before_its_time_s'] = updated
+        conns, _ = lab_since(since)
+        one['connections_to_the_source'] = sum(1 for x in conns if 'githubusercontent.com' in (x.get('sni') or ''))
+        one['checks'] = sched_checks(lc, t0)
+        st = dump_state(read_prefs()[1], 'deadlist-' + name)
+        lst = next((l for l in st.get('lists', []) if l.get('sourceValue') == NEW_SOURCE), None)
+        one['proxies_in_the_list'] = len(lst['members']) if lst else None
+        one['list_error'] = (lst.get('lastError'), lst.get('failStreak')) if lst else None
+        one['app_log'] = [e for e in app_events(lc, t0) if not e[1].startswith('check ')][:25]
+        r['parts'].append(one)
+        log('deadlist', json.dumps(one, ensure_ascii=False)[:500])
+        netlab('/profile', {'name': 'pass'})
+        time.sleep(3)
+    r['anr'] = len(APP_ANRS)
+    step('deadlist', ok=r['anr'] == 0 and all(o['connected_s'] is not None and len(o['updated_before_its_time_s']) == 1
+                                              and o['proxy_after'] != o['proxy_before'] for o in r['parts']), **r)
+    return dump_state(read_prefs()[1], 'deadlist-end')
+
+
 def scenario_vanish(state, lc):
     """The connection in use dies without a word: nothing passes on it any more, but nothing ends it either. After the
     sweep, Auto-switch on with 5 s. Three times: the proxy is gone altogether (its server lost power: new connections to
@@ -4931,6 +5033,16 @@ def age_list(part, ms):
     subprocess.run(['adb', 'exec-in', f"run-as {PKG} sh -c 'cat > {f}'"], input=r.stdout, capture_output=True, timeout=60)
     lst = next((l for l in dump_state(read_prefs()[1], 'aged').get('lists', []) if part in (l.get('sourceValue') or '')), None)
     return lst.get('lastUpdatedAt') if lst else None
+
+
+def pull_prefs(name):
+    """The bytes of one of the app's preference files, as they are."""
+    return adb('exec-out', f'run-as {PKG} cat shared_prefs/{name}.xml').stdout
+
+
+def push_prefs(name, data):
+    """Written by the app's own user, with the app stopped (it keeps its preferences in memory)."""
+    subprocess.run(['adb', 'exec-in', f"run-as {PKG} sh -c 'cat > shared_prefs/{name}.xml'"], input=data, capture_output=True, timeout=60)
 
 
 def failed_downloads(lc, since):
@@ -5611,6 +5723,8 @@ def main():
             state = scenario_labcheck(state, lc)
         if 'trickle' in SCENARIOS:
             state = scenario_trickle(state, lc)
+        if 'deadlist' in SCENARIOS:
+            state = scenario_deadlist(state, lc)
         if 'vanish' in SCENARIOS:
             state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:

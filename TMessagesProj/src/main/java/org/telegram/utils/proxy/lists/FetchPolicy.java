@@ -211,7 +211,7 @@ public final class FetchPolicy {
     /**
      * Whether a list none of whose proxies answers may be updated now, before its time (REVIEW R195): they may have been
      * blocked since its last update, the next one may be hours away, and its source may have new ones by now.
-     * @param lastTriedAt when its last update started, on time or early; 0: never
+     * @param lastTriedAt when its last update started; 0: never
      */
     public static boolean isEarlyDue(long now, long lastUpdatedAt, long lastTriedAt, long retryNotBefore) {
         if (retryNotBefore > now && retryNotBefore - now <= DAY) return false; // the server asked for it (Retry-After)
