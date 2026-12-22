@@ -38,7 +38,7 @@ public class CheckQueueTest {
         assertTrue(CheckQueue.isFresh(NOW, NOW - 119_999, CheckQueue.FRESH_MS));
     }
 
-    @Test public void aRunningCheckKeepsItsPriority() {
+    @Test public void aRunningCheckHasTheHighestPriorityAskedFor() {
         CheckQueue q = new CheckQueue();
         q.request("s", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
         q.request("f", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
@@ -47,6 +47,12 @@ public class CheckQueueTest {
         assertEquals(Arrays.asList("f", "s"), q.dispatch());
         assertEquals(CheckQueue.Priority.FAILOVER, q.runningPriority("f"));
         assertEquals(CheckQueue.Priority.VISIBLE, q.runningPriority("s"));
+        // Asked for again while it runs (REVIEW R197): its second try goes with the highest of these, not the first.
+        assertTrue(q.request("s", false, CheckQueue.Priority.USER, NOW, 0, false));
+        assertEquals(CheckQueue.Priority.USER, q.runningPriority("s"));
+        assertTrue(q.request("s", false, CheckQueue.Priority.SWEEP, NOW, 0, false));             // never lowered
+        assertEquals(CheckQueue.Priority.USER, q.runningPriority("s"));
+        assertEquals(0, q.queuedCount());                                                       // and not asked twice
         q.finished("s");
         assertEquals(null, q.runningPriority("s"));
     }

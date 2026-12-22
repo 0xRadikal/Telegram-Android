@@ -94,9 +94,7 @@ public final class CheckPace {
             notOurLoad = false;
             slowly = took > QUICK_MS;
             if (!slowly) {
-                quickAt = now;
-                halves = 2 * max;
-                silent = 0;
+                linkIsQuick(now);
                 return;
             }
             while (!answers.isEmpty() && now - answers.peekFirst()[0] >= FAST_HEAVY_MS) answers.removeFirst();
@@ -141,9 +139,17 @@ public final class CheckPace {
         plainTakesMs = 0;
     }
 
-    /** Other evidence that the link is quick: a list of some size came at once. */
+    /**
+     * A quick answer shows it, and so does a list of some size that came at once: the link is quick, now and for
+     * {@link #TRUST_MS}. Whatever had lowered the pace until now was the proxies' own silence (REVIEW R198: eight dead ones
+     * had, and the working ones that the list then brought waited ten seconds for a place).
+     */
     public void linkIsQuick(long now) {
         quickAt = now;
+        halves = 2 * max;
+        silent = 0;
+        trialSince = NEVER;
+        slowly = false;
     }
 
     /** Another network (Wi-Fi to mobile data): nothing learned about the old one holds. */

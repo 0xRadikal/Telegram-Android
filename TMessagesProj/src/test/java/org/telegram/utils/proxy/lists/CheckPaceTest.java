@@ -227,6 +227,27 @@ public class CheckPaceTest {
         assertEquals(2, p.limit());
     }
 
+    @Test public void aListThatCameQuicklyEndsASlowPace() {
+        // REVIEW R198: the proxies in the app are all dead, so its list is updated (R195), and comes at once.
+        CheckPace p = new CheckPace(8);
+        silentRound(p, 0);
+        assertEquals(2, p.limit());
+        p.linkIsQuick(11_000);
+        assertEquals("the silence was the proxies' own: the new ones need no slow pace", 8, p.limit());
+        p.finished(191_001, 201_001, false, PLAIN);
+        assertEquals("long after, silence counts from the start again", 7, p.limit());
+
+        CheckPace q = new CheckPace(8);
+        q.finished(0, 7_000, true, PLAIN);
+        assertEquals(4, q.limit());        // a slow answer
+        q.linkIsQuick(8_000);
+        assertEquals(8, q.limit());
+        silentRound(q, 200_000);
+        assertEquals(2, q.limit());
+        q.finished(240_000, 250_000, false, PLAIN);
+        assertEquals("nor does it remember that the link had answered slowly: 40 s", 8, q.limit());
+    }
+
     @Test public void anotherNetworkStartsAfresh() {
         CheckPace p = new CheckPace(8);
         silentRound(p, 0);

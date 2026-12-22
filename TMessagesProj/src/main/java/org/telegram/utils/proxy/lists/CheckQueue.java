@@ -129,7 +129,11 @@ public final class CheckQueue {
 
     /** @param heavy a fake-TLS proxy: its check moves three times the bytes of a plain one ({@link CheckPace#HEAVY}) */
     public boolean request(String id, boolean web, boolean heavy, Priority priority, long now, long lastCheckAt, long maxAgeMs) {
-        if (inFlight.contains(id)) return true;
+        if (inFlight.contains(id)) {
+            // The screen's sweep starts the first checks before the rows on screen have asked (REVIEW R197).
+            if (priority.ordinal() < runningPriority.get(id).ordinal()) runningPriority.put(id, priority);
+            return true;
+        }
         Item existing = queued.get(id);
         if (existing != null) {
             if (priority.ordinal() < existing.priority.ordinal()) existing.priority = priority;
@@ -234,7 +238,10 @@ public final class CheckQueue {
         finished(id);
     }
 
-    /** The priority a running check was started with (round 12: failover results are judged apart), or null. */
+    /**
+     * The highest priority a running check has been asked for with, or null. It says how the check's failure is judged
+     * (round 12: failover's apart) and how soon its second try goes (REVIEW R197: behind a hundred rows nobody saw).
+     */
     public Priority runningPriority(String id) {
         return runningPriority.get(id);
     }

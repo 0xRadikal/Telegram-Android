@@ -114,7 +114,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** A failure waiting for its second try: when it failed (elapsed), who asked, and the rows waiting for it. */
     private static final class Retry {
         final long failedAt;
-        final CheckQueue.Priority priority;
+        CheckQueue.Priority priority; // the highest anybody asked with, also while it waits (R197)
         final List<SharedConfig.ProxyInfo> infos;
         boolean shown; // its rows show the failure, and no longer say Checking (R192)
 
@@ -128,11 +128,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, Retry> retries = new HashMap<>();
     /** Ids whose running or queued check is the second try. */
     private final Set<String> secondTries = new HashSet<>();
-    /**
-     * Ids failover asked for while a screen's check of them was already running (a running check keeps the priority
-     * it started with): their answer is failover's, with no second try.
-     */
-    private final Set<String> failoverWanted = new HashSet<>();
     /**
      * Failures that are not stored (auto-switch's): {wall time, elapsed time}. Auto-switch decides on them for 2
      * minutes; the screens show them, and check such a proxy again once it is a minute old.
@@ -223,6 +218,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * asks is reused
      */
     public boolean request(SharedConfig.ProxyInfo info, CheckQueue.Priority priority, boolean force) {
+        final boolean asked = ask(info, priority, force);
+        pump();
+        return asked;
+    }
+
+    /** {@link #request} without starting anything: who asks for many calls {@link #pump} once they are all queued. */
+    private boolean ask(SharedConfig.ProxyInfo info, CheckQueue.Priority priority, boolean force) {
         if (info == null || info.settings == null) {
             return false;
         }
@@ -231,6 +233,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (waiting != null) {
             if (priority != CheckQueue.Priority.FAILOVER && !(force && waiting.shown)) {
                 addInfo(waiting.infos, info); // its second try is waiting for the network
+                if (priority.ordinal() < waiting.priority.ordinal()) {
+                    waiting.priority = priority;
+                }
                 if (waiting.shown) {
                     return false; // and its failure shows meanwhile
                 }
@@ -268,9 +273,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             lastCheckAt = young ? now : 0;
         }
         final long maxAge = force || waiting != null ? 0 : failover ? CheckQueue.FRESH_MS : CheckQueue.STALE_MS;
-        if (failover && queue.isRunning(id)) {
-            failoverWanted.add(id);
-        }
         final boolean queued = enqueue(id, info.settings, priority, now, lastCheckAt, maxAge);
         if (queued) {
             addInfo(pendingInfos(id), info);
@@ -278,7 +280,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // the native client to check (which queues beyond 4 itself).
             markChecking(info);
         }
-        pump();
         return queued;
     }
 
@@ -346,8 +347,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // A list has been updated where nothing answers (R195): what is new in it does not wait for a hundred dead ones.
             final ListsState.ProxyMeta meta = newFirst ? ProxyListsStore.meta(id, false) : null;
             final boolean isNew = newFirst && (meta == null || meta.lastCheckAt == 0);
-            request(info, isNew ? CheckQueue.Priority.VISIBLE : CheckQueue.Priority.SWEEP, false);
+            ask(info, isNew ? CheckQueue.Priority.VISIBLE : CheckQueue.Priority.SWEEP, false);
         }
+        pump(); // now that all are queued: one by one, the free places went to whatever comes first in the list (R198)
     }
 
     /**
@@ -576,7 +578,15 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     public void linkIsQuick() {
         if (pace != null) {
             forgetOtherNetwork(); // first: this is about the network as it is now
+            final int before = pace.limit();
             pace.linkIsQuick(SystemClock.elapsedRealtime());
+            logPace(before); // the places this frees are taken by requestSweep, which every update of a list calls (R198)
+        }
+    }
+
+    private void logPace(int before) {
+        if (pace != null && pace.limit() != before) {
+            FileLog.d("proxy lists: " + pace.limit() + " checks at once from now on (" + before + " before)");
         }
     }
 
@@ -587,7 +597,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // whoever waits for it (ProxyRotationController) that there is no answer.
             pending.remove(id);
             secondTries.remove(id);
-            failoverWanted.remove(id);
             queue.finished(id);
             answered(id, -1);
             if (infos != null) {
@@ -628,7 +637,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         } else {
             maybeOutage.remove(id); // it answered, was refused, or was silent while the network was seen working
         }
-        final CheckQueue.Priority priority = failoverWanted.remove(id) ? CheckQueue.Priority.FAILOVER : queue.runningPriority(id);
+        // Failover may have asked for it while it ran for a screen: then its answer is failover's, with no second try.
+        final CheckQueue.Priority priority = queue.runningPriority(id);
         final boolean secondTry = secondTries.remove(id);
         if (time == -1) {
             failedInARow++;
@@ -636,9 +646,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         final int before = pace != null ? pace.limit() : 0;
         queue.finished(id, SystemClock.elapsedRealtime(), time != -1);
-        if (pace != null && pace.limit() != before) {
-            FileLog.d("proxy lists: " + pace.limit() + " checks at once from now on (" + before + " before)");
-        }
+        logPace(before);
         final long nowWall = System.currentTimeMillis();
         if (time != -1) {
             FileLog.d("proxy lists: check " + tag(id) + " ok, " + time + " ms");
@@ -880,7 +888,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         tokens.remove(id);
         runningSince.remove(id);
         secondTries.remove(id);
-        failoverWanted.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         queue.finished(id);
         FileLog.d("proxy lists: no answer to a proxy check within " + WATCHDOG_MS + " ms");
