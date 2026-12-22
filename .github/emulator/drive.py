@@ -5073,6 +5073,64 @@ def scenario_fastdead(state, lc):
     return dump_state(read_prefs()[1], 'fastdead-end')
 
 
+def app_pid():
+    return shell(f'pidof {PKG}').strip().split(' ')[0]
+
+
+def back_to_app():
+    """As a tap on the launcher's icon does it: the task comes to the front as it was left."""
+    t = device_ms()
+    shell(f'am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {PKG}/{ACTIVITY}', timeout=90)
+    return t
+
+
+def scenario_longaway(state, lc):
+    """REVIEW R200: a list's tab is in front, the app is left for 16 minutes, and comes back. By then every result is older
+    than the 15 minutes the screens reuse them for, and nobody touches anything. Which checks start, when, and after what:
+    the return itself, or a change of Telegram's connection state that happened to come? The rows on screen should be asked
+    first, then the rest. A second return a minute later should ask only for what failed."""
+    r = {}
+    title = the_list(state).get('title') or the_list(state).get('providerTitle')
+    ensure_proxy_screen()
+    r['rotation_off'] = ensure_rotation_off()
+    tap_tab(title)
+    page_to_top()
+    time.sleep(20)  # what runs ends, and the rows sort
+    r['rows'] = row_titles()[0]
+    screenshot('la-00-before')
+    pid, left = app_pid(), device_ms()
+    shell('input keyevent KEYCODE_HOME')
+    time.sleep(16 * 60)
+    r['checks_while_away'] = sched_checks(lc, left)
+    before = dump_state(read_prefs()[1], 'longaway-left')
+    back = back_to_app()
+    screenshot('la-01-back')
+    r['process_kept'] = app_pid() == pid
+    for i, s in enumerate((3, 10, 30, 75)):
+        time.sleep(max(0, s - (device_ms() - back) / 1000))
+        if i == 0:
+            r['rows_after_3s'] = row_titles()[0]
+        r['card_%ds' % s] = card_checking()
+        screenshot('la-02-%ds' % s)
+    starts = [t - back for t, _ in lc.lines_since(back, SCHED_RX)]
+    r['first_check_ms'] = starts[0] if starts else None
+    r['checks_after'] = {str(s): len([x for x in starts if x <= s * 1000]) for s in (3, 10, 75)}
+    r['states'] = [(t - back, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(back, STATE_RX)][:12]
+    r['app_log'] = app_events(lc, back)[:30]
+    r['proxies'] = len(the_list(before).get('proxies') or []) or None
+    after = dump_state(read_prefs()[1], 'longaway-back')
+    shell('input keyevent KEYCODE_HOME')
+    time.sleep(20)
+    again = back_to_app()
+    time.sleep(20)
+    r['checks_on_the_second_return'] = sched_checks(lc, again)
+    screenshot('la-03-second-return')
+    r['anr'] = len(APP_ANRS)
+    step('longaway', ok=r['anr'] == 0 and r['process_kept'] and r['checks_while_away'] <= 8 and bool(starts) and starts[0] <= 4000
+         and r['checks_after']['75'] >= 90, **r)
+    return after
+
+
 def scenario_vanish(state, lc):
     """The connection in use dies without a word: nothing passes on it any more, but nothing ends it either. After the
     sweep, Auto-switch on with 5 s. Three times: the proxy is gone altogether (its server lost power: new connections to
@@ -5967,6 +6025,8 @@ def main():
             state = scenario_deadpage(state, lc)
         if 'fastdead' in SCENARIOS:
             state = scenario_fastdead(state, lc)
+        if 'longaway' in SCENARIOS:
+            state = scenario_longaway(state, lc)
         if 'vanish' in SCENARIOS:
             state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:
