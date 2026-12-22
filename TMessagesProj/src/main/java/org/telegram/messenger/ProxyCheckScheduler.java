@@ -40,8 +40,8 @@ import java.util.Set;
  *   <li>Checks that auto-switch runs while the connection is in trouble never count against a proxy: their failures
  *   show, but are not stored (a stalled network fails them all). Their answers count as any other.</li>
  *   <li>Waiting for the network has an end (REVIEW R192): when nothing else would show that it works, a few proxies are
- *   asked only for that ({@link #lookForTheNetwork}), and a row whose second try still waits after
- *   {@link #UNCONFIRMED_MS} shows its failure, not stored, instead of "Checking".</li>
+ *   asked for that ({@link #lookForTheNetwork}; an answer is that proxy's second try as well, R199), and a row whose
+ *   second try still waits after {@link #UNCONFIRMED_MS} shows its failure, not stored, instead of "Checking".</li>
  * </ul>
  */
 public final class ProxyCheckScheduler implements NotificationCenter.NotificationCenterDelegate {
@@ -649,17 +649,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         logPace(before);
         final long nowWall = System.currentTimeMillis();
         if (time != -1) {
-            FileLog.d("proxy lists: check " + tag(id) + " ok, " + time + " ms");
-            if (infos != null && !infos.isEmpty()) {
-                lastAnswered = infos.get(0).settings;
-            }
-            networkWorks();
-            unstoredFailures.remove(id);
-            countResult(id, true);
-            store(id, nowWall, time);
-            apply(infos, time);
-            answered(id, time);
-            dispatchRetries(); // the network works: second tries may go
+            onAnswer(id, infos, time);
         } else if (priority != CheckQueue.Priority.FAILOVER && !secondTry && !knownToFail(id) && infos != null && !infos.isEmpty()) {
             // Round 12: it did not fail before. One more try first, a little later and once the network has shown it
             // works; the row stays "Checking" meanwhile.
@@ -689,6 +679,20 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // R195: the lists' sources may have others. (Auto-switch, off unless turned on, does this by rules of its own.)
             ProxyListsController.getInstance().onNothingAnswers(false);
         }
+    }
+
+    private void onAnswer(String id, List<SharedConfig.ProxyInfo> infos, long time) {
+        FileLog.d("proxy lists: check " + tag(id) + " ok, " + time + " ms");
+        if (infos != null && !infos.isEmpty()) {
+            lastAnswered = infos.get(0).settings;
+        }
+        networkWorks();
+        unstoredFailures.remove(id);
+        countResult(id, true);
+        store(id, System.currentTimeMillis(), time);
+        apply(infos, time);
+        answered(id, time);
+        dispatchRetries(); // the network works: second tries may go
     }
 
     /** A failure that shows but is not stored: the network may be to blame, not the proxy. */
@@ -868,12 +872,33 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         for (ProxySettings settings : ask.values()) {
             ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, time -> AndroidUtilities.runOnUIThread(() -> {
                 if (time != -1) {
-                    networkWorks();
-                    dispatchRetries();
+                    onLookAnswered(settings, now, time);
                 }
             }));
         }
         return Math.min(nextLookAt, now + RETRY_POLL_MS);
+    }
+
+    /**
+     * The network works, and so does this proxy: the look was its second try as well. Until REVIEW R199 only the first was
+     * noted, and the row went on saying Unavailable until its turn came behind a hundred dead ones, for up to two minutes.
+     */
+    private void onLookAnswered(ProxySettings settings, long askedAt, long time) {
+        if (SystemClock.elapsedRealtime() - askedAt <= CheckPace.QUICK_MS) {
+            linkIsQuick(); // as any quick answer shows: the others' second tries go at full speed
+        }
+        final String id = ProxyListsStore.identity(settings);
+        final Retry waiting = retries.remove(id);
+        if (waiting == null) { // asked because it had answered last, or the user has asked for it again meanwhile
+            networkWorks();
+            dispatchRetries();
+            return;
+        }
+        maybeOutage.remove(id);
+        if (!checkNowPending.contains(id)) {
+            inPlace.remove(id); // as in start()
+        }
+        onAnswer(id, waiting.infos, time);
     }
 
     private static String lookKey(ProxySettings settings) {
