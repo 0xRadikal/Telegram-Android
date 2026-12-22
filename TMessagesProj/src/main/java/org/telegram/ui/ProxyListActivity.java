@@ -657,6 +657,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 if (onSwitch) {
                     SharedConfig.proxyRotationEnabled = !SharedConfig.proxyRotationEnabled;
                     SharedConfig.saveConfig();
+                    ProxyRotationController.onSettingsChanged();
                     bindAutoSwitch((NotificationsCheckCell) view, true);
                 } else {
                     showAutoSwitchOptions(view);
@@ -1866,6 +1867,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     SharedConfig.proxyRotationEnabled = true; // choosing a timeout is choosing to switch
                 }
                 SharedConfig.saveConfig();
+                ProxyRotationController.onSettingsChanged();
                 refreshAutoSwitch();
             });
         }
@@ -1876,6 +1878,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (!fastest && !SharedConfig.proxyRotationEnabled) {
                 SharedConfig.proxyRotationEnabled = true; // it works under Auto-switch
                 SharedConfig.saveConfig();
+                ProxyRotationController.onSettingsChanged();
             }
             refreshAutoSwitch();
         });

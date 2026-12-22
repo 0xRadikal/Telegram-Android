@@ -218,6 +218,7 @@ public final class ProxyListsController {
             resumed = true;
             checkDue();
             ProxyCuratorVerifier.getInstance().checkDue(); // M5: curators once a day (§7.2)
+            ProxyRotationController.onAppResumed(); // auto-switch looks only at a proxy that is down in front of the user (R194)
         } catch (Throwable t) {
             FileLog.e(t);
         }

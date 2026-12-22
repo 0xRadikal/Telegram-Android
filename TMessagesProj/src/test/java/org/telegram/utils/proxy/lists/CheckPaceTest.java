@@ -94,6 +94,12 @@ public class CheckPaceTest {
         p.finished(6_500, 9_500, true, PLAIN);            // and one: used but for one
         p.finished(6_500, 9_500, true, PLAIN);
         assertEquals(5, p.limit());
+        p = new CheckPace(8);
+        p.finished(0, 6_000, true, PLAIN);                // four at once
+        p.finished(8_000, 10_500, true, PLAIN);
+        p.finished(10_000, 14_900, true, FAKE_TLS);       // it shared the link with the answer 4.4 s before its own
+        p.finished(10_001, 14_901, true, FAKE_TLS);
+        assertEquals(5, p.limit());
     }
 
     @Test public void aQuickAnswerProvesTheLinkForThreeMinutes() {
@@ -237,14 +243,6 @@ public class CheckPaceTest {
         q.reset();                         // Wi-Fi was quick; mobile data has yet to show it
         q.finished(1_001, 11_001, false, PLAIN);
         assertEquals(7, q.limit());
-        CheckPace r = new CheckPace(8);
-        r.finished(0, 6_000, true, PLAIN); // four at once
-        for (int i = 0; i < 3; i++) r.finished(6_500, 9_500 - i, true, PLAIN);
-        r.reset();
-        r.finished(3_000, 9_501, true, PLAIN); // four at once here too
-        r.finished(9_501, 9_501 + 2_900, true, PLAIN);
-        r.finished(9_501, 9_501 + 2_900, true, PLAIN);
-        assertEquals("the other network's answers did not share this link", 4, r.limit());
     }
 
     @Test public void atLeastTwoAtOnce() {

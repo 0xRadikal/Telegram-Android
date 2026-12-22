@@ -249,9 +249,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final long[] unstored = unstoredFailures.get(id);
         if (unstored != null && unstored[0] >= lastCheckAt) {
             // Its latest result is a failure that is not stored: reused while young (2 minutes for failover, a minute for
-            // the screens), then checked again; the stored result before it says nothing about now.
+            // the screens), then checked again; the stored result before it says nothing about now. Failover does not
+            // reuse one that an outage may be to blame for (R194: after the outage every proxy looked dead).
             final long age = SystemClock.elapsedRealtime() - unstored[1];
-            final boolean young = age >= 0 && age < (failover ? CheckQueue.FRESH_MS : UNSTORED_REUSE_MS);
+            final boolean young = age >= 0 && (failover ? age < CheckQueue.FRESH_MS && !maybeOutage.contains(id) : age < UNSTORED_REUSE_MS);
             if (young && !failover && !force && !queue.isRunning(id) && !queue.isQueued(id)) {
                 // The screen shows it, and like any first failure it gets its second try once the network works (R192:
                 // the row said Unavailable for as long as nothing made the screen ask again).
@@ -489,6 +490,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      */
     public boolean mayHaveFailedInAnOutage(SharedConfig.ProxyInfo info) {
         return info != null && info.settings != null && maybeOutage.contains(ProxyListsStore.identity(info.settings));
+    }
+
+    /** Elapsed time of the last answer of any proxy: the network worked then; -1: none since the app started. */
+    public long lastAnswerAt() {
+        return lastAnswerAt;
     }
 
     /** Whether the proxy's last finished check answered (false when it failed, or when there was none yet). */

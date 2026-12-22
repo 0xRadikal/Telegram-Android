@@ -5,6 +5,7 @@ import android.os.SystemClock;
 
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.lists.CheckQueue;
+import org.telegram.utils.proxy.lists.Limits;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -46,6 +47,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     //     may have made its check fail, it is asked once more, now that the network works (REVIEW R193);
     //   - a proxy that answers its checks but keeps dropping (3 drops, or kept-while-down rounds, in 3 minutes) is
     //     "unstable": the next round leaves it for a candidate that answered, at most once in 10 minutes.
+    // Telegram reports its state only when it changes, and while nothing gets through it stays "connecting": a round that
+    // found nothing used to be the last one, also when every proxy but the one in use worked again (REVIEW R194). Now
+    // the proxy is looked at again as a kept one is, but such a round asks only eight candidates, in turn, until
+    // something answers. A proxy that is down also gets its timeout when Auto-switch is turned on, when proxies are
+    // added, and when the app comes back to the foreground, not only when the state changes.
     // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
     // reports "connecting"); the same rules hold.
     private static final long VERDICT_WAIT_MS = 12_000; // the engine's own check timeout is 10 s
@@ -72,6 +78,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private static final long SETTLE_MS = 10_000L;
     /** A drop followed this soon by "no network" was the network going away, not the proxy dropping. */
     private static final long NETWORK_LOSS_GAP_MS = 3_000L;
+    /** A connection that held this long worked. With the engine a silenced proxy is "connected" too, but not for long. */
+    private static final long HELD_MS = 30_000L;
     private static final long NEVER = Long.MIN_VALUE / 4;
 
     private boolean armed;                // the rotation timeout (or a later look at a kept proxy) is running
@@ -89,6 +97,12 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long lastUnstableSwitchAt = NEVER;
     private long keptDelayMs;             // the wait before a kept proxy that stays down is looked at again
     private boolean keptRecheck;          // the timer that runs is that later look (a connection cancels it)
+    private long foundNothingAt = NEVER;  // the last round went through every candidate, and nobody answered (R194)
+    private int foundNothingOn;           // the kind of network (Wi-Fi, mobile data) that round began on
+    private int roundOn;                  // and the round that runs
+    private int nextCandidate;            // whose turn it is, while a round asks only a few
+    private long connectedAt = NEVER;
+    private long heldAt = NEVER;          // when a connection that had held for HELD_MS dropped
     private int lastState = -1;
     private long settledAt = NEVER;       // elapsed time from which drops count (see SETTLE_MS)
 
@@ -125,6 +139,16 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         INSTANCE.initInternal();
     }
 
+    /** Auto-switch was turned on or off, or its timeout changed: a proxy that is down gets the new timeout now (R194). */
+    public static void onSettingsChanged() {
+        INSTANCE.restartTimer();
+    }
+
+    /** The app is in front again (ProxyListsController hears it from LaunchActivity). */
+    public static void onAppResumed() {
+        INSTANCE.armIfDown();
+    }
+
     private static boolean connectingToProxy() {
         return ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() == ConnectionsManager.ConnectionStateConnectingToProxy;
     }
@@ -145,24 +169,67 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, seconds * 1000L);
     }
 
+    /** The proxy is down and no timer runs, though no change of the state may follow: it gets its timeout (R194). */
+    private void armIfDown() {
+        if (isCurrentlyChecking || armed || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()
+                || SharedConfig.proxyList.size() <= 1 || !connectingToProxy()) {
+            return;
+        }
+        final int seconds = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout);
+        FileLog.d("proxy lists: the proxy is down; auto-switch after " + seconds + " s");
+        lookAgain(seconds * 1000L);
+    }
+
+    private void lookAgain(long delayMs) {
+        armed = true;
+        keptRecheck = true;
+        AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
+        AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, delayMs);
+    }
+
+    private void restartTimer() {
+        if (isCurrentlyChecking) {
+            switchToAvailable(); // ends the round if auto-switch was turned off
+            return;
+        }
+        AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
+        armed = false;
+        keptRecheck = false;
+        keptDelayMs = 0;
+        armIfDown();
+    }
+
     private void startRound() {
+        final boolean later = keptRecheck;
         armed = false;
         keptRecheck = false;
         if (!SharedConfig.isProxyEnabled() || !SharedConfig.proxyRotationEnabled || SharedConfig.currentProxy == null) {
             return;
         }
+        if (later && ApplicationLoader.mainInterfacePaused) {
+            return; // not in the background; it gets its timeout when the app is back in front
+        }
         isCurrentlyChecking = true;
         roundProxy = SharedConfig.currentProxy;
         roundStartedAt = SystemClock.elapsedRealtime();
+        roundOn = ApplicationLoader.getAutodownloadNetworkType();
         askedAgain = false;
         batchesStarted = false;
         failoverBatches = ProxyListsController.failoverBatches();
         failoverBatch = 0;
+        final boolean few = nothingWorks();
+        if (few) {
+            failoverBatches = nextFew(failoverBatches);
+        } else {
+            foundNothingAt = NEVER;
+            nextCandidate = 0;
+        }
         pruneTrouble(roundStartedAt);
         unstableRound = trouble.size() >= TROUBLE_LIMIT && roundStartedAt - lastUnstableSwitchAt >= UNSTABLE_SWITCH_GAP_MS;
         FileLog.d("proxy lists: auto-switch round (" + (connected() ? "reconnected meanwhile" : "still connecting")
                 + (ApplicationLoader.mainInterfacePaused ? ", in the background" : "")
-                + (unstableRound ? ", unstable: " + trouble.size() + " drops in 3 min" : "") + "), " + failoverBatches.size() + " batches");
+                + (unstableRound ? ", unstable: " + trouble.size() + " drops in 3 min" : "") + "), "
+                + (few ? "nothing answered so far: a few of the candidates" : failoverBatches.size() + " batches"));
         if (failoverBatches.isEmpty()) {
             endRound("no candidates"); // nothing to switch to: nothing to check either
             return;
@@ -202,10 +269,39 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         roundProxy = null;
     }
 
+    private void foundNothing() {
+        endRound("no working proxy");
+        foundNothingAt = SystemClock.elapsedRealtime();
+        foundNothingOn = roundOn; // the network may have changed meanwhile: then the next round asks all of them there
+        lookAgainLater("nothing answers");
+    }
+
+    /** Nobody answered in the last round, nothing has shown since that a network works, and it is the same kind of network. */
+    private boolean nothingWorks() {
+        return foundNothingAt > heldAt && foundNothingAt > ProxyCheckScheduler.getInstance().lastAnswerAt()
+                && foundNothingOn == ApplicationLoader.getAutodownloadNetworkType();
+    }
+
+    /** After a whole round in vain, the later ones ask this many candidates each, in turn (R194). */
+    private List<List<SharedConfig.ProxyInfo>> nextFew(List<List<SharedConfig.ProxyInfo>> batches) {
+        final List<SharedConfig.ProxyInfo> all = new ArrayList<>();
+        for (List<SharedConfig.ProxyInfo> batch : batches) {
+            all.addAll(batch);
+        }
+        if (all.size() <= Limits.FAILOVER_TOP_N) {
+            return batches;
+        }
+        final List<SharedConfig.ProxyInfo> few = new ArrayList<>();
+        for (int i = 0; i < Limits.FAILOVER_TOP_N; i++) {
+            few.add(all.get(nextCandidate++ % all.size()));
+        }
+        return Collections.singletonList(few);
+    }
+
     private void startFailoverBatch() {
         batchesStarted = true;
         if (failoverBatch >= failoverBatches.size()) {
-            endRound("no working proxy"); // the next drop starts a new round
+            foundNothing();
             return;
         }
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
@@ -296,7 +392,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return;
         }
         if (failoverBatch >= failoverBatches.size()) {
-            endRound("no working proxy");
+            foundNothing();
             return;
         }
 
@@ -348,21 +444,23 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
      * time (the rotation timeout, then up to a minute); each time counts as trouble (unstable at 3 in 3 minutes).
      */
     private void keptWhileDown() {
+        if (lookAgainLater("kept, still not connected") && SystemClock.elapsedRealtime() >= settledAt) {
+            noteTrouble();
+        }
+    }
+
+    private boolean lookAgainLater(String why) {
         if (ApplicationLoader.mainInterfacePaused) {
-            return; // in the background "connecting" is no evidence (tgnet without the engine suspends there)
+            return false; // in the background "connecting" is no evidence (tgnet without the engine suspends there)
         }
         if (!connectingToProxy() || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()) {
-            return;
-        }
-        if (SystemClock.elapsedRealtime() >= settledAt) {
-            noteTrouble();
+            return false;
         }
         final long timeout = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout) * 1000L;
         keptDelayMs = keptDelayMs == 0 ? timeout : Math.min(KEPT_RECHECK_MAX_MS, keptDelayMs * 2);
-        armed = true;
-        keptRecheck = true;
-        FileLog.d("proxy lists: kept, still not connected; looked at again in " + keptDelayMs / 1000 + " s");
-        AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, keptDelayMs);
+        FileLog.d("proxy lists: " + why + "; looked at again in " + keptDelayMs / 1000 + " s");
+        lookAgain(keptDelayMs);
+        return true;
     }
 
     private void noteTrouble() {
@@ -462,16 +560,23 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         }
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxyCheckDone);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxySettingsChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxyListsUpdated);
     }
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.proxyCheckDone) {
             if (!isCurrentlyChecking) {
+                if (keptRecheck && foundNothingAt != NEVER && !nothingWorks()) {
+                    foundNothingAt = NEVER;
+                    lookAgain(0); // somebody answers again (the user tests a list): no need to wait for the later look
+                }
                 maybeSwitchToFaster();
                 return;
             }
             switchToAvailable(); // also ends the round if auto-switch or the proxy was turned off meanwhile
+        } else if (id == NotificationCenter.proxyListsUpdated) {
+            armIfDown(); // there may be somewhere to go now
         } else if (id == NotificationCenter.proxySettingsChanged) {
             if (!switching) {
                 lastUserChoiceAt = SystemClock.elapsedRealtime(); // the user's own choice is kept a while (R142)
@@ -505,13 +610,19 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 trouble.removeLast(); // that drop was the network going away
             }
             lastState = state;
+            final boolean isConnected = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
+            if (isConnected && !wasConnected) {
+                connectedAt = now;
+            } else if (!isConnected && wasConnected && now - connectedAt >= HELD_MS) {
+                heldAt = now;
+            }
 
             if (state == ConnectionsManager.ConnectionStateConnectingToProxy) {
                 if (wasConnected && !ApplicationLoader.mainInterfacePaused && now >= settledAt) {
                     noteTrouble(); // a drop (round 12: three in 3 minutes make the proxy "unstable"); not the background's
                 }
                 arm();
-            } else if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) {
+            } else if (isConnected) {
                 keptDelayMs = 0;
                 if (keptRecheck) {
                     // The kept proxy connected: no later look. (A timeout after a drop keeps running, R112.)
