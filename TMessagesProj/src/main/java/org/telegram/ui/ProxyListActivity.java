@@ -536,7 +536,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyChecksStarted);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyListsUpdated);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdateConnectionState);
-        ProxyCheckScheduler.getInstance().cancelScreenChecks();
+        ProxyCheckScheduler.getInstance().onScreenClosed();
     }
 
     @Override
@@ -1130,7 +1130,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
     /** The proxy that answered fastest, else the first one (in its list's order), else null (R131). */
     private static SharedConfig.ProxyInfo bestOfAllProxies() {
-        final SharedConfig.ProxyInfo fastest = fastestOf(SharedConfig.proxyList);
+        final SharedConfig.ProxyInfo fastest = ProxyCheckScheduler.getInstance().fastestOf(SharedConfig.proxyList);
         return fastest != null ? fastest : SharedConfig.proxyList.isEmpty() ? null : SharedConfig.proxyList.get(0);
     }
 
@@ -1420,17 +1420,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         return ra == 1 ? Long.compare(a.ping, b.ping) : 0;
     }
 
-    /** A list's "Fastest" (PLAN §3.2): the available proxy with the lowest ping, or null. */
-    static SharedConfig.ProxyInfo fastestOf(List<SharedConfig.ProxyInfo> members) {
-        SharedConfig.ProxyInfo best = null;
-        for (SharedConfig.ProxyInfo info : members) {
-            if (info.available && info.ping > 0 && (best == null || info.ping < best.ping)) {
-                best = info;
-            }
-        }
-        return best;
-    }
-
     /** Connects to the proxy the user tapped: its row, or a list's Fastest. */
     private void connectTo(SharedConfig.ProxyInfo info) {
         useProxySettings = true;
@@ -1541,7 +1530,15 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
         }
-        forEachListPage(ProxyListPage::updateProxyCells);
+        ProxyCheckScheduler.getInstance().onScreenResumed(this);
+        forEachListPage(ProxyListPage::onResume);
+        checkProxyList(); // their results may be old by now, or they were left out when another proxy screen closed (REVIEW R200)
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        ProxyCheckScheduler.getInstance().onScreenPaused(this);
     }
 
     @Override
@@ -1608,6 +1605,15 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             // Round 14: the rows of proxies that start being checked say so now, not when the answer comes.
             final RecyclerListView my = myList();
             if (my != null) {
+                if (my.isAttachedToWindow()) { // the tab in front
+                    final List<SharedConfig.ProxyInfo> onScreen = new ArrayList<>();
+                    my.forAllChild(view -> {
+                        if (view instanceof TextDetailProxyCell) {
+                            onScreen.add(((TextDetailProxyCell) view).currentInfo);
+                        }
+                    });
+                    ProxyCheckScheduler.getInstance().lookAgain(onScreen); // the proxy in use may have failed (REVIEW R200)
+                }
                 my.forAllChild(view -> {
                     if (view instanceof TextDetailProxyCell) {
                         ((TextDetailProxyCell) view).updateStatus();

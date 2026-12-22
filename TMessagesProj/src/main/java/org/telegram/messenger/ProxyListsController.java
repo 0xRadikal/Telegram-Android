@@ -219,6 +219,7 @@ public final class ProxyListsController {
     public void onAppResumed() {
         try {
             resumed = true;
+            ProxyCheckScheduler.getInstance().onAppResumed(); // the proxy in use gets its time to connect (R200)
             checkDue();
             ProxyCuratorVerifier.getInstance().checkDue(); // M5: curators once a day (§7.2)
             ProxyRotationController.onAppResumed(); // auto-switch looks only at a proxy that is down in front of the user (R194)

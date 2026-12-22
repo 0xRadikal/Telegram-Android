@@ -177,7 +177,7 @@ public class ProxyListPage extends FrameLayout {
             switch (rowKinds.get(position)) {
                 case ROW_FASTEST: {
                     // R142: the fastest that answered so far, at the moment of the tap (not when the list was built)
-                    final SharedConfig.ProxyInfo best = ProxyListActivity.fastestOf(members);
+                    final SharedConfig.ProxyInfo best = ProxyCheckScheduler.getInstance().fastestOf(members);
                     if (best != null && SharedConfig.proxyList.contains(best)) {
                         delegate.connectTo(best);
                     }
@@ -451,11 +451,33 @@ public class ProxyListPage extends FrameLayout {
 
     /**
      * Round 14: proxies started being checked (Test All, Check Now, an update, auto-switch): their rows say "Checking"
-     * now, not when the answer comes, and the card counts them.
+     * now, not when the answer comes, and the card counts them. The proxy in use may have failed: then the rows on screen
+     * are asked whether they still work, before "Connect to the fastest" leads to one (REVIEW R200).
      */
     public void onChecksStarted() {
+        ProxyCheckScheduler.getInstance().lookAgain(onScreen());
         updateProxyCells();
         scheduleCountsUpdate();
+    }
+
+    /** The screen is in front of the user again, after another one or with the app: its rows' results may be old by now. */
+    public void onResume() {
+        for (SharedConfig.ProxyInfo info : onScreen()) {
+            ProxyCheckScheduler.getInstance().request(info, CheckQueue.Priority.VISIBLE, false);
+        }
+        updateProxyCells();
+    }
+
+    private List<SharedConfig.ProxyInfo> onScreen() {
+        final List<SharedConfig.ProxyInfo> out = new ArrayList<>();
+        if (listView.isAttachedToWindow()) {
+            listView.forAllChild(view -> {
+                if (view instanceof ProxyRowCell) {
+                    out.add(((ProxyRowCell) view).getProxy());
+                }
+            });
+        }
+        return out;
     }
 
     /** The current proxy or the connection changed. */
@@ -498,7 +520,7 @@ public class ProxyListPage extends FrameLayout {
      */
     private void bindFastest(TextSettingsCell cell) {
         cell.setTag(TAG_FASTEST);
-        final SharedConfig.ProxyInfo best = ProxyListActivity.fastestOf(members);
+        final SharedConfig.ProxyInfo best = ProxyCheckScheduler.getInstance().fastestOf(members);
         final int textRes;
         final String value;
         final int colorKey;
@@ -1263,7 +1285,7 @@ public class ProxyListPage extends FrameLayout {
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             final int kind = holder.getItemViewType();
             if (kind == ROW_FASTEST) {
-                return ProxyListActivity.fastestOf(members) != null; // nothing to connect to before an answer
+                return ProxyCheckScheduler.getInstance().fastestOf(members) != null; // nothing to connect to before an answer
             }
             return kind == ROW_PROXY || kind == ROW_REMOVE || kind == ROW_ADD || kind == ROW_UNAVAILABLE; // the header's pill takes its own taps
         }

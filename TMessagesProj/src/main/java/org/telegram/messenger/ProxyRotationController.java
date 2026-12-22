@@ -84,7 +84,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     /** A drop followed this soon by "no network" was the network going away, not the proxy dropping. */
     private static final long NETWORK_LOSS_GAP_MS = 3_000L;
     /** A connection that held this long worked. With the engine a silenced proxy is "connected" too, but not for long. */
-    private static final long HELD_MS = 30_000L;
+    static final long HELD_MS = 30_000L;
     private static final long NEVER = Long.MIN_VALUE / 4;
 
     private boolean armed;                // the rotation timeout (or a later look at a kept proxy) is running
