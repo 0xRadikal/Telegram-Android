@@ -39,6 +39,10 @@ public final class FetchPolicy {
 
     private static final long MINUTE = 60_000L;
     private static final long HOUR = 60 * MINUTE;
+    /** A list none of whose proxies answers is updated before its time, but at most this often (REVIEW R195). */
+    public static final long EARLY_UPDATE_MS = 15 * MINUTE;
+    /** The shortest time between two attempts at that: the network itself may be down. */
+    public static final long EARLY_RETRY_MS = 3 * MINUTE;
     private static final long[] BACKOFF_MS = {15 * MINUTE, HOUR, 6 * HOUR};
 
     /** §5.6: what an update attempt can end with, besides success. */
@@ -202,6 +206,21 @@ public final class FetchPolicy {
         long reference = failStreak > 0 ? lastAttemptAt : lastUpdatedAt;
         if (reference > now) return true;
         return now >= nextDueAtMinutes(lastUpdatedAt, lastAttemptAt, failStreak, intervalMinutes, retryNotBefore);
+    }
+
+    /**
+     * Whether a list none of whose proxies answers may be updated now, before its time (REVIEW R195): they may have been
+     * blocked since its last update, the next one may be hours away, and its source may have new ones by now.
+     * @param lastTriedAt when its last update started, on time or early; 0: never
+     */
+    public static boolean isEarlyDue(long now, long lastUpdatedAt, long lastTriedAt, long retryNotBefore) {
+        if (retryNotBefore > now && retryNotBefore - now <= DAY) return false; // the server asked for it (Retry-After)
+        return passed(now, lastUpdatedAt, EARLY_UPDATE_MS) && passed(now, lastTriedAt, EARLY_RETRY_MS);
+    }
+
+    /** At least this long since then; a time in the future (the clock moved back) counts as long ago. */
+    private static boolean passed(long now, long since, long ms) {
+        return since > now || now - since >= ms;
     }
 
     /**

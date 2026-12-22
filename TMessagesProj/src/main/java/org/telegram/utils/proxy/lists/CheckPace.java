@@ -22,7 +22,7 @@ import java.util.ArrayDeque;
  *   <li>An answer within {@link #QUICK_MS} proves the link for {@link #TRUST_MS}, because eight checks of its size fit
  *   into the engine's 10 s; so does a list that came quickly. Slow answers and silence are then the proxies' own.</li>
  *   <li>At a reduced pace a fake-TLS check counts as two, because it moves three times the bytes of a plain one (run
- *   50920962642: with every check counted alike, plain proxies set a pace at which 12 of 43 fake-TLS ones failed). A
+ *   50920962642: with every check counted alike, plain proxies set a pace at which 12 of 34 fake-TLS ones failed). A
  *   plain check that has been silent for half as long again as plain answers take is not counted: it is dead, and
  *   holds nobody up.</li>
  * </ol>
