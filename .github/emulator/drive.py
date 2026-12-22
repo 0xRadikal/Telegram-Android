@@ -4755,6 +4755,13 @@ def moved_state():
     return m.stdout
 
 
+def moved_back():
+    """After moved_state(): the list as it was before, so that the scenarios that follow find it (run 50994229058 did not)."""
+    shell(f'am force-stop {PKG}')
+    time.sleep(1)
+    push_prefs('mainconfig', open(os.path.join(OUT, 'mainconfig-before-moved.xml'), 'rb').read())
+
+
 def push_rotation(user, on):
     """userconfing.xml with Auto-switch on or off, the app stopped."""
     push_prefs('userconfing', re.sub(rb'name="proxyRotationEnabled" value="\w+"', b'name="proxyRotationEnabled" value="%s"' % (b'true' if on else b'false'), user))
@@ -4812,6 +4819,7 @@ def scenario_deadpage(state, lc):
     netlab('/profile', {'name': 'pass'})
     step('deadpage', ok=r['anr'] == 0 and updated is not None and r['updates_in_all'] == 1
          and r['still_connected_through'].startswith(r['connected_through']), **r)
+    moved_back()
     return dump_state(read_prefs()[1], 'deadpage-end')
 
 
@@ -4834,6 +4842,7 @@ def scenario_deadlist(state, lc):
     r['in_its_source_now'] = len(servers_new)
     r['new_hosts'] = len(fresh)
     good = best_working(state)
+    title = the_list(state).get('title') or the_list(state).get('providerTitle')
     if not good or not fresh:
         step('deadlist', ok=False, error='no working proxy, or nothing new in ' + NEW_SOURCE, **r)
         return state
@@ -4860,6 +4869,8 @@ def scenario_deadlist(state, lc):
         if name == 'settings':
             ensure_proxy_screen()
             t0 = device_ms()  # the screen is open: what the user waits from
+            # The screen opens on the tab of the proxy in use; "Connect to the fastest" is on the list's.
+            one['tab'] = title is not None and tap_tab(title) is not None
             time.sleep(8)
             screenshot('dl-settings-01-opened')
         one['proxy_before'] = current_key()
@@ -4904,6 +4915,7 @@ def scenario_deadlist(state, lc):
     r['anr'] = len(APP_ANRS)
     step('deadlist', ok=r['anr'] == 0 and all(o['connected_s'] is not None and len(o['updated_before_its_time_s']) == 1
                                               and o['proxy_after'] != o['proxy_before'] for o in r['parts']), **r)
+    moved_back()
     return dump_state(read_prefs()[1], 'deadlist-end')
 
 
