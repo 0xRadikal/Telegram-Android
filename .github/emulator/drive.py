@@ -651,7 +651,7 @@ def wait_switch(from_key, t0, timeout_s=180):
     return None, None
 
 
-APP_RX = r'proxy lists: (connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked|none of a list)'
+APP_RX = r'proxy lists: (connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked|nothing answers: a list)'
 
 
 def app_events(lc, t0, until=None):
@@ -4736,7 +4736,83 @@ def scenario_comeback(state, lc):
 
 
 NEW_SOURCE = 'https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/fast/tg.txt'
-EARLY_RX = r"proxy lists: none of a list's proxies answers: it is updated before its time"
+EARLY_RX = r'proxy lists: nothing answers: a list is updated before its time'
+
+
+def moved_state():
+    """The app stopped, and its saved state as if the list had been updated 20 minutes ago and its source had other
+    proxies since (DumpState --moved); None if that failed."""
+    shell(f'am force-stop {PKG}')
+    time.sleep(1)
+    src = os.path.join(OUT, 'mainconfig-before-moved.xml')
+    with open(src, 'wb') as fh:
+        fh.write(pull_prefs('mainconfig'))
+    part = urllib.parse.urlsplit(list_url()).path.rsplit('/', 1)[1]
+    m = subprocess.run(['java', '-cp', DUMP_CP, 'DumpState', '--moved', src, part, NEW_SOURCE, str(20 * 60_000)], capture_output=True, timeout=120)
+    if m.returncode != 0 or b'proxy_lists_v1' not in m.stdout:
+        log('--moved failed:', m.stderr.decode('utf-8', 'replace')[-300:])
+        return None
+    return m.stdout
+
+
+def push_rotation(user, on):
+    """userconfing.xml with Auto-switch on or off, the app stopped."""
+    push_prefs('userconfing', re.sub(rb'name="proxyRotationEnabled" value="\w+"', b'name="proxyRotationEnabled" value="%s"' % (b'true' if on else b'false'), user))
+
+
+def scenario_deadpage(state, lc):
+    """REVIEW R195: Telegram is connected through another proxy, and every proxy of a list is blocked while its source has
+    others. The user opens the list's page: once all of them have failed twice, the list should be updated, though its
+    next update is hours away. 8 minutes at most."""
+    r = {}
+    if not NETLAB:
+        step('deadpage', ok=False, error='NETLAB is not 1')
+        return state
+    ips, _, _ = list_proxy_hosts(list_url())
+    text = urllib.request.urlopen(NEW_SOURCE, timeout=60).read().decode('utf-8', 'replace')
+    others = [l.strip() for l in text.splitlines() if re.search(r'server=\d+\.\d+\.\d+\.\d+&', l)]
+    others = [l for l in others if re.search(r'server=([\d.]+)&', l).group(1) not in ips]
+    title = the_list(state).get('title') or the_list(state).get('providerTitle')
+    moved, user = moved_state(), pull_prefs('userconfing')
+    if moved is None or not others:
+        step('deadpage', ok=False, error='no moved state, or nothing new in ' + NEW_SOURCE)
+        return state
+    push_prefs('mainconfig', moved)
+    push_rotation(user, False)
+    t = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    wait_connected(lc, t, timeout=60)
+    for link in others[:6]:  # one of the source's new ones, added by hand: it is in no list the app knows
+        t = device_ms()
+        connect_link(link, 'dp-00-other')
+        r['connected_through'] = re.search(r'server=([\d.]+)&', link).group(1)
+        time.sleep(3)
+        if wait_connected(lc, t, timeout=20) and current_key().startswith(r['connected_through']):
+            break
+    netlab('/profile', {'name': 'deadpage', 'rules': [{'id': 'old-proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
+    ensure_proxy_screen()
+    t0 = device_ms()
+    r['tab'] = title is not None and tap_tab(title) is not None
+    updated = None
+    while (device_ms() - t0) / 1000 < 480 and updated is None:
+        time.sleep(5)
+        updated = next((t for t, _ in lc.lines_since(t0 - 20_000, EARLY_RX)), None)
+    r['updated_s'] = round((updated - t0) / 1000) if updated else None
+    screenshot('dp-01-updated')
+    time.sleep(25)
+    screenshot('dp-02-after')
+    r['texts'] = [x for x in texts_now() if 'proxies' in x or 'online' in x or 'pdated' in x or 'fastest' in x][:8]
+    time.sleep(200)  # a page that shows nothing but dead proxies must not ask again and again
+    r['updates_in_all'] = len(lc.lines_since(t0 - 20_000, EARLY_RX))
+    r['still_connected_through'] = current_key()
+    r['checks'] = sched_checks(lc, t0)
+    lst = next((l for l in dump_state(read_prefs()[1], 'deadpage').get('lists', []) if l.get('sourceValue') == NEW_SOURCE), None)
+    r['proxies_in_the_list'] = len(lst['members']) if lst else None
+    r['anr'] = len(APP_ANRS)
+    netlab('/profile', {'name': 'pass'})
+    step('deadpage', ok=r['anr'] == 0 and updated is not None and r['updates_in_all'] == 1
+         and r['still_connected_through'].startswith(r['connected_through']), **r)
+    return dump_state(read_prefs()[1], 'deadpage-end')
 
 
 def scenario_deadlist(state, lc):
@@ -4765,23 +4841,17 @@ def scenario_deadlist(state, lc):
     ensure_proxy_screen()
     r['rotation_on'] = ensure_rotation_on()
     r['timeout_index'] = set_rotation_timeout_index(0)  # stops the app
-    part = urllib.parse.urlsplit(list_url()).path.rsplit('/', 1)[1]
-    src = os.path.join(OUT, 'mainconfig-before-moved.xml')
-    with open(src, 'wb') as fh:
-        fh.write(pull_prefs('mainconfig'))
-    m = subprocess.run(['java', '-cp', DUMP_CP, 'DumpState', '--moved', src, part, NEW_SOURCE, str(20 * 60_000)], capture_output=True, timeout=120)
-    if m.returncode != 0 or b'proxy_lists_v1' not in m.stdout:
-        step('deadlist', ok=False, error='--moved failed: ' + m.stderr.decode('utf-8', 'replace')[-300:], **r)
+    moved, user = moved_state(), pull_prefs('userconfing')
+    if moved is None:
+        step('deadlist', ok=False, error='no moved state', **r)
         return state
-    user = pull_prefs('userconfing')
     hang_tg = {'id': 'tg-dc', 'cidr': ['telegram'], 'action': 'hang', 'hang_s': HANG_S}
     for name in ('settings', 'autoswitch'):
         one = {'part': name}
         shell(f'am force-stop {PKG}')
         time.sleep(1)
-        push_prefs('mainconfig', m.stdout)
-        push_prefs('userconfing', re.sub(rb'name="proxyRotationEnabled" value="\w+"',
-                                         b'name="proxyRotationEnabled" value="%s"' % (b'true' if name == 'autoswitch' else b'false'), user))
+        push_prefs('mainconfig', moved)
+        push_rotation(user, name == 'autoswitch')
         netlab('/profile', {'name': 'deadlist-' + name, 'rules': [hang_tg, {'id': 'old-proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
         netlab('/kill', {})
         _, since = lab_since(10 ** 9)
@@ -4835,6 +4905,65 @@ def scenario_deadlist(state, lc):
     step('deadlist', ok=r['anr'] == 0 and all(o['connected_s'] is not None and len(o['updated_before_its_time_s']) == 1
                                               and o['proxy_after'] != o['proxy_before'] for o in r['parts']), **r)
     return dump_state(read_prefs()[1], 'deadlist-end')
+
+
+def scenario_refreshtap(state, lc):
+    """REVIEW R196: the user taps Update while the list's own refresh is stuck. After the sweep the list is made 7 hours
+    old, so that it is due, GitHub raw sends 60 bytes every 8 s, and the app starts: its refresh spends its minute on that
+    connection. New connections are fast again (the user has left the dead spot), and the user taps Update on the card.
+    What the app says, and the seconds until the list is updated. Before R196: "An update is already running. Try again in
+    a few seconds.", then nothing."""
+    r = {}
+    if not NETLAB:
+        step('refreshtap', ok=False, error='NETLAB is not 1')
+        return state
+    netlab('/profile', TRICKLE_PROFILE)
+    r['aged_by_h'] = 7 if age_list('top100.txt', 7 * 3600 * 1000) else None  # stops the app
+    netlab('/kill', {})
+    _, since = lab_since(10 ** 9)
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    raw = []
+    for _ in range(25):
+        time.sleep(1)
+        raw = [c for c in lab_since(since)[0] if c.get('rule') == 'github-raw']
+        if raw:
+            break
+    netlab('/profile', {'name': 'pass'})  # for new connections; the refresh's own stays as slow as it was
+    ensure_proxy_screen()
+    tap_tab_scrolling('Raydikalx Top 100')
+    page_to_top()
+    before = (the_list(dump_state(read_prefs()[1], 'refreshtap-before')) or {}).get('lastUpdatedAt')
+    buttons = [n for n in ui_nodes() if (n['text'] or n['desc']).strip() == 'Update']
+    r['update_button_enabled'] = [n['enabled'] for n in buttons]
+    screenshot('rt-01-before-the-tap')
+    d0, t_tap = device_ms(), time.time()
+    r['tapped'] = tap_label('Update', attempts=2, exact=True) is not None
+    r['said'] = seen_soon(lambda x: 'already running' in x or 'is up to date' in x or 'updated \u00b7 +' in x
+                          or 'updated. Proxies' in x or x.startswith("Can't"), 6)
+    screenshot('rt-02-after-the-tap')
+    updated_s = None
+    while time.time() - t_tap < 90 and updated_s is None:
+        lst = the_list(dump_state(read_prefs()[1], 'refreshtap')) or {}
+        if (lst.get('lastUpdatedAt') or 0) >= d0:
+            updated_s = round((lst['lastUpdatedAt'] - d0) / 1000, 1)
+        time.sleep(2)
+    r['updated_s'] = updated_s
+    conns, _ = lab_since(since)
+    stuck = next((c for c in conns if raw and c['id'] == raw[0]['id']), None)
+    if stuck:
+        r['refresh_began_before_the_tap_s'] = round(t_tap - stuck['t0'] / 1000, 1)
+        end = stuck.get('client_end_ms')
+        r['refresh_ended_after_the_tap_s'] = round((stuck['t0'] + end) / 1000 - t_tap, 1) if end is not None else None
+    r['new_connections_to_github'] = [round(c['t0'] / 1000 - t_tap, 1) for c in conns
+                                      if 'githubusercontent.com' in (c.get('sni') or '') and (not stuck or c['id'] != stuck['id'])]
+    r['card'] = [x for x in texts_now() if 'pdat' in x or 'githubusercontent' in x][:4]
+    r['last_updated_before'] = before
+    r['anr'] = len(APP_ANRS)
+    # The refresh must really have been running at the tap, or the run proves nothing.
+    r['refresh_ran_at_the_tap'] = bool(stuck) and (r['refresh_ended_after_the_tap_s'] is None or r['refresh_ended_after_the_tap_s'] > -0.5)
+    step('refreshtap', ok=r['anr'] == 0 and r['refresh_ran_at_the_tap'] and r['tapped'] and updated_s is not None
+         and updated_s <= 20 and 'already running' not in (r['said'] or ''), **r)
+    return dump_state(read_prefs()[1], 'refreshtap-end')
 
 
 def scenario_vanish(state, lc):
@@ -5725,6 +5854,10 @@ def main():
             state = scenario_trickle(state, lc)
         if 'deadlist' in SCENARIOS:
             state = scenario_deadlist(state, lc)
+        if 'refreshtap' in SCENARIOS:
+            state = scenario_refreshtap(state, lc)
+        if 'deadpage' in SCENARIOS:
+            state = scenario_deadpage(state, lc)
         if 'vanish' in SCENARIOS:
             state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:
