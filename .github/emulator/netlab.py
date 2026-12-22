@@ -23,7 +23,7 @@ behaviours by a stable hash (buckets). A global flap takes the network down and 
 A small DNS server (UDP 127.0.0.2:53) can pass, answer NXDOMAIN, poison (an A record of its choice), drop or delay.
 
 Control API, JSON over HTTP on 127.0.0.1:18119: GET /health, GET|POST /profile, GET /log?since=N, GET /dns?since=N,
-POST /kill, POST /egress, POST /egress/probe. Every connection is logged (destination, SNI, rule, action, bytes, times,
+POST /kill, POST /freeze[?host=H], POST /egress, POST /egress/probe. Every connection is logged (destination, SNI, rule, action, bytes, times,
 how it ended), so a test can tell what the network did from what the app did.
 
 Standard library only. Python 3.10+. Root only for the DNS port.
@@ -230,6 +230,7 @@ class Lab:
         self.profile = Profile({'name': 'default'})
         self.conns = []           # finished and active records, in order
         self.active = {}          # id -> (record, list of transports)
+        self.states = {}          # id -> the state its two pipes share, while bytes pass
         self.next_id = 1
         self.dns_log = []
         self.egress = {}          # name -> {'port', 'link', 'outbound'|None, 'error'|None}
@@ -364,9 +365,13 @@ class Lab:
             d = random.uniform(float(d[0]), float(d[1])) if isinstance(d, list) else float(d)
             rec['die_after_s'] = round(d, 1)
             asyncio.get_running_loop().call_later(d, self._die, rec, transports, state)
-        await asyncio.gather(
-            self._pipe(reader, up_w, first, rec, spec, state, transports, upward=True),
-            self._pipe(up_r, writer, b'', rec, spec, state, transports, upward=False))
+        self.states[rec['id']] = state
+        try:
+            await asyncio.gather(
+                self._pipe(reader, up_w, first, rec, spec, state, transports, upward=True),
+                self._pipe(up_r, writer, b'', rec, spec, state, transports, upward=False))
+        finally:
+            self.states.pop(rec['id'], None)
         if not rec['end']:
             rec['end'] = 'closed'
 
@@ -795,6 +800,19 @@ class Lab:
                         self._reset(t)
                     n += 1
                 obj = {'killed': n}
+            elif u.path == '/freeze':
+                # From now on nothing passes on the open connections (to one host: ?host=), and nothing ends them: the
+                # server behind them has vanished, or a middlebox drops the flow without a word.
+                n = 0
+                for cid, st in list(self.states.items()):
+                    rec = self.active[cid][0] if cid in self.active else None
+                    if rec is None or st['stalled'] or (q.get('host') and rec['host'] != q['host']):
+                        continue
+                    st['stalled'] = True
+                    rec['end'] = rec['end'] or 'frozen'
+                    rec['frozen_ms'] = now_ms() - rec['t0']
+                    n += 1
+                obj = {'frozen': n}
             elif u.path == '/egress' and method == 'POST':
                 obj = await asyncio.get_running_loop().run_in_executor(None, self.configure_egress, json.loads(body))
             elif u.path == '/egress/probe':

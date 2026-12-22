@@ -651,7 +651,7 @@ def wait_switch(from_key, t0, timeout_s=180):
     return None, None
 
 
-APP_RX = r'proxy lists: (connection to the proxy dropped|auto-switch|check )'
+APP_RX = r'proxy lists: (connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked)'
 
 
 def app_events(lc, t0, until=None):
@@ -4709,7 +4709,7 @@ def scenario_comeback(state, lc):
     r['rounds_until_then'] = len(lc.lines_since(t_back, ROUND_RX))
     r['checks_until_then'] = sched_checks(lc, t_back)
     r['states'] = [(t - t_back, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t_back, STATE_RX)][:20]
-    r['app_log'] = [e for e in app_events(lc, t_back) if e[1].startswith(('auto-switch', 'kept', 'connection'))][:30]
+    r['app_log'] = [e for e in app_events(lc, t_back) if not e[1].startswith('check ')][:30]
     screenshot('cb-02-back')
     # (3)
     netlab('/profile', {'name': 'cb-total-2', 'rules': [hang_tg, {'id': 'proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
@@ -4733,6 +4733,62 @@ def scenario_comeback(state, lc):
     }
     step('comeback', ok=r['anr'] == 0 and all(r['verdicts'].values()), **r)
     return dump_state(read_prefs()[1], 'comeback-end')
+
+
+def scenario_vanish(state, lc):
+    """The connection in use dies without a word: nothing passes on it any more, but nothing ends it either. After the
+    sweep, Auto-switch on with 5 s. Three times: the proxy is gone altogether (its server lost power: new connections to
+    it get no answer), first with the app on the login screen, then with Proxy Settings open; and then only the open
+    connections are dead and the proxy works (a middlebox forgot the flow). Seconds until Telegram tries a new
+    connection, until its state says so, until the app is on another proxy, and until it is connected. The proxy that
+    works should be kept."""
+    r = {'rounds': []}
+    if not NETLAB:
+        step('vanish', ok=False, error='NETLAB is not 1')
+        return state
+    _, _, names = list_proxy_hosts(list_url())
+    good = best_working(state)
+    if not good:
+        step('vanish', ok=False, error='no working proxy')
+        return state
+    connect_good(lc, good[0][2], 'va-00-good')
+    ensure_proxy_screen()
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)
+    for where, gone in (('login', True), ('settings', True), ('login', False)):
+        one = {'where': where, 'proxy_gone': gone}
+        shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+        if where == 'settings':
+            ensure_proxy_screen()
+        time.sleep(45)  # settled: its first reconnects are over, and the connection has held
+        used = current_proxy(read_prefs()[1])
+        one['proxy'] = proxy_key(used)
+        hosts_used = names.get(used.get('ip')) or [used.get('ip')]
+        if gone:
+            netlab('/profile', {'name': 'vanish-' + where, 'rules': [{'id': 'in-use', 'hosts': hosts_used, 'action': 'hang', 'hang_s': HANG_S}]})
+        _, since = lab_since(10 ** 9)
+        t0, lab_t0 = device_ms(), time.time() * 1000
+        one['frozen'] = sum(netlab('/freeze?host=' + h, {}).get('frozen', 0) for h in hosts_used)
+        while (device_ms() - t0) / 1000 < (240 if gone else 120):
+            time.sleep(2)
+            if current_key() != one['proxy']:
+                one['switched_s'] = round((device_ms() - t0) / 1000)
+                break
+        c = wait_connected(lc, t0, timeout=60)
+        one['connected_s'] = round((c - t0) / 1000, 1) if c else None
+        conns, _ = lab_since(since)
+        tries = [x['t0'] - lab_t0 for x in conns if x['host'] in hosts_used and x['t0'] >= lab_t0]
+        one['first_new_connection_s'] = round(tries[0] / 1000, 1) if tries else None
+        one['states'] = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0, STATE_RX)][:12]
+        one['app_log'] = [e for e in app_events(lc, t0) if not e[1].startswith('check ')][:12]
+        screenshot('va-%s-%s' % (where, 'gone' if gone else 'flow'))
+        r['rounds'].append(one)
+        netlab('/profile', {'name': 'pass'})
+        time.sleep(5)
+    r['anr'] = len(APP_ANRS)
+    step('vanish', ok=r['anr'] == 0 and all(o['frozen'] > 0 and o['connected_s'] is not None
+                                            and (o.get('switched_s') is not None) == o['proxy_gone'] for o in r['rounds']), **r)
+    return dump_state(read_prefs()[1], 'vanish-end')
 
 
 def scenario_blackout(state, lc):
@@ -5555,6 +5611,8 @@ def main():
             state = scenario_labcheck(state, lc)
         if 'trickle' in SCENARIOS:
             state = scenario_trickle(state, lc)
+        if 'vanish' in SCENARIOS:
+            state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:
             state = scenario_comeback(state, lc)
         if 'blackout' in SCENARIOS:
