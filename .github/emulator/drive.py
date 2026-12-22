@@ -5117,7 +5117,7 @@ def scenario_longaway(state, lc):
     r['checks_after'] = {str(s): len([x for x in starts if x <= s * 1000]) for s in (3, 10, 75)}
     r['states'] = [(t - back, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(back, STATE_RX)][:12]
     r['app_log'] = app_events(lc, back)[:30]
-    r['proxies'] = len(the_list(before).get('proxies') or []) or None
+    r['proxies'] = len(the_list(before).get('members') or []) or None
     after = dump_state(read_prefs()[1], 'longaway-back')
     shell('input keyevent KEYCODE_HOME')
     time.sleep(20)
