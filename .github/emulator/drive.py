@@ -5239,7 +5239,8 @@ def scenario_front(state, lc):
     """REVIEW R203, R204, R205: in which order are the proxies checked? Two lists: the lab blocks every proxy of the first,
     those that only the second has work. Every result is 20 minutes old (DumpState --checks), so the screen asks them all
     again; Telegram is connected through one of the second list. (1) The screen opens on the second list: seconds until the
-    rows on screen have their results, and until all of that list has; how many of the first 40 checks are its own. (2) From
+    rows on screen have their results, and until all of that list has; how many of the first 40 checks are its own. Then Test
+    All, while the dead ones are still being checked: seconds until the rows on screen have new results. (2) From
     the same state, on the first list's tab: the user flings to its end. Seconds from there until the rows on screen are
     asked (before R204: behind all that had passed by)."""
     r = {}
@@ -5267,16 +5268,28 @@ def scenario_front(state, lc):
     ensure_rotation_off()
     tap_tab_scrolling('Second')
     page_to_top()
-    for _, i in good[:8]:
-        n = next((x for x in ui_nodes() if (x['text'] or '').strip() == ':'.join(i.split('|')[1:3])), None)
-        if n is not None:
-            t = tap_timed(n)
-            if wait_connected(lc, t, 40) and current_key() == key_of_identity(i):
-                r['in_use'] = i.split('|')[1]
-                break
+    # The fastest rows are mostly proxies that both lists have (run 51435999977): look further down for one that only the
+    # second has.
+    of_addr = {addr_of_identity(i): i for _, i in good}
+    tried = set()
+    for _ in range(8):
+        n = next((x for x in visible_rows() if x['text'].strip() in of_addr and x['text'].strip() not in tried), None)
+        if n is None:
+            swipe_up()
+            continue
+        addr = n['text'].strip()
+        tried.add(addr)
+        t = tap_timed(n)
+        if wait_connected(lc, t, 40) and current_key() == key_of_identity(of_addr[addr]):
+            r['in_use'] = of_addr[addr].split('|')[1]
+            break
+    screenshot('fr-00-in-use')
+    if 'in_use' not in r:
+        step('front', ok=False, error='no proxy of the second list in use', tried=len(tried), **r)
+        return st
     aged = aged_state(20 * 60_000)
-    if aged is None or 'in_use' not in r:
-        step('front', ok=False, error='no aged state, or no proxy of the second list in use', **r)
+    if aged is None:
+        step('front', ok=False, error='no aged state', **r)
         return st
     netlab('/profile', {'name': 'front', 'rules': [{'id': 'the-first', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
     tags = {check_tag(m['id']): m['id'] for m in second['members']}
@@ -5314,6 +5327,19 @@ def scenario_front(state, lc):
     r['nine_tenths_of_own_done_s'] = round(of_own[len(own_tags) * 9 // 10] / 1000, 1) if len(of_own) > len(own_tags) * 9 // 10 else None
     r['first_40_checks_of_the_second'] = len([x for x in started[:40] if x in tags])
     screenshot('fr-02-second-done')
+    # Test All, while the dead ones are still being checked: the rows on screen go first (R204).
+    page_to_top()
+    rows = row_titles()[0]
+    t = tap_label('Test All', attempts=2, exact=True)
+    r['test_all_rows'] = rows if t is not None else None
+    if t is not None:
+        for _ in range(40):
+            time.sleep(4)
+            results, _ = first_results(lc, t)
+            if all(by_addr.get(a) in results for a in rows):
+                break
+        r['test_all_rows_done_s'] = round(max(results.get(by_addr.get(a), 10 ** 6) for a in rows) / 1000, 1) if rows else None
+        screenshot('fr-02b-test-all')
     shell('input keyevent KEYCODE_BACK')
     # (2)
     start_again()
@@ -5338,7 +5364,7 @@ def scenario_front(state, lc):
     netlab('/profile', {'name': 'pass'})
     r['anr'] = len(APP_ANRS)
     step('front', ok=r['anr'] == 0 and bool(rows) and (r['rows_done_s'] or 999) <= 15 and (r['nine_tenths_of_own_done_s'] or 999) <= 40
-         and all(w is not None and w <= 15 for w in waits), **r)
+         and (r.get('test_all_rows_done_s') or 999) <= 20 and all(w is not None and w <= 15 for w in waits), **r)
     return dump_state(read_prefs()[1], 'front-end')
 
 
