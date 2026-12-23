@@ -66,11 +66,12 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     /**
      * The second check of a proxy that may have failed in an outage (R193) runs while others answer: if the proxy works,
      * it answers about as soon as they do. After four times the best one's time, or its own when it last worked, and at
-     * least this, it is left; but not while Telegram is connected through it. The engine's whole 10 s were a third of the
-     * time until the switch where a list had been blocked as a whole (REVIEW R209). Of the working proxies in 44 emulator
-     * runs, 0.3 % need longer than this on ordinary networks, 1 to 7 % on the weakest.
+     * least this, it is left (REVIEW R209). The engine's whole 10 s were a third of the time until the switch where a list
+     * had been blocked as a whole. "Connected" is no reason to wait longer: in all four emulator runs with such a list the
+     * silent proxies kept Telegram "connected" (R112). Of the working proxies in 44 runs, 0.2 % need longer than this on
+     * ordinary networks, up to 7 % on the weakest.
      */
-    private static final long SECOND_VERDICT_WAIT_MS = 4_000;
+    private static final long SECOND_VERDICT_WAIT_MS = 5_000;
     /**
      * With the engine, the candidates wait this long for the current proxy's own answer (REVIEW R190). All at once, on a
      * slow link, their checks took the room its answer needed: twice in 30 s a proxy that Telegram had just reconnected
@@ -106,7 +107,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long roundStartedAt;          // elapsed
     private long askedAt;                 // elapsed time the current proxy's check was asked for
     private boolean askedAgain;           // that is its second check in this round (R193)
-    private long verdictWaitMs;           // how long that check may take while Telegram is not connected (R209)
+    private long verdictWaitMs;           // how long the current proxy's check may take
     private long verdictCount;            // the current proxy's result count when the round asked for its check
     private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
     private int failoverBatch;
@@ -286,9 +287,6 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 + (askedAgain ? " again: the network may have been down" : ""));
         AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
         AndroidUtilities.runOnUIThread(verdictDeadline, waitMs);
-        if (waitMs < VERDICT_WAIT_MS) {
-            AndroidUtilities.runOnUIThread(verdictDeadline, VERDICT_WAIT_MS); // for one Telegram is connected through
-        }
         scheduler.request(roundProxy, CheckQueue.Priority.FAILOVER, true);
     }
 
@@ -454,13 +452,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         } else if (answered) {
             failing = !scheduler.lastResultOk(roundProxy);
         } else if (scheduler.isPending(roundProxy)) {
-            if (now - askedAt < (connected() ? VERDICT_WAIT_MS : verdictWaitMs)) {
+            if (now - askedAt < verdictWaitMs) {
                 if (batchesStarted) {
                     askOthers(false);
                 }
                 return; // the current proxy's own answer decides
             }
-            failing = !connected(); // no answer in time: down only if it is still not connected
+            failing = askedAgain || !connected(); // no answer in time: down if others answer now, or it is still not connected
         } else {
             failing = false; // no answer at all (the check could not run): nothing tells it is down
         }
