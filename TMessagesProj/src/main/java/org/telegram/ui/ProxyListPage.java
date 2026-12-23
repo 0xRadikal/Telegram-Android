@@ -963,7 +963,7 @@ public class ProxyListPage extends FrameLayout {
             // there: a proxy already being checked is not checked twice (CheckQueue), the others go again.
             testAllButton = button(context, v -> {
                 if (!members.isEmpty()) {
-                    ProxyCheckScheduler.getInstance().recheck(new ArrayList<>(members));
+                    ProxyCheckScheduler.getInstance().recheck(new ArrayList<>(members), onScreen());
                     scheduleCountsUpdate();
                 }
             });

@@ -622,11 +622,18 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return true;
     }
 
-    /** "Test All" on a list's card (round 13): its proxies are checked again now, whatever the age of their results. */
-    public void recheck(List<SharedConfig.ProxyInfo> proxies) {
-        for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
-            request(info, CheckQueue.Priority.SWEEP, true);
+    /**
+     * "Test All" on a list's card (round 13): its proxies are checked again now, whatever the age of their results, and
+     * first those the user sees (REVIEW R204: they had their turn in the list's order, up to two minutes later).
+     */
+    public void recheck(List<SharedConfig.ProxyInfo> proxies, List<SharedConfig.ProxyInfo> onScreen) {
+        for (int i = 0; i < onScreen.size(); i++) {
+            ask(onScreen.get(i), CheckQueue.Priority.VISIBLE, true);
         }
+        for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
+            ask(info, CheckQueue.Priority.SWEEP, true);
+        }
+        pump();
     }
 
     /** After "Update": the list's new proxies, and those whose result is older than 15 minutes. */
