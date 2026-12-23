@@ -95,7 +95,25 @@ public final class DumpState {
         System.out.print(xml.substring(0, m.start(1)) + encoded + xml.substring(m.end(1)));
     }
 
+    /** --checks mainconfig.xml MS: every result of a check is MS older, so that the app's screens ask them all again (R203). */
+    private static void ageChecks(String file, long ms) throws Exception {
+        String xml = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.UTF_8);
+        Matcher m = Pattern.compile("<string name=\"proxy_lists_v1\">([^<]*)</string>").matcher(xml);
+        if (!m.find()) throw new IllegalStateException("no proxy_lists_v1 in " + file);
+        ListsState s = StateCodec.decode(Base64.getDecoder().decode(m.group(1).trim()));
+        if (s == null) throw new IllegalStateException("proxy_lists_v1 is not readable");
+        for (ListsState.ProxyMeta p : s.proxies.values()) {
+            if (p.lastCheckAt > 0) p.lastCheckAt -= ms;
+            if (p.lastOkAt > 0) p.lastOkAt -= ms;
+        }
+        System.out.print(xml.substring(0, m.start(1)) + Base64.getEncoder().encodeToString(StateCodec.encode(s)) + xml.substring(m.end(1)));
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 3 && args[0].equals("--checks")) {
+            ageChecks(args[1], Long.parseLong(args[2]));
+            return;
+        }
         if (args.length == 4 && args[0].equals("--age")) {
             age(args[1], args[2], Long.parseLong(args[3]));
             return;

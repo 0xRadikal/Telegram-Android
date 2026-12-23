@@ -14,7 +14,8 @@ import java.util.Set;
  * (ConnectionsManager.checkProxy) for the ids that {@link #dispatch} returns and reports back with {@link #finished}.
  * <ul>
  *   <li>Priorities: failover first, then the user's own "Check Now", then rows the user can see, then background sweeps.
- *   FIFO inside a priority.</li>
+ *   Inside a priority FIFO, but for what the screens ask for: the list in front of the user goes first
+ *   ({@link #setInFront}), and of the rows those that came on screen last ({@link #shown}).</li>
  *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
  *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session. With the
  *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
@@ -59,6 +60,7 @@ public final class CheckQueue {
         final boolean web;
         final boolean heavy;
         Priority priority;
+        long shownAt;
 
         Item(String id, boolean web, boolean heavy, Priority priority) {
             this.id = id;
@@ -77,6 +79,10 @@ public final class CheckQueue {
     private final Set<String> heavyInFlight = new HashSet<>();
     private final Map<String, Priority> runningPriority = new HashMap<>();
     private final Set<String> webInFlight = new HashSet<>();
+    private Set<String> inFront = new HashSet<>();
+    /** Rows that come on screen within this time do so together: a screenful is drawn at once, a list flung row by row. */
+    private static final long TOGETHER_MS = 100;
+    private long shownAt;
 
     public CheckQueue() {
         this(MAX_IN_FLIGHT);
@@ -216,9 +222,42 @@ public final class CheckQueue {
         return next;
     }
 
-    /** Higher priority first; inside a priority non-WEB before WEB; otherwise keep request order. */
-    private static boolean better(Item a, Item b) {
+    /**
+     * The proxies of the list in front of the user (REVIEW R203): of what the screens ask for, they go first. A sweep asks
+     * for every list, in one order: with a hundred dead proxies in another list, those of the one the user looked at had
+     * their turn after two minutes.
+     */
+    public void setInFront(Set<String> ids) {
+        inFront = new HashSet<>(ids);
+    }
+
+    public boolean isInFront(String id) {
+        return inFront.contains(id);
+    }
+
+    /**
+     * The proxy's row has come on screen, and it was asked for as {@link Priority#VISIBLE}. The rows that came last go
+     * first (REVIEW R204): in request order, those the user had scrolled to waited behind all that had passed by, for as
+     * long as if there were no priorities (138 s at the end of a hundred, most of them dead).
+     * @param now a monotonic clock in ms
+     */
+    public void shown(String id, long now) {
+        if (now - shownAt >= TOGETHER_MS) shownAt = now;
+        final Item item = queued.get(id);
+        if (item != null) item.shownAt = shownAt;
+    }
+
+    /**
+     * Higher priority first. Inside what the screens ask for: the list in front of the user first, then the rows that came
+     * on screen last. Then non-WEB before WEB; otherwise keep request order.
+     */
+    private boolean better(Item a, Item b) {
         if (a.priority != b.priority) return a.priority.ordinal() < b.priority.ordinal();
+        if (a.priority == Priority.VISIBLE || a.priority == Priority.SWEEP) {
+            final boolean front = isInFront(a.id);
+            if (front != isInFront(b.id)) return front;
+            if (a.shownAt != b.shownAt) return a.shownAt > b.shownAt;
+        }
         return !a.web && b.web;
     }
 

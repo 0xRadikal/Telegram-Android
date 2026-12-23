@@ -4997,14 +4997,6 @@ def fastest_row():
     return None
 
 
-def tag_of(identity):
-    """A proxy's name in the app's log, ProxyCheckScheduler.tag: Integer.toHexString of the identity's hashCode."""
-    h, raw = 0, identity.encode('utf-16-be')
-    for i in range(0, len(raw), 2):
-        h = (31 * h + int.from_bytes(raw[i:i + 2], 'big')) & 0xFFFFFFFF
-    return format(h, 'x')
-
-
 def scenario_fastdead(state, lc):
     """REVIEW R200: the proxy in use is its list's fastest, and dies. What does "Connect to the fastest" do, the way out of
     one tap? Auto-switch is off, as by default, and all results are minutes old, so for a quarter of an hour nothing is checked
@@ -5029,7 +5021,7 @@ def scenario_fastdead(state, lc):
     def failed_s(used, since):
         """Seconds until a check of that proxy has failed, by the app's log."""
         k = ids.get(proxy_key(used))
-        t = next((t for t, _ in lc.lines_since(since, 'check %s failed' % tag_of(k))), None) if k else None
+        t = next((t for t, _ in lc.lines_since(since, 'check %s failed' % check_tag(k))), None) if k else None
         return round((t - since) / 1000, 1) if t else None
 
     ensure_proxy_screen()
@@ -5197,7 +5189,10 @@ def scenario_otherlist(state, lc):
     host = current_proxy(read_prefs()[1]).get('ip')
     r['frozen'] = sum(netlab('/freeze?host=' + h, {}).get('frozen', 0) for h in names.get(host) or [host])
     ms, now = wait_switch(key, cut, 240)
-    c = wait_connected(lc, ms, 40) if ms else None
+    # Its connection may be up before the new proxy is seen in the app's settings: 15 ms after the switch in run 51059298022.
+    sw = next((t for t, x in app_events(lc, cut) if 'switching to' in x), None) if ms else None
+    c = wait_connected(lc, cut + sw, 40) if sw is not None else None
+    r['switched_after_s'] = round(sw / 1000, 1) if sw is not None else None
     r['connected_after_s'] = round((c - cut) / 1000, 1) if c else None
     r['proxy_after'] = (now or {}).get('ip')
     r['checks'] = sched_checks(lc, cut)
@@ -5211,6 +5206,140 @@ def scenario_otherlist(state, lc):
          and r['connected_after_s'] is not None and r['proxy_after'] == '10.0.2.2'
          and r['connected_after_s'] - (r['dropped_after_s'] or 0) <= 60, **r)
     return dump_state(read_prefs()[1], 'otherlist-end')
+
+
+def aged_state(ms):
+    """The app stopped, and its saved state with every check's result `ms` older (DumpState --checks); None if that failed."""
+    shell(f'am force-stop {PKG}')
+    time.sleep(1)
+    src = os.path.join(OUT, 'mainconfig-before-checks.xml')
+    with open(src, 'wb') as fh:
+        fh.write(pull_prefs('mainconfig'))
+    m = subprocess.run(['java', '-cp', DUMP_CP, 'DumpState', '--checks', src, str(ms)], capture_output=True, timeout=120)
+    if m.returncode != 0 or b'proxy_lists_v1' not in m.stdout:
+        log('--checks failed:', m.stderr.decode('utf-8', 'replace')[-300:])
+        return None
+    return m.stdout
+
+
+def first_results(lc, since):
+    """{tag: ms after since of its first result}, and the tags in the order their checks started."""
+    results = {}
+    for t, line in lc.lines_since(since, r'proxy lists: check [0-9a-f]+ (ok|failed)'):
+        results.setdefault(re.search(r'check ([0-9a-f]+) ', line).group(1), t - since)
+    started = []
+    for t, line in lc.lines_since(since, SCHED_RX):
+        tag = re.search(r'check ([0-9a-f]+) started', line).group(1)
+        if tag not in started:
+            started.append(tag)
+    return results, started
+
+
+def scenario_front(state, lc):
+    """REVIEW R203, R204, R205: in which order are the proxies checked? Two lists: the lab blocks every proxy of the first,
+    those that only the second has work. Every result is 20 minutes old (DumpState --checks), so the screen asks them all
+    again; Telegram is connected through one of the second list. (1) The screen opens on the second list: seconds until the
+    rows on screen have their results, and until all of that list has; how many of the first 40 checks are its own. (2) From
+    the same state, on the first list's tab: the user flings to its end. Seconds from there until the rows on screen are
+    asked (before R204: behind all that had passed by)."""
+    r = {}
+    if not NETLAB:
+        step('front', ok=False, error='NETLAB is not 1')
+        return state
+    first = the_list(state)
+    title = first.get('title') or first.get('providerTitle')
+    r['second_added'] = add_via_sheet('tg://proxy?list=' + rfc3986_encode(NEW_SOURCE) + '&name=Second', 'fr-00-second')
+    wait_not_updating(60)
+    time.sleep(45)  # its new proxies are checked
+    st = dump_state(read_prefs()[1], 'front-both')
+    second = next((l for l in st.get('lists', []) if l.get('sourceValue') == NEW_SOURCE), None)
+    if second is None:
+        step('front', ok=False, error='the second list is not there', **r)
+        return st
+    ips, _, _ = list_proxy_hosts(list_url(), st)
+    blocked = {m['id'] for m in first['members']}
+    own = [m['id'] for m in second['members'] if m['id'] not in blocked and m['id'].split('|')[1] not in ips]
+    r['first'], r['second'], r['only_in_the_second'] = len(first['members']), len(second['members']), len(own)
+    prox = st.get('proxies', {})
+    good = sorted((prox[i]['latency'], i) for i in own if prox.get(i, {}).get('lastOkAt') and prox[i]['lastOkAt'] == prox[i]['lastCheckAt'])
+    r['of_those_answered'] = len(good)
+    ensure_proxy_screen()
+    ensure_rotation_off()
+    tap_tab_scrolling('Second')
+    page_to_top()
+    for _, i in good[:8]:
+        n = next((x for x in ui_nodes() if (x['text'] or '').strip() == ':'.join(i.split('|')[1:3])), None)
+        if n is not None:
+            t = tap_timed(n)
+            if wait_connected(lc, t, 40) and current_key() == key_of_identity(i):
+                r['in_use'] = i.split('|')[1]
+                break
+    aged = aged_state(20 * 60_000)
+    if aged is None or 'in_use' not in r:
+        step('front', ok=False, error='no aged state, or no proxy of the second list in use', **r)
+        return st
+    netlab('/profile', {'name': 'front', 'rules': [{'id': 'the-first', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
+    tags = {check_tag(m['id']): m['id'] for m in second['members']}
+    own_tags = {check_tag(i) for i in own}
+    by_addr = {addr_of_identity(m['id']): check_tag(m['id']) for l in (first, second) for m in l['members']}
+
+    def start_again():
+        shell(f'am force-stop {PKG}')
+        time.sleep(1)
+        push_prefs('mainconfig', aged)
+        t = device_ms()
+        shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+        up = wait_connected(lc, t, 60)
+        tap_label('Start Messaging', attempts=1)
+        time.sleep(35)  # it has held: nothing here is about the proxy in use
+        return up is not None
+
+    # (1)
+    r['connected_again'] = start_again()
+    opened = open_proxy_screen()
+    time.sleep(3)
+    nodes = ui_nodes()
+    r['tab_in_front'] = selected_tab(nodes)
+    rows = [n['text'].strip() for n in visible_rows(nodes)]
+    screenshot('fr-01-second')
+    for _ in range(40):
+        time.sleep(5)
+        results, started = first_results(lc, opened)
+        if len(own_tags & set(results)) >= len(own_tags) and all(by_addr.get(a) in results for a in rows):
+            break
+    r['rows'] = rows
+    r['rows_done_s'] = round(max(results.get(by_addr.get(a), 10 ** 6) for a in rows) / 1000, 1) if rows else None
+    of_own = sorted(results[x] for x in own_tags if x in results)
+    r['own_done_s'] = round(of_own[-1] / 1000, 1) if len(of_own) == len(own_tags) else None
+    r['nine_tenths_of_own_done_s'] = round(of_own[len(own_tags) * 9 // 10] / 1000, 1) if len(of_own) > len(own_tags) * 9 // 10 else None
+    r['first_40_checks_of_the_second'] = len([x for x in started[:40] if x in tags])
+    screenshot('fr-02-second-done')
+    shell('input keyevent KEYCODE_BACK')
+    # (2)
+    start_again()
+    opened = open_proxy_screen()
+    time.sleep(1.5)
+    tap_tab_scrolling(title)
+    page_to_end(12)
+    there = device_ms()
+    rows = row_titles()[0]
+    screenshot('fr-03-the-end')
+    for _ in range(40):
+        time.sleep(4)
+        results, started = first_results(lc, opened)
+        if all(by_addr.get(a) in results for a in rows):
+            break
+    asked = {}
+    for t, line in lc.lines_since(opened, SCHED_RX):
+        asked.setdefault(re.search(r'check ([0-9a-f]+) started', line).group(1), t)
+    waits = [round((asked[by_addr[a]] - there) / 1000, 1) if by_addr.get(a) in asked else None for a in rows]
+    r['rows_at_the_end'], r['asked_after_s'] = rows, waits
+    screenshot('fr-04-the-end-done')
+    netlab('/profile', {'name': 'pass'})
+    r['anr'] = len(APP_ANRS)
+    step('front', ok=r['anr'] == 0 and bool(rows) and (r['rows_done_s'] or 999) <= 15 and (r['nine_tenths_of_own_done_s'] or 999) <= 40
+         and all(w is not None and w <= 15 for w in waits), **r)
+    return dump_state(read_prefs()[1], 'front-end')
 
 
 def app_pid():
@@ -6172,6 +6301,8 @@ def main():
             state = scenario_longaway(state, lc)
         if 'otherlist' in SCENARIOS:
             state = scenario_otherlist(state, lc)
+        if 'front' in SCENARIOS:
+            state = scenario_front(state, lc)
         if 'vanish' in SCENARIOS:
             state = scenario_vanish(state, lc)
         if 'comeback' in SCENARIOS:
