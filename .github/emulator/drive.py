@@ -717,7 +717,10 @@ def scenario_failover(state, lc):
         stop_recording(rec, f'failover-{name}')
         screenshot(f'11-{name}-after')
         states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0 - 1000, STATE_RX)]
-        r = {'ok': t_switch is not None, 'start_connected_ms': start_ms, 'switch_ms': (t_switch - t0) if t_switch else None,
+        # The timeout is 5 s, and the check of a proxy chosen on this screen ends 10 s after the choice (REVIEW R207: for a
+        # while it was left only after 21 s, and nothing here said so).
+        r = {'ok': t_switch is not None and t_switch - t0 <= 14_000, 'start_connected_ms': start_ms,
+             'switch_ms': (t_switch - t0) if t_switch else None,
              'switched_to': proxy_key(cur) if cur else None, 'state_changes': states[:16],
              'app_log': app_events(lc, t0, (t_switch + 3000) if t_switch else None)[:40]}
         if cur:
@@ -726,7 +729,7 @@ def scenario_failover(state, lc):
             r['working_candidates'] = len(ranked)
         results[name] = r
         log('failover', name, json.dumps(r)[:600])
-    step('failover', **results)
+    step('failover', ok=all(v['ok'] for v in results.values()), **results)
     return dump_state(read_prefs()[1], 'failover-end')
 
 
@@ -750,12 +753,14 @@ def texts_now():
     return ui_texts(ui_nodes())
 
 
-def bulletin_box(name, tries=4):
-    """The dark box of a bulletin near the bottom edge (light theme), looked for in raw pictures; the last one is kept.
+def bulletin_box(name, tries=4, seconds=0):
+    """The dark box of a bulletin near the bottom edge (light theme), looked for in raw pictures (so many, and for at least
+    so long); the last one is kept.
     A short bulletin stays 1.5 s, and one screen dump can take longer: in run 51439537776 the dumps missed "Saved to My
     Proxies" (the proxy was saved) and "3 links copied" (74c-copied.png shows it)."""
-    found = False
-    for _ in range(tries):
+    found, end = False, time.time() + seconds
+    while not found and (tries > 0 or time.time() < end):
+        tries -= 1
         raw = adb('exec-out', 'screencap', timeout=30).stdout
         if len(raw) < 1000:
             continue
@@ -765,9 +770,7 @@ def bulletin_box(name, tries=4):
             r, g, b = raw[head + 4 * (y * w + x):head + 4 * (y * w + x) + 3]
             run = run + 1 if 70 <= r <= 130 and 70 <= g <= 135 and 70 <= b <= 140 else 0
             best = max(best, run)
-        if best >= 60:
-            found = True
-            break
+        found = best >= 60
     screenshot(name)
     return found
 
@@ -4476,7 +4479,10 @@ def confusion(state, truth, names):
     for ident, (verdict, ms) in verdicts.items():
         t, server, port = ident.split('|')[:3]
         ips = names.get(server, [server])
-        label = next((truth.get('%s:%s' % (ip, port)) for ip in ips if truth.get('%s:%s' % (ip, port))), None) or 'unseen'
+        seen = [truth['%s:%s' % (ip, port)] for ip in ips if truth.get('%s:%s' % (ip, port))]
+        # A name may have several addresses, and not all of them blocked: the check got one of them (run 51439219063:
+        # cdn.turboass.live answered on ...166.87, and a later look went to ...166.119, which the lab had blocked).
+        label = next((x for x in seen if (x in WORKING_LABELS) == (verdict == 'available')), seen[0] if seen else 'unseen')
         key = '%s/%s' % (label, verdict)
         table[key] = table.get(key, 0) + 1
         good = label in WORKING_LABELS
@@ -5346,6 +5352,8 @@ def scenario_front(state, lc):
             break
     r['rows'] = rows
     r['rows_done_s'] = round(max(results.get(by_addr.get(a), 10 ** 6) for a in rows) / 1000, 1) if rows else None
+    own_rows = [results.get(by_addr.get(a), 10 ** 6) for a in rows if by_addr.get(a) in own_tags]
+    r['own_rows_done_s'] = round(max(own_rows) / 1000, 1) if own_rows else None  # those that work: a dead one takes 10 s
     of_own = sorted(results[x] for x in own_tags if x in results)
     r['own_done_s'] = round(of_own[-1] / 1000, 1) if len(of_own) == len(own_tags) else None
     r['nine_tenths_of_own_done_s'] = round(of_own[len(own_tags) * 9 // 10] / 1000, 1) if len(of_own) > len(own_tags) * 9 // 10 else None
@@ -5387,8 +5395,13 @@ def scenario_front(state, lc):
     screenshot('fr-04-the-end-done')
     netlab('/profile', {'name': 'pass'})
     r['anr'] = len(APP_ANRS)
-    step('front', ok=r['anr'] == 0 and bool(rows) and (r['rows_done_s'] or 999) <= 15 and (r['nine_tenths_of_own_done_s'] or 999) <= 40
-         and (r.get('test_all_rows_done_s') or 999) <= 20 and all(w is not None and w <= 15 for w in waits), **r)
+    # The second list also has proxies of the first, blocked ones that had answered as well: no order can tell them apart
+    # (run 51440605549: 77 of them, eight at a time for 10 s each: 93 s). Rows on screen wait for none of them (R206, R208).
+    shared = r['second'] - r['only_in_the_second']
+    r['own_limit_s'] = round(shared * 10 / 8 + 20)
+    step('front', ok=r['anr'] == 0 and bool(rows) and (r['own_rows_done_s'] or 999) <= 3 and (r['rows_done_s'] or 999) <= 15
+         and (r['nine_tenths_of_own_done_s'] or 999) <= r['own_limit_s']
+         and (r.get('test_all_rows_done_s') or 999) <= 15 and all(w is not None and w <= 15 for w in waits), **r)
     return dump_state(read_prefs()[1], 'front-end')
 
 
@@ -6152,15 +6165,14 @@ def scenario_dnsfail(state, lc):
         page_to_top()
         t = time.time()
         tap_label('Update', attempts=2, exact=True)
-        said = None
-        for _ in range(24):
-            time.sleep(5)
-            said = next((x for x in texts_now() if "Can't" in x or 'Can’t' in x or 'up to date' in x or 'updated ·' in x), None)
-            if said:
-                break
+        # Pictures, not screen dumps: these came every 6 s and never saw the message (runs 50916185474 and 51439273301).
+        told = bulletin_box('dns-said-' + name, seconds=150)
+        said = next((x for x in texts_now() if "Can't" in x or 'Can’t' in x), None)
+        said_after = round(time.time() - t)
+        time.sleep(3)
         st = dump_state(read_prefs()[1], 'dns-' + name)
         lst = the_list(st) or {}
-        out[name] = {'said': said, 's': round(time.time() - t), 'lastError': lst.get('lastError')}
+        out[name] = {'told': told, 'told_after_s': said_after, 'said': said, 'lastError': lst.get('lastError')}
         screenshot('dns-' + name)
     r['update'] = out
     # The proxies that have a host name. Telegram resolves those itself: an HTTPS request to www.google.com/resolve
@@ -6196,7 +6208,7 @@ def scenario_dnsfail(state, lc):
     r['host_names'] = out2
     netlab('/profile', {'name': 'pass'})
     r['anr'] = len(APP_ANRS)
-    step('dnsfail', ok=r['anr'] == 0, **r)
+    step('dnsfail', ok=r['anr'] == 0 and all(v['told'] for v in out.values()), **r)
     return dump_state(read_prefs()[1], 'dnsfail-end')
 
 
