@@ -653,8 +653,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** After "Update": the list's new proxies, and those whose result is older than 15 minutes. */
     public void checkStale(List<SharedConfig.ProxyInfo> proxies) {
         for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
-            request(info, CheckQueue.Priority.SWEEP, false);
+            ask(info, CheckQueue.Priority.SWEEP, false);
         }
+        pumpSoon(); // the list's rows are drawn again a moment later (R206)
     }
 
     /**
