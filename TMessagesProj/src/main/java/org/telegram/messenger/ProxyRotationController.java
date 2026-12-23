@@ -26,7 +26,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     );
 
     // Proxy Lists (SPEC §5.4, §5.5): the candidates are the current proxy's lists, best first (FailoverPlanner);
-    // the first 8 are checked, and the rest only if all of them fail. Checks go through ProxyCheckScheduler.
+    // the first 8 are checked, and only if all of them fail the best 8 of the other lists (REVIEW R202), then the rest.
+    // Checks go through ProxyCheckScheduler.
     //
     // When to switch. The rotation timeout starts when the connection to the proxy drops. With tgnet's MTProto engine
     // (ConnectionsManagerEngine.cpp engineApplyConnectionState) "connected" means the transport is connected, before

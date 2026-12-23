@@ -28,6 +28,7 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.Bulletin;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,9 +41,9 @@ import java.util.UUID;
 
 /**
  * Proxy Lists (SPEC §5): adding URL lists, refreshing them in the foreground, and merging them into
- * SharedConfig.proxyList. Network and parsing run on two dedicated queues, one for background refreshes and one for what
- * the user waits for (R184); every change to the proxy collection
- * happens on the UI thread, in one step, and stale results are dropped by a per-list generation counter (§5.3).
+ * SharedConfig.proxyList. Network and parsing run in the background, each download on a thread of its own (R201); every
+ * change to the proxy collection happens on the UI thread, in one step, and stale results are dropped by a per-list
+ * generation counter (§5.3).
  */
 public final class ProxyListsController {
 
@@ -149,9 +150,10 @@ public final class ProxyListsController {
         return local;
     }
 
-    private DispatchQueue queue;
-    /** What the user waits for: an add sheet's download, Add, Update Now (REVIEW R184). */
-    private DispatchQueue userQueue;
+    private static final int BACKGROUND_DOWNLOADS = 4;
+    /** Background downloads (UI thread): how many run, and those that wait for their turn. */
+    private int backgroundRunning;
+    private final ArrayDeque<Runnable> backgroundWaiting = new ArrayDeque<>();
     private final Map<String, Integer> generations = new HashMap<>();
     /** The running download of each list (UI thread): a newer one, a removal or a closed sheet stops it (R182). */
     private final Map<String, ListFetcher.Cancel> downloads = new HashMap<>();
@@ -167,21 +169,32 @@ public final class ProxyListsController {
     }
 
     /**
-     * The thread a download runs on. What the user waits for never waits behind a background refresh (REVIEW R184): on
-     * the app's start every due list refreshes, one after another, and on a throttled link each may take its whole
-     * minute; a list link the user opened then loaded only after all of them.
+     * Each download has a thread of its own. What the user waits for starts at once (an add sheet's download, Add, Update
+     * Now: REVIEW R184), background refreshes four at a time (R201): on a blocked or throttled host a download takes its
+     * whole minute, and its mirrors one more, and with one thread for all, every list behind it waited for that, also
+     * those whose hosts are fine. All at once would not do either: on a slow link each of twenty would miss its minute.
      */
-    private DispatchQueue queue(boolean userInitiated) {
-        if (userInitiated) {
-            if (userQueue == null) {
-                userQueue = new DispatchQueue("proxyListsUserQueue");
+    private void run(Runnable download, boolean userInitiated) {
+        if (!userInitiated) {
+            if (backgroundRunning >= BACKGROUND_DOWNLOADS) {
+                backgroundWaiting.add(download);
+                return;
             }
-            return userQueue;
+            backgroundRunning++;
         }
-        if (queue == null) {
-            queue = new DispatchQueue("proxyListsQueue");
-        }
-        return queue;
+        final DispatchQueue thread = new DispatchQueue(userInitiated ? "proxyListsUserQueue" : "proxyListsQueue");
+        thread.postRunnable(() -> {
+            download.run();
+            thread.recycle();
+            if (!userInitiated) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    backgroundRunning--;
+                    if (!backgroundWaiting.isEmpty()) {
+                        run(backgroundWaiting.poll(), false);
+                    }
+                });
+            }
+        });
     }
 
     // ------------------------------------------------------------------ hooks called by existing Telegram code
@@ -668,7 +681,7 @@ public final class ProxyListsController {
         final int next = g == null ? 1 : g + 1;
         generations.put(listId, next);
         // Its running download is stale now: stopped, not only dropped (REVIEW R182: a closed sheet's download went on
-        // for minutes on a slow link, and every other list's download waited behind it on the one download thread).
+        // for minutes on a slow link).
         final ListFetcher.Cancel running = downloads.remove(listId);
         if (running != null) {
             running.cancel();
@@ -691,7 +704,7 @@ public final class ProxyListsController {
         final String lastPrimaryChannel = l.providerChannel;
         final ListFetcher.Cancel cancel = new ListFetcher.Cancel();
         downloads.put(listId, cancel);
-        queue(userInitiated).postRunnable(() -> {
+        run(() -> {
             final FetchResult result = fetchBlocking(url, etag, lastModified, personal, mirrors, lastPrimaryChannel, userInitiated, cancel);
             AndroidUtilities.runOnUIThread(() -> {
                 if (downloads.get(listId) == cancel) {
@@ -712,7 +725,7 @@ public final class ProxyListsController {
                 }
                 done.run(result);
             });
-        });
+        }, userInitiated);
     }
 
     private static FetchResult fetchBlocking(String url, String etag, String lastModified, boolean personal,
@@ -866,9 +879,11 @@ public final class ProxyListsController {
     /**
      * SPEC §5.4, §5.5: the failover pool and its order, in batches: the first 8, then the rest (UI thread).
      * The pool is every list the current proxy belongs to (My Proxies included); if that leaves no other proxy,
-     * every proxy, as before this feature. If the pool is smaller than that, every other proxy follows as a last
-     * resort (REVIEW R123): a proxy of My Proxies that fails, with My Proxies failing too, must not lock the user out
-     * while the lists hold working proxies. WEB proxies are left out while the app is in the background.
+     * every proxy, as before this feature. If the pool is smaller than that, the others follow (REVIEW R123): a proxy
+     * of My Proxies that fails, with My Proxies failing too, must not lock the user out while the lists hold working
+     * proxies. Their best 8 come right after the pool's best 8, before the rest of the pool (R202): where a list of a
+     * hundred was blocked as a whole, two minutes went by before another list's turn came. WEB proxies are left out
+     * while the app is in the background.
      */
     public static List<List<SharedConfig.ProxyInfo>> failoverBatches() {
         final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
@@ -890,13 +905,16 @@ public final class ProxyListsController {
             pool.remove(currentId);
             pool.removeAll(excluded);
         }
-        final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
-        addBatches(batches, pool, byId, currentId);
-        final Set<String> rest = new LinkedHashSet<>(byId.keySet());
-        rest.removeAll(pool);
-        rest.remove(currentId);
-        rest.removeAll(excluded);
-        addBatches(batches, rest, byId, currentId);
+        final Set<String> others = new LinkedHashSet<>(byId.keySet());
+        others.removeAll(pool);
+        others.remove(currentId);
+        others.removeAll(excluded);
+        final List<List<SharedConfig.ProxyInfo>> batches = batchesOf(pool, byId, currentId);
+        final List<List<SharedConfig.ProxyInfo>> theirs = batchesOf(others, byId, currentId);
+        if (batches.size() > 1 && !theirs.isEmpty()) {
+            batches.add(1, theirs.remove(0));
+        }
+        batches.addAll(theirs);
         return batches;
     }
 
@@ -982,10 +1000,8 @@ public final class ProxyListsController {
         return best != null && isClearlyFaster(bestMs, currentMs) ? best : null;
     }
 
-    private static void addBatches(List<List<SharedConfig.ProxyInfo>> batches, Set<String> ids, Map<String, SharedConfig.ProxyInfo> byId, String currentId) {
-        if (ids.isEmpty()) {
-            return;
-        }
+    /** These proxies in the order auto-switch asks them: the first 8, then the rest. */
+    private static List<List<SharedConfig.ProxyInfo>> batchesOf(Set<String> ids, Map<String, SharedConfig.ProxyInfo> byId, String currentId) {
         final List<FailoverPlanner.Candidate> candidates = new ArrayList<>(ids.size());
         for (String id : ids) {
             final SharedConfig.ProxyInfo info = byId.get(id);
@@ -1000,6 +1016,7 @@ public final class ProxyListsController {
             }
         }
         final List<String> order = FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused);
+        final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
         for (List<String> group : ProxyHealth.failoverBatches(order)) {
             final List<SharedConfig.ProxyInfo> batch = new ArrayList<>(group.size());
             for (String id : group) {
@@ -1007,6 +1024,7 @@ public final class ProxyListsController {
             }
             batches.add(batch);
         }
+        return batches;
     }
 
     private static String currentProxyId() {
