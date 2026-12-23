@@ -4,9 +4,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.junit.Test;
 
 public class CheckQueueTest {
@@ -67,6 +70,64 @@ public class CheckQueueTest {
         q.finished("v1");
         assertEquals(Collections.singletonList("s2"), q.dispatch());
         assertEquals(4, q.runningCount());
+    }
+
+    @Test public void theListInFrontGoesFirst() { // REVIEW R203
+        CheckQueue q = new CheckQueue(1);
+        for (String id : Arrays.asList("a1", "a2", "b1", "b2")) q.request(id, false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("bw", true, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("av", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.request("bv", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.request("af", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        q.request("bf", false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        q.request("au", false, CheckQueue.Priority.USER, NOW, 0, false);
+        q.request("bu", false, CheckQueue.Priority.USER, NOW, 0, false);
+        final Set<String> b = new HashSet<>(Arrays.asList("b1", "b2", "bw", "bv", "bf", "bu"));
+        q.setInFront(b);
+        b.clear();                                                                               // it has a copy
+        // Auto-switch's candidates and Check Now keep the order they were asked in.
+        assertEquals(Arrays.asList("af", "bf", "au", "bu", "bv", "av", "b1"), drain(q, 7));
+        q.setInFront(new HashSet<>(Collections.singletonList("a2")));                            // the user goes to another tab
+        assertTrue(q.isInFront("a2") && !q.isInFront("b2"));
+        assertEquals(Arrays.asList("a2", "a1", "b2", "bw"), drain(q, 4));
+    }
+
+    @Test public void theRowsThatCameLastGoFirst() { // REVIEW R204
+        CheckQueue q = new CheckQueue(1);
+        long t = 5_000;                                                                          // a monotonic clock
+        q.request("s", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("retry", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);                  // a second try: no row came with it
+        for (String id : Arrays.asList("a1", "a2", "a3")) { q.request(id, false, CheckQueue.Priority.VISIBLE, NOW, 0, false); q.shown(id, t); t += 10; }
+        q.request("w", true, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.shown("w", t);                                                                         // 30 ms after the first: with it
+        t += 70;
+        for (String id : Arrays.asList("b1", "b2")) { q.request(id, false, CheckQueue.Priority.VISIBLE, NOW, 0, false); q.shown(id, t); t += 10; }
+        t += 5_000;
+        q.request("a2", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);                      // the user scrolls back
+        q.shown("a2", t);
+        q.shown("nobody", t);                                                                    // reused, not queued
+        q.request("u", false, CheckQueue.Priority.USER, NOW, 0, false);
+        assertEquals(Arrays.asList("u", "a2", "b1", "b2", "a1", "a3", "w", "retry", "s"), drain(q, 9));
+        // The list in front of the user goes before the other lists' rows, whenever those came.
+        q.setInFront(new HashSet<>(Arrays.asList("c", "s")));
+        q.request("s", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.request("c", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.shown("c", t);
+        q.request("d", false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.shown("d", t + 1_000);
+        assertEquals(Arrays.asList("c", "d", "s"), drain(q, 3));
+    }
+
+    /** The next n checks, each started when the one before it has ended. */
+    private static List<String> drain(CheckQueue q, int n) {
+        final List<String> out = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            final List<String> started = q.dispatch();
+            assertEquals(1, started.size());
+            out.addAll(started);
+            q.finished(started.get(0));
+        }
+        return out;
     }
 
     @Test public void engineRunsAWholeFailoverBatchAtOnce() {

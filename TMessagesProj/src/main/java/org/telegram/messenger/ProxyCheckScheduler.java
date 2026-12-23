@@ -345,7 +345,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             AndroidUtilities.runOnUIThread(inUseLook, left);
         } else if (SharedConfig.isProxyEnabled()) {
             askedInUse = ProxyListsStore.identity(SharedConfig.currentProxy.settings);
-            request(SharedConfig.currentProxy, CheckQueue.Priority.VISIBLE, false);
+            request(SharedConfig.currentProxy, CheckQueue.Priority.USER, false); // the whole screen goes by it, on every tab
         }
     }
 
@@ -503,6 +503,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final long maxAge = again ? 0 : failover ? CheckQueue.FRESH_MS : CheckQueue.STALE_MS;
         final boolean queued = enqueue(id, info.settings, priority, now, lastCheckAt, maxAge);
         if (queued) {
+            if (priority == CheckQueue.Priority.VISIBLE) {
+                queue.shown(id, SystemClock.elapsedRealtime());
+            }
             addInfo(pendingInfos(id), info);
             // Shown as "Checking" from the moment it is queued, as the previous code did for every proxy it asked
             // the native client to check (which queues beyond 4 itself).
@@ -571,11 +574,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             sweptIds.clear();
         }
         final boolean newFirst = nothingAnswers();
-        for (int i = 0; i < proxies.size(); i++) {
-            final SharedConfig.ProxyInfo info = proxies.get(i);
-            if (info == null || info.settings == null) {
-                continue;
-            }
+        for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
             final String id = ProxyListsStore.identity(info.settings);
             if (!sweptIds.add(id)) {
                 continue; // asked for by this window's sweep already
@@ -586,6 +585,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             ask(info, isNew ? CheckQueue.Priority.VISIBLE : CheckQueue.Priority.SWEEP, false);
         }
         pump(); // now that all are queued: one by one, the free places went to whatever comes first in the list (R198)
+    }
+
+    /** The proxy screen shows this list, one of its tabs: of what the screens ask for, its proxies go first (REVIEW R203). */
+    public void onListShown(String listId) {
+        queue.setInFront(ProxyListsStore.membersOf(listId));
     }
 
     /**
@@ -620,16 +624,34 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
 
     /** "Test All" on a list's card (round 13): its proxies are checked again now, whatever the age of their results. */
     public void recheck(List<SharedConfig.ProxyInfo> proxies) {
-        for (int i = 0; i < proxies.size(); i++) {
-            request(proxies.get(i), CheckQueue.Priority.SWEEP, true);
+        for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
+            request(info, CheckQueue.Priority.SWEEP, true);
         }
     }
 
     /** After "Update": the list's new proxies, and those whose result is older than 15 minutes. */
     public void checkStale(List<SharedConfig.ProxyInfo> proxies) {
-        for (int i = 0; i < proxies.size(); i++) {
-            request(proxies.get(i), CheckQueue.Priority.SWEEP, false);
+        for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
+            request(info, CheckQueue.Priority.SWEEP, false);
         }
+    }
+
+    /**
+     * The order in which many are asked (REVIEW R205): those that answered last time, those never asked, those that failed.
+     * A dead one takes the engine's whole 10 s: where six of ten were dead, asked in the list's order the last that works
+     * had its new result after 73 s, and only then was "the fastest" the fastest.
+     */
+    private static List<SharedConfig.ProxyInfo> likelyFirst(List<SharedConfig.ProxyInfo> proxies) {
+        final List<SharedConfig.ProxyInfo> answered = new ArrayList<>(proxies.size()), unknown = new ArrayList<>(), failed = new ArrayList<>();
+        for (int i = 0; i < proxies.size(); i++) {
+            final SharedConfig.ProxyInfo info = proxies.get(i);
+            if (info != null && info.settings != null) {
+                (info.available ? answered : knownToFail(ProxyListsStore.identity(info.settings)) ? failed : unknown).add(info);
+            }
+        }
+        answered.addAll(unknown);
+        answered.addAll(failed);
+        return answered;
     }
 
     /**
@@ -710,7 +732,23 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         retryPollAt = 0;
     }
 
-    /** True when no check is queued or running, and no row says "Checking" (the proxy screens re-sort then, R21). */
+    /**
+     * True while one of these proxies is queued or being checked: a tab puts its rows in order once none is (R21), whatever
+     * goes on in the other lists (REVIEW R203: a hundred dead proxies there kept it waiting for minutes).
+     */
+    public boolean isChecking(List<SharedConfig.ProxyInfo> infos) {
+        if (isIdle()) {
+            return false;
+        }
+        for (int i = 0; i < infos.size(); i++) {
+            if (isPending(infos.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when no check is queued or running, and no row says "Checking". */
     public boolean isIdle() {
         if (queue.queuedCount() != 0 || queue.runningCount() != 0) {
             return false;
@@ -1066,7 +1104,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 markChecking(info);
             }
             secondTries.add(id);
-            enqueue(id, infos.get(0).settings, r.priority, System.currentTimeMillis(), 0, 0L);
+            // A row on screen when it failed, in a tab that the user has left since: no longer ahead of the others (R203).
+            final boolean left = r.priority == CheckQueue.Priority.VISIBLE && !queue.isInFront(id);
+            enqueue(id, infos.get(0).settings, left ? CheckQueue.Priority.SWEEP : r.priority, System.currentTimeMillis(), 0, 0L);
             started = true;
         }
         if (waiting) {

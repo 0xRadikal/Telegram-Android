@@ -390,8 +390,8 @@ public class ProxyListPage extends FrameLayout {
     }
 
     /**
-     * A check finished: the proxy's row and the card follow at once, the order once all checks are done (R21), unless
-     * every answer since the last sort was a "Check Now" (round 13: that row stays where the owner tapped it).
+     * A check finished: the proxy's row and the card follow at once, the order once all checks of this list are done (R21,
+     * R203), unless every answer since the last sort was a "Check Now" (round 13: that row stays where the owner tapped it).
      */
     public void onProxyChecked(SharedConfig.ProxyInfo info) {
         listView.forAllChild(view -> {
@@ -401,10 +401,10 @@ public class ProxyListPage extends FrameLayout {
         });
         refreshFastest();
         scheduleCountsUpdate();
-        if (!ProxyCheckScheduler.getInstance().keepsOrder(info)) {
+        if (members.contains(info) && !ProxyCheckScheduler.getInstance().keepsOrder(info)) {
             orderStale = true;
         }
-        if (orderStale && ProxyCheckScheduler.getInstance().isIdle()) {
+        if (orderStale && !ProxyCheckScheduler.getInstance().isChecking(members)) {
             scheduleResort();
         }
     }
@@ -441,7 +441,7 @@ public class ProxyListPage extends FrameLayout {
 
     /**
      * The connection is up again, maybe through another proxy: the order follows (the proxy in use first, as My
-     * Proxies does), once no check runs and the list is still (R21, R137).
+     * Proxies does), once no check of the list runs and the list is still (R21, R137).
      */
     public void onConnected() {
         if (list != null && !isListOrder()) {
@@ -547,7 +547,7 @@ public class ProxyListPage extends FrameLayout {
     }
 
     private void scheduleResort() {
-        if (ProxyCheckScheduler.getInstance().isIdle() && listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+        if (!ProxyCheckScheduler.getInstance().isChecking(members) && listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
             resortPending = false;
             rebuild(true);
         } else {

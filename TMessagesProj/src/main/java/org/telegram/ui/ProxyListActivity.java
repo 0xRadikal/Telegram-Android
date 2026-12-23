@@ -671,6 +671,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 super.onItemSelected(currentPage, oldPage, position, oldPosition);
                 if (position != oldPosition) {
                     clearSelection(); // round 13: a selection belongs to one tab
+                    listInFront(position);
                 }
             }
 
@@ -1108,6 +1109,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
             tabsView.selectTab(target, target, 0f);
         }
+        listInFront(target);
     }
 
     /** Proxy Lists (R125): shows a list's tab, e.g. right after it was added or made from this screen. */
@@ -1386,7 +1388,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         // Proxy Lists (SPEC §5.4): through the check scheduler. Rows on screen are asked for in onBindViewHolder; the
         // rest is swept on every change of the rows: a proxy once per 30 s window, but a new one (a list just added) at
         // once (REVIEW R181); 8 checks at once with the MTProto engine, 4 without, WEB proxies one at a time.
+        listInFront(viewPager != null ? viewPager.getCurrentPosition() : initialPage());
         ProxyCheckScheduler.getInstance().requestSweep(SharedConfig.proxyList); // every proxy, lists included
+    }
+
+    /** The proxies of the tab in front of the user are checked before the other lists' (REVIEW R203). */
+    private void listInFront(int page) {
+        ProxyCheckScheduler.getInstance().onListShown(page > 0 && page <= pageLists.size() ? pageLists.get(page - 1) : ListMerger.MY_PROXIES);
     }
 
     /** My Proxies (PLAN §3.1): proxies added by hand, or kept after their list dropped them. */
@@ -1461,10 +1469,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         forEachListPage(ProxyListPage::updateProxyCells);
     }
 
-    /** Re-sorts My Proxies once no check runs and its list is still (R21). */
+    /** Re-sorts My Proxies once none of them is being checked and its list is still (R21, R203). */
     private void scheduleResort() {
         final RecyclerListView my = myList();
-        if (my != null && ProxyCheckScheduler.getInstance().isIdle() && my.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+        if (my != null && !ProxyCheckScheduler.getInstance().isChecking(proxyList) && my.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
             listResortPending = false;
             updateRows(true);
         } else {
@@ -1636,7 +1644,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 forEachListPage(page -> page.onProxyChecked(proxyInfo));
                 scheduleMyUnavailable(); // round 16: and comes back with their answers
-                if (!ProxyCheckScheduler.getInstance().keepsOrder(proxyInfo)) {
+                if (idx >= 0 && !ProxyCheckScheduler.getInstance().keepsOrder(proxyInfo)) {
                     myOrderStale = true; // round 13: a "Check Now" answer leaves the rows where they are
                 }
 
