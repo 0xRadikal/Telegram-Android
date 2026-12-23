@@ -19,7 +19,7 @@ import java.util.Set;
  *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
  *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session. With the
  *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
- *   checks to end (round 15).</li>
+ *   checks to end (round 15). On a link that has just been quick, so may the rows on screen (REVIEW R208).</li>
  *   <li>Fewer at once on a link that cannot carry them ({@link CheckPace}, REVIEW R189); the urgent extra shrinks with
  *   it.</li>
  *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
@@ -83,6 +83,7 @@ public final class CheckQueue {
     /** Rows that come on screen within this time do so together: a screenful is drawn at once, a list flung row by row. */
     private static final long TOGETHER_MS = 100;
     private long shownAt;
+    private long lastShownAt = Long.MIN_VALUE / 4;
 
     public CheckQueue() {
         this(MAX_IN_FLIGHT);
@@ -94,8 +95,8 @@ public final class CheckQueue {
     }
 
     /**
-     * @param urgentExtra how many more checks failover and Check Now may run beyond maxInFlight: 0, or
-     *                    {@link #URGENT_EXTRA_ENGINE} with the engine
+     * @param urgentExtra how many more checks failover and Check Now may run beyond maxInFlight, and on a quick link the
+     *                    rows on screen: 0, or {@link #URGENT_EXTRA_ENGINE} with the engine
      */
     public CheckQueue(int maxInFlight, int urgentExtra) {
         this(maxInFlight, urgentExtra, null);
@@ -189,10 +190,19 @@ public final class CheckQueue {
     }
 
     private boolean mayStart(Item next, boolean urgent, long now) {
-        if (inFlight.size() >= maxInFlight + (urgent ? urgentExtra : 0)) return false; // the extra is theirs alone
+        int places = maxInFlight + (urgent ? urgentExtra : 0); // the extra is theirs alone
+        // Rows on screen do not wait for dead proxies nobody sees, each of which holds its place for 10 s (REVIEW R208); and
+        // the urgent ones do not wait for those rows. Not while the list is flung: the rows that fly past would take them.
+        if ((urgent || next.priority == Priority.VISIBLE && atRest(now)) && pace != null && pace.isQuick(now)) places += urgentExtra;
+        if (inFlight.size() >= places) return false;
         if (pace == null || pace.limit() >= maxInFlight) return true;
         final int limit = pace.limit() + (urgent ? urgentExtra * pace.limit() / maxInFlight : 0);
         return load(now) + (next.heavy ? CheckPace.HEAVY : 1) <= limit; // HEAVY fits into CheckPace.MIN: each gets its turn
+    }
+
+    /** No row has come on screen for a moment: the user looks at those that are there. */
+    private boolean atRest(long now) {
+        return now - lastShownAt >= TOGETHER_MS;
     }
 
     /** What the running checks weigh at a reduced pace: not a plain one that has been silent for too long. */
@@ -207,11 +217,12 @@ public final class CheckQueue {
     }
 
     /**
-     * Checks wait because the pace is reduced, and a running one stops counting in this many ms: {@link #dispatch}
-     * then has room, though nothing ended. -1: nothing to wait for.
+     * {@link #dispatch} has room in this many ms, though nothing ended: the list on screen has come to rest, or, at a
+     * reduced pace, a running check stops counting. -1: nothing to wait for.
      */
     public long nextLookMs(long now) {
         if (pace == null || queued.isEmpty()) return -1;
+        if (!atRest(now)) return lastShownAt + TOGETHER_MS - now;
         final long patience = pace.patienceMs();
         if (patience == Long.MAX_VALUE) return -1;
         long next = -1;
@@ -243,6 +254,7 @@ public final class CheckQueue {
      */
     public void shown(String id, long now) {
         if (now - shownAt >= TOGETHER_MS) shownAt = now;
+        lastShownAt = now;
         final Item item = queued.get(id);
         if (item != null) item.shownAt = shownAt;
     }

@@ -76,6 +76,11 @@ public final class CheckPace {
         return Math.max(MIN, halves / 2 - silent);
     }
 
+    /** A quick answer, or a list that came quickly, has shown in the last {@link #TRUST_MS} what the link can carry. */
+    public boolean isQuick(long now) {
+        return now - quickAt < TRUST_MS;
+    }
+
     /** At a reduced pace, a plain check running for longer than this is not counted; Long.MAX_VALUE: every one is. */
     public long patienceMs() {
         if (limit() >= max || plainTakesMs == 0) return Long.MAX_VALUE;
@@ -106,13 +111,13 @@ public final class CheckPace {
             if (startedAt < cutAt) return; // at the old pace: it says nothing about this one
             if (!heavy) plainTakesMs = Math.max(took, plainTakesMs * 4 / 5);
             if (took >= (heavy ? SLOW_HEAVY_MS : SLOW_MS)) {
-                if (halves / 2 > MIN && now - quickAt >= TRUST_MS) slower(now, Math.max(MIN, halves / 4));
+                if (halves / 2 > MIN && !isQuick(now)) slower(now, Math.max(MIN, halves / 4));
             } else if (took <= (heavy ? FAST_HEAVY_MS : FAST_MS) && halves < 2 * max && answeredSince(startedAt) >= halves / 2 - 1) {
                 halves++;
             }
             return;
         }
-        if (took < SILENT_MS || lastAnswerAt >= startedAt || now - quickAt < TRUST_MS || notOurLoad) {
+        if (took < SILENT_MS || lastAnswerAt >= startedAt || isQuick(now) || notOurLoad) {
             return; // refused, or others answered meanwhile, or the link is proven: the proxy is dead
         }
         if (trialSince != NEVER && now - trialSince >= (slowly ? 2 : 1) * TRIAL_MS) {

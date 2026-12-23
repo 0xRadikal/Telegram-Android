@@ -100,6 +100,16 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private int paceNetwork = -1;
     private final Runnable pumpAgain = this::pump;
     /**
+     * What a screen asks for starts this much later: it asks for all proxies when it opens, before its rows are drawn, and
+     * then for the rows, one by one. Those must be in the queue when the places are given (REVIEW R206).
+     */
+    private static final long START_DELAY_MS = 50;
+    private boolean pumpPosted;
+    private final Runnable pumpSoon = () -> {
+        pumpPosted = false;
+        pump();
+    };
+    /**
      * Proxies are checked once per identity. Editing can leave two ProxyInfo objects with the same settings; both
      * get the result, as both did before (otherwise one would show "checking" for ever).
      */
@@ -446,7 +456,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      */
     public boolean request(SharedConfig.ProxyInfo info, CheckQueue.Priority priority, boolean force) {
         final boolean asked = ask(info, priority, force);
-        pump();
+        if (priority == CheckQueue.Priority.VISIBLE) {
+            pumpSoon();
+        } else {
+            pump();
+        }
         return asked;
     }
 
@@ -584,7 +598,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             final boolean isNew = newFirst && (meta == null || meta.lastCheckAt == 0);
             ask(info, isNew ? CheckQueue.Priority.VISIBLE : CheckQueue.Priority.SWEEP, false);
         }
-        pump(); // now that all are queued: one by one, the free places went to whatever comes first in the list (R198)
+        pumpSoon(); // once all are queued: one by one, the free places went to whatever comes first in the list (R198)
     }
 
     /** The proxy screen shows this list, one of its tabs: of what the screens ask for, its proxies go first (REVIEW R203). */
@@ -819,6 +833,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return info != null && info.settings != null && maybeOutage.contains(ProxyListsStore.identity(info.settings));
     }
 
+    /** For how long a check of the proxy has been running, in ms; 0: none runs. */
+    public long runningFor(SharedConfig.ProxyInfo info) {
+        final long[] since = info == null || info.settings == null ? null : runningSince.get(ProxyListsStore.identity(info.settings));
+        return since == null ? 0 : SystemClock.elapsedRealtime() - since[0];
+    }
+
     /** Elapsed time of the last answer of any proxy: the network worked then; -1: none since the app started. */
     public long lastAnswerAt() {
         return lastAnswerAt;
@@ -863,6 +883,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final long look = queue.nextLookMs(SystemClock.elapsedRealtime());
         if (look >= 0) {
             AndroidUtilities.runOnUIThread(pumpAgain, look + 20);
+        }
+    }
+
+    private void pumpSoon() {
+        if (!pumpPosted) {
+            pumpPosted = true;
+            AndroidUtilities.runOnUIThread(pumpSoon, START_DELAY_MS);
         }
     }
 

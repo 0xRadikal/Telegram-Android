@@ -258,7 +258,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (!ProxyCheckScheduler.getInstance().runsOnEngine()) {
             startFailoverBatch(); // its check may fail at once: they must be ready then
         } else {
-            AndroidUtilities.runOnUIThread(headStartOver, HEAD_START_MS);
+            // Its check may be running already (its new row on the proxy screen asked for it when the user chose it). The
+            // wait counts from there: else the others answer only in the last 3 s of that check, its failure looks like an
+            // outage's, and a dead proxy was left after 21 s, not 11 (emulator run 51439537776, REVIEW R207).
+            final long ahead = ProxyCheckScheduler.getInstance().runningFor(roundProxy);
+            AndroidUtilities.runOnUIThread(headStartOver, Math.max(0, HEAD_START_MS - ahead));
         }
     }
 

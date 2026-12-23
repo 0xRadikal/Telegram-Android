@@ -263,6 +263,50 @@ public class CheckQueueTest {
         assertEquals(8, q.runningCount());
     }
 
+    @Test public void rowsOnScreenDoNotWaitForThoseNobodySees() { // REVIEW R208
+        CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        ask(q, 0, 1);
+        q.dispatch(0);
+        q.finished("p0", 300, true);                                     // quick: the link carries more
+        ask(q, 10, 30);
+        assertEquals("and no more of these", 8, q.dispatch(300).size()); // dead ones: each holds its place for 10 s
+        for (int i = 0; i < 5; i++) {
+            q.request("row" + i, false, CheckQueue.Priority.VISIBLE, 1_000, 0, true);
+            q.shown("row" + i, 1_000 + 20 * i);
+        }
+        assertEquals("the list may still be moving", 0, q.dispatch(1_179).size());
+        assertEquals("it is looked at again when it has come to rest", 1, q.nextLookMs(1_179));
+        assertEquals("four of them at once", Arrays.asList("row0", "row1", "row2", "row3"), q.dispatch(1_180));
+        assertEquals("nothing more to wait for", -1, q.nextLookMs(1_180));
+        for (int i = 0; i < 5; i++) q.request("mine" + i, false, CheckQueue.Priority.USER, 1_000, 0, true);
+        assertEquals("nor does Check Now wait for them", Arrays.asList("mine0", "mine1", "mine2", "mine3"), q.dispatch(1_200));
+        assertEquals(16, q.runningCount());
+        for (int i = 0; i < 4; i++) q.finished("mine" + i, 1_500, true);
+        assertEquals("their places are no row's", Collections.singletonList("mine4"), q.dispatch(1_500));
+        q.finished("mine4", 1_800, true);
+        q.finished("row0", 1_800, true);
+        assertEquals(Collections.singletonList("row4"), q.dispatch(1_800));
+        q.finished("row1", 1_900, true);
+        assertEquals("a row's place is not the sweep's", 0, q.dispatch(1_900).size());
+    }
+
+    @Test public void onALinkNotKnownToBeQuickRowsOnScreenWait() { // REVIEW R208
+        CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        ask(q, 0, 10);
+        q.dispatch(0);
+        q.request("row", false, CheckQueue.Priority.VISIBLE, 1_000, 0, true);
+        q.shown("row", 1_000);
+        assertEquals("nobody has answered yet", 0, q.dispatch(2_000).size());
+        q.finished("p0", 2_500, true);                                   // slowly
+        assertEquals("the next free place is the row's", Collections.singletonList("row"), q.dispatch(2_500));
+        q.finished("row", 3_000, true);                                  // quickly
+        assertEquals(1, q.dispatch(3_000).size());
+        q.request("late", false, CheckQueue.Priority.VISIBLE, 1_000, 0, true);
+        q.shown("late", 3_000 + CheckPace.TRUST_MS - 200);
+        assertEquals("three minutes later nobody knows any more", 0, q.dispatch(3_000 + CheckPace.TRUST_MS).size());
+        assertEquals("a moment before it would have had its place", 1, q.dispatch(3_000 + CheckPace.TRUST_MS - 1).size());
+    }
+
     @Test public void aCheckSilentForTooLongHoldsNobodyUp() {
         CheckQueue q = new CheckQueue(8, 0, new CheckPace(8));
         ask(q, 0, 12);
