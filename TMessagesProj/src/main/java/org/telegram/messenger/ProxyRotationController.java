@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.Limits;
+import org.telegram.utils.proxy.lists.ListsState;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -47,7 +48,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     //     connected afterwards, it is looked at again later, waiting twice as long each time (up to a minute);
     //   - it is left for the best candidate that answered in this round, and only if its own check failed, or gave no
     //     answer within 12 s while still not connected. Nothing answers (a dead network): nothing switches. If an outage
-    //     may have made its check fail, it is asked once more, now that the network works (REVIEW R193);
+    //     may have made its check fail, it is asked once more, now that the network works (REVIEW R193), and given
+    //     about as long as the others need (REVIEW R209);
     //   - a proxy that answers its checks but keeps dropping (3 drops, or kept-while-down rounds, in 3 minutes) is
     //     "unstable": the next round leaves it for a candidate that answered, at most once in 10 minutes.
     // Telegram reports its state only when it changes, and while nothing gets through it stays "connecting": a round that
@@ -61,6 +63,14 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
     // reports "connecting"); the same rules hold.
     private static final long VERDICT_WAIT_MS = 12_000; // the engine's own check timeout is 10 s
+    /**
+     * The second check of a proxy that may have failed in an outage (R193) runs while others answer: if the proxy works,
+     * it answers about as soon as they do. After four times the best one's time, or its own when it last worked, and at
+     * least this, it is left; but not while Telegram is connected through it. The engine's whole 10 s were a third of the
+     * time until the switch where a list had been blocked as a whole (REVIEW R209). Of the working proxies in 44 emulator
+     * runs, 0.3 % need longer than this on ordinary networks, 1 to 7 % on the weakest.
+     */
+    private static final long SECOND_VERDICT_WAIT_MS = 4_000;
     /**
      * With the engine, the candidates wait this long for the current proxy's own answer (REVIEW R190). All at once, on a
      * slow link, their checks took the room its answer needed: twice in 30 s a proxy that Telegram had just reconnected
@@ -96,6 +106,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long roundStartedAt;          // elapsed
     private long askedAt;                 // elapsed time the current proxy's check was asked for
     private boolean askedAgain;           // that is its second check in this round (R193)
+    private long verdictWaitMs;           // how long that check may take while Telegram is not connected (R209)
     private long verdictCount;            // the current proxy's result count when the round asked for its check
     private List<List<SharedConfig.ProxyInfo>> failoverBatches = Collections.emptyList();
     private int failoverBatch;
@@ -251,7 +262,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
             return;
         }
-        checkCurrent();
+        checkCurrent(VERDICT_WAIT_MS);
         if (!isCurrentlyChecking) {
             return; // it could not be checked, and the round is over: nobody else is asked
         }
@@ -266,14 +277,18 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         }
     }
 
-    private void checkCurrent() {
+    private void checkCurrent(long waitMs) {
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
         askedAt = SystemClock.elapsedRealtime();
+        verdictWaitMs = waitMs;
         verdictCount = scheduler.resultCount(roundProxy);
         FileLog.d("proxy lists: auto-switch: checking the current proxy " + ProxyCheckScheduler.tag(ProxyListsStore.identity(roundProxy.settings))
                 + (askedAgain ? " again: the network may have been down" : ""));
         AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
-        AndroidUtilities.runOnUIThread(verdictDeadline, VERDICT_WAIT_MS);
+        AndroidUtilities.runOnUIThread(verdictDeadline, waitMs);
+        if (waitMs < VERDICT_WAIT_MS) {
+            AndroidUtilities.runOnUIThread(verdictDeadline, VERDICT_WAIT_MS); // for one Telegram is connected through
+        }
         scheduler.request(roundProxy, CheckQueue.Priority.FAILOVER, true);
     }
 
@@ -439,13 +454,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         } else if (answered) {
             failing = !scheduler.lastResultOk(roundProxy);
         } else if (scheduler.isPending(roundProxy)) {
-            if (now - askedAt < VERDICT_WAIT_MS) {
+            if (now - askedAt < (connected() ? VERDICT_WAIT_MS : verdictWaitMs)) {
                 if (batchesStarted) {
                     askOthers(false);
                 }
                 return; // the current proxy's own answer decides
             }
-            failing = !connected(); // no answer in 12 s: down only if it is still not connected
+            failing = !connected(); // no answer in time: down only if it is still not connected
         } else {
             failing = false; // no answer at all (the check could not run): nothing tells it is down
         }
@@ -500,7 +515,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         }
         if (answered && !unstableRound && !askedAgain && scheduler.mayHaveFailedInAnOutage(roundProxy)) {
             askedAgain = true;
-            checkCurrent(); // the others answer now: if it does too, it is kept (R193)
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(roundProxy.settings), false);
+            final long usual = Math.max(bestPing, meta == null ? 0 : meta.lastGoodLatencyMs);
+            checkCurrent(Math.min(VERDICT_WAIT_MS, Math.max(SECOND_VERDICT_WAIT_MS, 4 * usual))); // they answer now: if it does too, it is kept (R193)
             return;
         }
         final boolean unstable = unstableRound;
