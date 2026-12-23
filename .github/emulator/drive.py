@@ -15,6 +15,7 @@ import threading
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -747,6 +748,28 @@ def swipe_up_small():
 
 def texts_now():
     return ui_texts(ui_nodes())
+
+
+def bulletin_box(name, tries=4):
+    """The dark box of a bulletin near the bottom edge (light theme), looked for in raw pictures; the last one is kept.
+    A short bulletin stays 1.5 s, and one screen dump can take longer: in run 51439537776 the dumps missed "Saved to My
+    Proxies" (the proxy was saved) and "3 links copied" (74c-copied.png shows it)."""
+    found = False
+    for _ in range(tries):
+        raw = adb('exec-out', 'screencap', timeout=30).stdout
+        if len(raw) < 1000:
+            continue
+        w, h = struct.unpack('<II', raw[:8])
+        head, x, run, best = len(raw) - w * h * 4, int(w * 0.93), 0, 0
+        for y in range(h - 450, h - 150):
+            r, g, b = raw[head + 4 * (y * w + x):head + 4 * (y * w + x) + 3]
+            run = run + 1 if 70 <= r <= 130 and 70 <= g <= 135 and 70 <= b <= 140 else 0
+            best = max(best, run)
+        if best >= 60:
+            found = True
+            break
+    screenshot(name)
+    return found
 
 
 def seen_soon(pred, seconds=6.0):
@@ -2561,7 +2584,8 @@ def scenario_round13(state, lc):
         if n is not None:
             long_press(n)
             if tap_label('Save to My Proxies', attempts=2, exact=True) is not None:
-                r['saved_bulletin'] = seen_soon(lambda x: x == 'Saved to My Proxies', 4) is not None
+                r['saved_box'] = bulletin_box('73c-saved')
+                r['saved_bulletin'] = seen_soon(lambda x: x == 'Saved to My Proxies', 4) is not None or r['saved_box']
                 time.sleep(2)
             n = next((x for x in visible_rows() if (x['text'] or '').strip() == r['menu_target']), None)
             if n is not None:  # saved: its menu has no Save any more
