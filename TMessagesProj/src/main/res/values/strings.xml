@@ -12163,7 +12163,7 @@
     <string name="ProxyListReasonTimeout">the connection timed out</string>
     <string name="ProxyListReasonDns">no connection, or the address can\'t be found (DNS)</string>
     <string name="ProxyListReasonTls">the secure connection failed (TLS)</string>
-    <string name="ProxyListReasonConnect">can\'t connect to the server</string>
+    <string name="ProxyListReasonConnect">no connection to the server</string>
     <string name="ProxyListReasonReset">the connection was cut</string>
     <string name="ProxyListReasonRedirect">the address redirects somewhere that isn\'t allowed</string>
     <string name="ProxyListReasonServer">server error (%1$d)</string>

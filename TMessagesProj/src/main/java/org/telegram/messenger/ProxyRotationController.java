@@ -62,7 +62,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // their time, and what is new is asked next.
     // In the background the state is no evidence either (tgnet without the engine suspends its connections there and
     // reports "connecting"); the same rules hold.
-    private static final long VERDICT_WAIT_MS = 12_000; // the engine's own check timeout is 10 s
+    private static final long CHECK_MS = 10_000;        // the engine's own check timeout
+    private static final long VERDICT_WAIT_MS = 12_000; // a little more than that
     /**
      * The second check of a proxy that may have failed in an outage (R193) runs while others answer: if the proxy works,
      * it answers about as soon as they do. After four times the best one's time, or its own when it last worked, and at
@@ -511,7 +512,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
             return;
         }
-        if (answered && !unstableRound && !askedAgain && scheduler.mayHaveFailedInAnOutage(roundProxy)) {
+        // On a very slow link the engine's 10 s are no verdict either (REVIEW R211: on GPRS, where the best of the others took
+        // 5.7 s, a proxy that worked was left after one check, in the middle of a Test All).
+        final boolean tooSoon = scheduler.runsOnEngine() && 4 * bestPing > CHECK_MS;
+        if (answered && !unstableRound && !askedAgain && (scheduler.mayHaveFailedInAnOutage(roundProxy) || tooSoon)) {
             askedAgain = true;
             final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(roundProxy.settings), false);
             final long usual = Math.max(bestPing, meta == null ? 0 : meta.lastGoodLatencyMs);

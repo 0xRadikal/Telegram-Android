@@ -532,6 +532,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private boolean enqueue(String id, ProxySettings settings, CheckQueue.Priority priority, long now, long lastCheckAt, long maxAge) {
         final ProxySettings.Type type = settings.getType();
         final boolean fakeTls = type == ProxySettings.Type.MTPROTO && ProxyLink.isFakeTls(settings.getSecret());
+        if (!secondTries.contains(id)) {
+            final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
+            final boolean dead = ProxyHealth.lastCheckFailed(meta);
+            queue.known(id, meta != null && meta.lastCheckAt > 0 && !dead && !unstoredFailures.containsKey(id), dead);
+        }
         return queue.request(id, type == ProxySettings.Type.WEB, fakeTls, priority, now, lastCheckAt, maxAge);
     }
 
@@ -659,20 +664,19 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     }
 
     /**
-     * The order in which many are asked (REVIEW R205): those that answered last time, those never asked, those that failed.
-     * A dead one takes the engine's whole 10 s: where six of ten were dead, asked in the list's order the last that works
-     * had its new result after 73 s, and only then was "the fastest" the fastest.
+     * The order in which many are asked (REVIEW R205): those that answered last time first; the queue puts those that failed
+     * last. A dead one takes the engine's whole 10 s: where six of ten were dead, asked in the list's order the last that
+     * works had its new result after 73 s, and only then was "the fastest" the fastest.
      */
     private static List<SharedConfig.ProxyInfo> likelyFirst(List<SharedConfig.ProxyInfo> proxies) {
-        final List<SharedConfig.ProxyInfo> answered = new ArrayList<>(proxies.size()), unknown = new ArrayList<>(), failed = new ArrayList<>();
+        final List<SharedConfig.ProxyInfo> answered = new ArrayList<>(proxies.size()), others = new ArrayList<>();
         for (int i = 0; i < proxies.size(); i++) {
             final SharedConfig.ProxyInfo info = proxies.get(i);
             if (info != null && info.settings != null) {
-                (info.available ? answered : knownToFail(ProxyListsStore.identity(info.settings)) ? failed : unknown).add(info);
+                (info.available ? answered : others).add(info);
             }
         }
-        answered.addAll(unknown);
-        answered.addAll(failed);
+        answered.addAll(others);
         return answered;
     }
 

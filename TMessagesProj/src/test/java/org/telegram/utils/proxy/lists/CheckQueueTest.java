@@ -227,6 +227,64 @@ public class CheckQueueTest {
         assertTrue(q.isRunning("v1"));
     }
 
+    @Test public void theDeadOnesGoLast() { // REVIEW R205, R210
+        CheckQueue q = new CheckQueue(1);
+        for (String id : Arrays.asList("dead1", "dead2", "good1", "new", "good2")) {
+            q.known(id, id.startsWith("good"), id.startsWith("dead"));
+            q.request(id, false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        }
+        assertEquals(Arrays.asList("good1", "new", "good2"), drain(q, 3));
+        q.request("good1", false, CheckQueue.Priority.SWEEP, NOW, 0, false);                      // its second try, asked for last
+        assertEquals("before those that were dead", Arrays.asList("good1", "dead1", "dead2"), drain(q, 3));
+        // On screen they go last among those that came with them, not behind the rows that were there before.
+        for (String id : Arrays.asList("s1", "s2")) q.request(id, false, CheckQueue.Priority.VISIBLE, NOW, 0, false);
+        q.known("dead1", false, true);
+        for (String id : Arrays.asList("dead1", "good1")) { q.request(id, false, CheckQueue.Priority.VISIBLE, NOW, 0, false); q.shown(id, 5_000); }
+        assertEquals(Arrays.asList("good1", "dead1", "s1", "s2"), drain(q, 4));
+        // Auto-switch and Check Now ask in the order that was wanted.
+        for (String id : Arrays.asList("dead2", "good2")) q.request(id, false, CheckQueue.Priority.FAILOVER, NOW, 0, false);
+        assertEquals(Arrays.asList("dead2", "good2"), drain(q, 2));
+        // It has answered since, or the app says so: no longer a dead one.
+        q.request("dead1", false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        q.dispatch();
+        q.finished("dead1", 1_000, true);
+        q.known("dead2", false, false);
+        for (String id : Arrays.asList("dead1", "dead2", "new")) q.request(id, false, CheckQueue.Priority.SWEEP, NOW, 0, false);
+        assertEquals(Arrays.asList("dead1", "dead2", "new"), drain(q, 3));
+    }
+
+    @Test public void onlyTheFirstSilenceOfOneThatWorkedIsNews() { // REVIEW R210
+        CheckPace pace = new CheckPace(8);
+        CheckQueue q = new CheckQueue(8, 0, pace);
+        pace.linkIsQuick(0);
+        for (int round = 0; round < 3; round++) {                         // seven that worked, one that was dead: first and further tries
+            for (int i = 0; i < 8; i++) {
+                if (round == 0) q.known("p" + i, i < 7, i == 7);
+                q.request("p" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true);
+            }
+            assertEquals(8, q.dispatch(round * 10_000 + 1_000).size());
+            for (int i = 0; i < 8; i++) q.finished("p" + i, round * 10_000 + 11_000, false);
+        }
+        assertTrue("seven silences that say something", pace.isQuick(31_000));
+        q.known("late", true, false);
+        q.request("late", false, CheckQueue.Priority.SWEEP, NOW, 0, true);
+        q.dispatch(31_000);
+        q.finished("late", 41_000, false);
+        assertFalse("the eighth", pace.isQuick(41_000));
+    }
+
+    @Test public void oneThatHasJustAnsweredIsNews() { // REVIEW R210
+        CheckPace pace = new CheckPace(8);
+        CheckQueue q = new CheckQueue(8, 0, pace);
+        for (int i = 0; i < 8; i++) q.request("p" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true); // never asked
+        q.dispatch(0);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 500, true);
+        for (int i = 0; i < 8; i++) q.request("p" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true); // Test All, right after
+        q.dispatch(1_000);
+        for (int i = 0; i < 8; i++) q.finished("p" + i, 11_000, false);
+        assertFalse("all eight are silent now", pace.isQuick(11_000));
+    }
+
     /** Finishes a running check, as the app does with its result. */
     private static void ask(CheckQueue q, int from, int to) {
         for (int i = from; i < to; i++) q.request("p" + i, false, CheckQueue.Priority.SWEEP, 1_000, 0, true);
@@ -288,6 +346,22 @@ public class CheckQueueTest {
         assertEquals(Collections.singletonList("row4"), q.dispatch(1_800));
         q.finished("row1", 1_900, true);
         assertEquals("a row's place is not the sweep's", 0, q.dispatch(1_900).size());
+    }
+
+    @Test public void failoverHasNoMoreThanItsFourUnlessRowsHaveTaken() { // REVIEW R208: run 51453194364, sixteen at once on GPRS
+        CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        ask(q, 0, 1);
+        q.dispatch(0);
+        q.finished("p0", 300, true);                                     // quick, a moment ago
+        ask(q, 10, 30);
+        assertEquals(8, q.dispatch(300).size());
+        for (int i = 0; i < 9; i++) q.request("f" + i, false, CheckQueue.Priority.FAILOVER, 1_000, 0, true);
+        assertEquals("its own four", 4, q.dispatch(400).size());
+        for (int i = 0; i < 2; i++) q.finished("p" + (10 + i), 10_300, false);
+        assertEquals("a place of the others is free: failover first", 2, q.dispatch(10_300).size());
+        for (int i = 0; i < 6; i++) q.finished("p" + (12 + i), 10_400, false);
+        assertEquals("the rest of failover's; the sweep waits until fewer than eight run in all", 3, q.dispatch(10_400).size());
+        assertEquals(9, q.runningCount());
     }
 
     @Test public void onALinkNotKnownToBeQuickRowsOnScreenWait() { // REVIEW R208
