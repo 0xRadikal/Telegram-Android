@@ -5990,6 +5990,13 @@ def scenario_weakshared(state, lc):
     return scenario_weaknet(state, lc, SHARED_PROFILES, 'weakshared')
 
 
+def scenario_fallback(state, lc):
+    """REVIEW R210: a hundred quick answers, and a minute later the phone is on GPRS. Android calls both mobile data. Does
+    Test All call the working proxies Unavailable?"""
+    gprs = next(p for p in SHARED_PROFILES if p[0] == 'gprs-shared')
+    return scenario_weaknet(state, lc, [('quick', {'default': {'action': 'direct'}}), gprs], 'fallback')
+
+
 def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
     """Weak, slow and broken networks, every connection of the device through the lab, with the list of 100 and a proxy
     in use. For each network: Test All (how long, and how many answer, against the clean run's sweep), Telegram's
@@ -6050,7 +6057,10 @@ def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
     netlab('/kill', {})
     r['reconnected_ms'] = (lambda c: c - t if c else None)(wait_connected(lc, t, timeout=90))
     r['anr'] = len(APP_ANRS)
-    step(name_of_step, ok=r['anr'] == 0 and r['reconnected_ms'] is not None, **r)
+    # Of the proxies that answered on the clean network, none or next to none may be called Unavailable (R189, R210). A 2G
+    # link of 12 kbit/s cannot carry even two checks at once for sure.
+    r['called_dead'] = {k: v['answered_clean_unavailable_now'] for k, v in out.items()}
+    step(name_of_step, ok=r['anr'] == 0 and r['reconnected_ms'] is not None and all(n <= 5 for k, n in r['called_dead'].items() if '2g' not in k), **r)
     return dump_state(read_prefs()[1], name_of_step + '-end')
 
 
@@ -6375,6 +6385,8 @@ def main():
             state = scenario_iranlike(state, lc)
         if 'weaknet' in SCENARIOS:
             state = scenario_weaknet(state, lc)
+        if 'fallback' in SCENARIOS:
+            state = scenario_fallback(state, lc)
         if 'weakshared' in SCENARIOS:
             state = scenario_weakshared(state, lc)
         if 'mirrors' in SCENARIOS:

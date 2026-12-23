@@ -15,7 +15,8 @@ import java.util.Set;
  * <ul>
  *   <li>Priorities: failover first, then the user's own "Check Now", then rows the user can see, then background sweeps.
  *   Inside a priority FIFO, but for what the screens ask for: the list in front of the user goes first
- *   ({@link #setInFront}), and of the rows those that came on screen last ({@link #shown}).</li>
+ *   ({@link #setInFront}), of the rows those that came on screen last ({@link #shown}), and proxies known to be dead last
+ *   ({@link #known}).</li>
  *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
  *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session. With the
  *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
@@ -79,6 +80,8 @@ public final class CheckQueue {
     private final Set<String> heavyInFlight = new HashSet<>();
     private final Map<String, Priority> runningPriority = new HashMap<>();
     private final Set<String> webInFlight = new HashSet<>();
+    private final Set<String> worked = new HashSet<>();
+    private final Set<String> dead = new HashSet<>();
     private Set<String> inFront = new HashSet<>();
     /** Rows that come on screen within this time do so together: a screenful is drawn at once, a list flung row by row. */
     private static final long TOGETHER_MS = 100;
@@ -190,14 +193,24 @@ public final class CheckQueue {
     }
 
     private boolean mayStart(Item next, boolean urgent, long now) {
-        int places = maxInFlight + (urgent ? urgentExtra : 0); // the extra is theirs alone
-        // Rows on screen do not wait for dead proxies nobody sees, each of which holds its place for 10 s (REVIEW R208); and
-        // the urgent ones do not wait for those rows. Not while the list is flung: the rows that fly past would take them.
-        if ((urgent || next.priority == Priority.VISIBLE && atRest(now)) && pace != null && pace.isQuick(now)) places += urgentExtra;
+        int places = maxInFlight;
+        if (urgent) {
+            places += urgentExtra + Math.max(0, inFlight.size() - urgentInFlight() - maxInFlight); // theirs alone, whatever the rows have
+        } else if (next.priority == Priority.VISIBLE && atRest(now) && pace != null && pace.isQuick(now)) {
+            // Rows on screen do not wait for dead proxies nobody sees, each of which holds its place for 10 s (REVIEW R208).
+            // Not while the list is flung: the rows that fly past would take the places.
+            places += urgentExtra;
+        }
         if (inFlight.size() >= places) return false;
         if (pace == null || pace.limit() >= maxInFlight) return true;
         final int limit = pace.limit() + (urgent ? urgentExtra * pace.limit() / maxInFlight : 0);
         return load(now) + (next.heavy ? CheckPace.HEAVY : 1) <= limit; // HEAVY fits into CheckPace.MIN: each gets its turn
+    }
+
+    private int urgentInFlight() {
+        int n = 0;
+        for (Priority p : runningPriority.values()) if (p == Priority.FAILOVER || p == Priority.USER) n++;
+        return n;
     }
 
     /** No row has come on screen for a moment: the user looks at those that are there. */
@@ -247,6 +260,17 @@ public final class CheckQueue {
     }
 
     /**
+     * What the proxy's last check says, when it is asked for; not for a second try, whose first one is no verdict yet.
+     * Of what the screens ask for, those known to be dead go after all others (REVIEW R205), and also after the others' second
+     * tries (REVIEW R210): on a slow link these came behind forty dead ones, whose silence had just been taken for a sign that
+     * it is not our own load, and at full speed again they failed as well.
+     */
+    public void known(String id, boolean hasWorked, boolean isDead) {
+        if (hasWorked) worked.add(id); else worked.remove(id);
+        if (isDead) dead.add(id); else dead.remove(id);
+    }
+
+    /**
      * The proxy's row has come on screen, and it was asked for as {@link Priority#VISIBLE}. The rows that came last go
      * first (REVIEW R204): in request order, those the user had scrolled to waited behind all that had passed by, for as
      * long as if there were no priorities (138 s at the end of a hundred, most of them dead).
@@ -261,7 +285,7 @@ public final class CheckQueue {
 
     /**
      * Higher priority first. Inside what the screens ask for: the list in front of the user first, then the rows that came
-     * on screen last. Then non-WEB before WEB; otherwise keep request order.
+     * on screen last, then those not known to be dead. Then non-WEB before WEB; otherwise keep request order.
      */
     private boolean better(Item a, Item b) {
         if (a.priority != b.priority) return a.priority.ordinal() < b.priority.ordinal();
@@ -269,6 +293,7 @@ public final class CheckQueue {
             final boolean front = isInFront(a.id);
             if (front != isInFront(b.id)) return front;
             if (a.shownAt != b.shownAt) return a.shownAt > b.shownAt;
+            if (dead.contains(a.id) != dead.contains(b.id)) return !dead.contains(a.id);
         }
         return !a.web && b.web;
     }
@@ -285,7 +310,12 @@ public final class CheckQueue {
     /** The check ended with this result (the pace learns from it; WEB checks are slow by nature and teach nothing). */
     public void finished(String id, long now, boolean answered) {
         final Long at = startedAt.get(id);
-        if (pace != null && at != null && !webInFlight.contains(id)) pace.finished(at, now, answered, heavyInFlight.contains(id));
+        final boolean hadWorked = worked.remove(id); // so that a second silence is no news
+        if (answered) {
+            worked.add(id);
+            dead.remove(id);
+        }
+        if (pace != null && at != null && !webInFlight.contains(id)) pace.finished(at, now, answered, heavyInFlight.contains(id), hadWorked);
         finished(id);
     }
 
