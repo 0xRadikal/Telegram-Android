@@ -192,6 +192,8 @@ def find(nodes, *labels, exact=False):
     for label in labels:
         low = label.lower()
         for n in nodes:
+            if n['b'][2] <= n['b'][0] or n['b'][3] <= n['b'][1]:
+                continue  # a row in the middle of a layout has no place yet: run 51466705892 tapped "Delete All Proxies" at (0, 0)
             for v in (n['text'], n['desc']):
                 v = (v or '').strip().lower()
                 if v and (v == low if exact else low in v):
