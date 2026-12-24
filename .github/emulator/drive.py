@@ -228,6 +228,10 @@ def collect_anr(where, dialog=False):
         with open(os.path.join(OUT, 'anr', n + '.txt'), 'w', encoding='utf-8') as f:
             f.write(text)
         m = re.search(r'Cmd line: (\S+)', text)
+        if m and not m.group(1).startswith(PKG):  # the emulator's launcher, while it booted (run 51466508963): not this test's subject
+            RESULTS.setdefault('foreign_anr', []).append({'where': where, 'file': n, 'process': m.group(1)})
+            log('ANR of another app:', m.group(1), 'at', where)
+            continue
         main = re.search(r'\n"main"[^\n]*\n(?:.*\n){0,60}?\n', text + '\n\n')
         APP_ANRS.append({'where': where, 'file': n, 'process': m.group(1) if m else None,
                          'main': (main.group(0).strip().splitlines()[:45] if main else None)})
@@ -4902,7 +4906,7 @@ def scenario_deadlist(state, lc):
         netlab('/profile', {'name': 'deadlist-' + name, 'rules': [hang_tg, {'id': 'old-proxies', 'hosts': ips, 'action': 'hang', 'hang_s': HANG_S}]})
         netlab('/kill', {})
         _, since = lab_since(10 ** 9)
-        t0 = device_ms()
+        t_app = t0 = device_ms()
         shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
         if name == 'settings':
             ensure_proxy_screen()
@@ -4936,7 +4940,7 @@ def scenario_deadlist(state, lc):
             screenshot('dl-autoswitch-connected')
         one['connected_s'] = round((c - t0) / 1000, 1) if c else None
         one['proxy_after'] = current_key()
-        updated = [round((t - t0) / 1000, 1) for t, _ in lc.lines_since(t0 - 15_000, EARLY_RX)]
+        updated = [round((t - t0) / 1000, 1) for t, _ in lc.lines_since(t_app, EARLY_RX)]  # not t0 - 15 s: in run 51466575621 that was the first part's
         one['updated_before_its_time_s'] = updated
         conns, _ = lab_since(since)
         one['connections_to_the_source'] = sum(1 for x in conns if 'githubusercontent.com' in (x.get('sni') or ''))

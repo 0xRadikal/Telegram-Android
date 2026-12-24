@@ -21,9 +21,10 @@ import java.util.ArrayDeque;
  *   has answered, but slowly, gets twice as long: eight at once would only silence it again.</li>
  *   <li>An answer within {@link #QUICK_MS} proves the link for {@link #TRUST_MS}, because eight checks of its size fit
  *   into the engine's 10 s; so does a list that came quickly. Slow answers and silence are then the proxies' own. But a
- *   phone may fall back to GPRS a moment later, and then hardly anything answers eight at once: {@link #DISPROOF} checks
- *   in a row that end in silence, of proxies that had answered the last time, end the proof (REVIEW R210). The trial of
- *   rule 2 is then short ({@link #TRIAL_AFTER_PROOF_MS}), because the whole list may just as well have been blocked.</li>
+ *   phone may fall back to GPRS a moment later, and then hardly anything answers eight at once. {@link #DISPROOF} checks
+ *   in a row that end in silence, of proxies that had answered the last time, put the proof in doubt (REVIEW R210): the
+ *   app asks the proxy that gave it once more. If that answers as quickly, the others have been blocked, and all goes on;
+ *   if not, the proof is over ({@link #disprove}), and the trial of rule 2 is a short one.</li>
  *   <li>At a reduced pace a fake-TLS check counts as two, because it moves three times the bytes of a plain one (run
  *   50920962642: with every check counted alike, plain proxies set a pace at which 12 of 34 fake-TLS ones failed). A
  *   plain check that has been silent for half as long again as plain answers take is not counted: it is dead, and
@@ -51,9 +52,9 @@ public final class CheckPace {
     public static final long TRIAL_MS = 40_000;
     /** How long a quick answer, or a list that came quickly, proves the link. */
     public static final long TRUST_MS = 180_000;
-    /** So many proxies in a row that had answered the last time, and now say nothing: the link is not what it was. */
-    public static final int DISPROOF = 8;
-    /** How long the trial of MIN checks at once lasts after that. */
+    /** So many proxies in a row that had answered the last time, and now say nothing: is the link still what it was? */
+    public static final int DISPROOF = 4;
+    /** How long the trial of MIN checks at once lasts if it is not: the proxies may have been blocked all the same. */
     public static final long TRIAL_AFTER_PROOF_MS = 20_000;
 
     private static final long NEVER = Long.MIN_VALUE / 4;
@@ -65,7 +66,8 @@ public final class CheckPace {
     private long lastAnswerAt = NEVER;
     private long quickAt = NEVER;
     private int hush;                        // on a proven link: silences since the last answer, of proxies that had worked
-    private boolean doubted;                 // they have ended the proof, and nothing has answered since
+    private boolean inDoubt;                 // there were DISPROOF of them
+    private boolean disproved;               // the proof was ended for that, and nothing has answered since
     private long trialSince = NEVER;         // since when MIN at once have been getting no answer
     private boolean notOurLoad;
     private long plainTakesMs;               // plain answers at the reduced pace, the slowest lately; 0: none yet
@@ -106,7 +108,7 @@ public final class CheckPace {
         if (answered) {
             lastAnswerAt = now;
             hush = 0;
-            doubted = false;
+            disproved = false;
             trialSince = NEVER;
             notOurLoad = false;
             slowly = took > QUICK_MS;
@@ -132,13 +134,11 @@ public final class CheckPace {
         if (took < SILENT_MS || lastAnswerAt >= startedAt || notOurLoad) {
             return; // refused, or others answered meanwhile: the proxy is dead
         }
-        if (isQuick(now)) { // the link is proven: it is dead, too, unless they all are
-            if (worked) hush++;
-            if (hush < DISPROOF) return;
-            quickAt = NEVER;
-            doubted = true;
+        if (isQuick(now)) { // the link is proven: it is dead, too
+            if (worked && ++hush >= DISPROOF) inDoubt = true;
+            return;
         }
-        if (trialSince != NEVER && now - trialSince >= (doubted ? TRIAL_AFTER_PROOF_MS : (slowly ? 2 : 1) * TRIAL_MS)) {
+        if (trialSince != NEVER && now - trialSince >= (disproved ? TRIAL_AFTER_PROOF_MS : (slowly ? 2 : 1) * TRIAL_MS)) {
             halves = 2 * max;
             silent = 0;
             trialSince = NEVER;
@@ -170,11 +170,25 @@ public final class CheckPace {
     public void linkIsQuick(long now) {
         quickAt = now;
         hush = 0;
-        doubted = false;
+        inDoubt = false;
+        disproved = false;
         halves = 2 * max;
         silent = 0;
         trialSince = NEVER;
         slowly = false;
+    }
+
+    /** Whether the proxy that gave the proof should be asked again: {@link #linkIsQuick} if it answers quickly, else {@link #disprove}. */
+    public boolean inDoubt() {
+        return inDoubt;
+    }
+
+    /** It did not, or there is nobody to ask. */
+    public void disprove() {
+        if (!inDoubt) return;
+        inDoubt = false;
+        quickAt = NEVER;
+        disproved = true;
     }
 
     /** Another network (Wi-Fi to mobile data): nothing learned about the old one holds. */
@@ -184,7 +198,8 @@ public final class CheckPace {
         cutAt = NEVER;
         lastAnswerAt = NEVER;
         quickAt = NEVER;
-        doubted = false;
+        inDoubt = false;
+        disproved = false;
         trialSince = NEVER;
         notOurLoad = false;
         plainTakesMs = 0;
