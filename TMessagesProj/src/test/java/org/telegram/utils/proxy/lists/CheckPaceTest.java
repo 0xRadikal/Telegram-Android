@@ -325,14 +325,29 @@ public class CheckPaceTest {
         for (int i = 0; i < 40; i++) p.finished(11_000, 21_000, false, PLAIN, NEW);  // a new list, or dead ones
         assertEquals(8, p.limit());
         assertFalse(p.inDoubt());
-        p.finished(11_000, 21_500, true, PLAIN, NEW);                                // slow, but an answer
-        for (int i = 0; i < 3; i++) p.finished(22_000, 32_000, false, PLAIN, WORKED);
-        assertFalse("it is counted from the last answer", p.inDoubt());
-        p.linkIsQuick(33_000);
-        for (int i = 0; i < 3; i++) p.finished(34_000, 44_000, false, PLAIN, WORKED);
-        assertFalse("or from the last proof", p.inDoubt());
+        p.linkIsQuick(25_000);
+        for (int i = 0; i < 9; i++) p.finished(24_000, 34_000, false, PLAIN, WORKED);
+        assertFalse("the link was quick while they ran", p.inDoubt());
+        for (int i = 0; i < 3; i++) p.finished(26_000, 36_000, false, PLAIN, WORKED);
+        assertFalse("it is counted from the last proof", p.inDoubt());
         for (int i = 0; i < 9; i++) p.finished(300_000, 310_000, false, PLAIN, WORKED);
         assertFalse("without a proof there is nothing to doubt", p.inDoubt());
+    }
+
+    @Test public void lateAnswersAreSignsAsWell() { // REVIEW R210, run 51471417858: on GPRS a few answers came between the silences
+        CheckPace p = new CheckPace(8);
+        p.finished(0, 700, true, PLAIN, NEW);
+        p.finished(1_000, 11_000, false, PLAIN, WORKED);
+        p.finished(5_000, 11_500, true, PLAIN, WORKED);                               // 6.5 s
+        p.finished(5_000, 12_999, true, FAKE_TLS, WORKED);                            // 7.999 s, not much for one
+        p.finished(8_000, 13_999, true, PLAIN, WORKED);                               // 5.999 s
+        p.finished(11_000, 14_500, true, PLAIN, WORKED);
+        p.finished(6_000, 14_600, true, FAKE_TLS, NEW);                               // 8.6 s
+        assertFalse("three signs, whatever else has answered", p.inDoubt());
+        p.finished(9_000, 19_000, false, PLAIN, WORKED);
+        assertTrue("the fourth", p.inDoubt());
+        p.finished(18_000, 19_500, true, PLAIN, WORKED);
+        assertFalse("a quick answer settles it", p.inDoubt());
     }
 
     @Test public void afterAnAnswerTheTrialHasItsUsualLength() { // REVIEW R210

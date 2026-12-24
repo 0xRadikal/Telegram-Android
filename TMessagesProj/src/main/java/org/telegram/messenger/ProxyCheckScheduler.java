@@ -545,7 +545,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (!secondTries.contains(id)) {
             final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
             final boolean dead = ProxyHealth.lastCheckFailed(meta);
-            queue.known(id, meta != null && meta.lastCheckAt > 0 && !dead && !unstoredFailures.containsKey(id), dead);
+            queue.known(id, meta != null && meta.lastCheckAt > 0 && !dead, dead);
         }
         return queue.request(id, type == ProxySettings.Type.WEB, fakeTls, priority, now, lastCheckAt, maxAge);
     }
