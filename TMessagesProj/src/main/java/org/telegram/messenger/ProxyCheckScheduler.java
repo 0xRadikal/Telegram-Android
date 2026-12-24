@@ -79,7 +79,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private static final int SURELY_DEAD = 3;
     /** So many other checks at once can be too much for a link (R227). */
     private static final int COMPANY = 2;
-    /** Where nobody answers at all, so many are asked once more in vain, and then no others (R227). */
+    /** When so many in a row have been asked once more in vain, the others are dead as well (R227). */
     private static final int MOST_IN_VAIN = 8;
     private static final long NEVER = Long.MIN_VALUE / 4;
     /** So many proxies are asked at each look: where most of a list is blocked, one alone would often be a blocked one. */
@@ -151,8 +151,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         boolean shown; // its rows show the failure, and no longer say Checking (R192)
         boolean last;  // it was the last try: the failure stands, if the network turns out to have worked (R216); an appeal's last turn (R227)
         boolean asked;  // once more, by itself (R227)
-        boolean near;   // an answer took long about when it failed (R227)
-        boolean silent; // others were silent as well while it was, and nobody answered; and it has not been dead for long (R227)
+        boolean doubtful; // an answer took long about when it failed, or others were silent as well and nobody answered (R227)
 
         Retry(long failedAt, CheckQueue.Priority priority, List<SharedConfig.ProxyInfo> infos) {
             this.failedAt = failedAt;
@@ -206,7 +205,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * and its row changes only if it answers. Not one that has been dead for long, unless nobody else answered either.
      */
     private final Map<String, Retry> appeals = new LinkedHashMap<>();
-    private int appealsInVain; // in a row
+    private int appealsInVain; // the last ones, in a row
     private long appealSince = NEVER;
     private long longAnswerAt = NEVER;
     /** The network the last look was on: -1 none, else ApplicationLoader.getAutodownloadNetworkType(). */
@@ -398,12 +397,14 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
     }
 
-    /** The proxy is in no list any more, nor is anybody waiting for its answer. */
+    /**
+     * The proxy is in no list any more, nor is anybody waiting for its answer. That it has failed, if it is not stored, is still
+     * known after an Undo: its row shows that, and it is asked again.
+     */
     private void forget(String id) {
         secondTries.remove(id);
         othersAsked.remove(id);
         oneMoreTry.remove(id);
-        unstoredFailures.remove(id);
         maybeOutage.remove(id);
         silentTogether.remove(id);
         answerWaiters.remove(id);
@@ -903,7 +904,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         retries.clear();
         oneMoreTry.clear();
-        appealsInVain = 0; // the appeals themselves wait for the next visit
         AndroidUtilities.cancelRunOnUIThread(retryPoll);
         retryPollAt = 0;
     }
@@ -1312,8 +1312,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final int failures = before == null ? 0 : before.failStreak;
         if (failures < SURELY_DEAD || maybeOutage.contains(id)) {
             final Retry r = new Retry(failedAt, CheckQueue.Priority.SWEEP, new ArrayList<>(infos));
-            r.near = failedAt - longAnswerAt <= NEAR_MS;
-            r.silent = failures < SURELY_DEAD && silentTogether.contains(id);
+            r.doubtful = failedAt - longAnswerAt <= NEAR_MS || failures < SURELY_DEAD && silentTogether.contains(id);
             appeals.put(id, r);
         }
         oneMoreTry.remove(id);
@@ -1328,7 +1327,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         longAnswerAt = SystemClock.elapsedRealtime();
         for (Retry r : appeals.values()) {
-            r.near |= longAnswerAt - r.failedAt <= NEAR_MS;
+            r.doubtful |= longAnswerAt - r.failedAt <= NEAR_MS;
         }
     }
 
@@ -1346,7 +1345,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 it.remove(); // the engine has never said how that ended (WATCHDOG_MS)
                 continue;
             }
-            if (!r.near && !(r.silent && appealsInVain < MOST_IN_VAIN)) {
+            if (!r.doubtful) {
                 if (now - r.failedAt > NEAR_MS) {
                     it.remove(); // nothing speaks for a mistake
                 }
@@ -1356,7 +1355,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             r.asked = true;
             final String id = e.getKey();
             final ProxySettings settings = r.infos.get(0).settings;
-            FileLog.d("proxy lists: " + (r.near ? "answers took long" : "nobody answered") + " when " + tag(id) + " failed: asking it once more, by itself");
+            FileLog.d("proxy lists: is it dead? asking " + tag(id) + " once more, by itself");
             ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, time -> AndroidUtilities.runOnUIThread(() -> {
                 if (appealSince == now) {
                     appealSince = NEVER;
@@ -1374,6 +1373,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                         inPlace.remove(id); // as in start()
                         onAnswer(id, r.infos, time);
                     }
+                }
+                if (appealsInVain >= MOST_IN_VAIN) {
+                    appeals.clear();
+                    appealsInVain = 0;
                 }
                 askOnceMore();
             }));
