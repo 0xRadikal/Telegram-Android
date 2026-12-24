@@ -1688,6 +1688,23 @@ def type_text(text, chunk=30):
         time.sleep(0.4)
 
 
+def type_exactly(i, text):
+    """Types text into the i-th field of a form, and again until it is there whole: the keyboard composes words, and of a
+    secret of 32 characters 18 arrived (run 51604471795)."""
+    for chunk in (6, 4, 2):
+        field = [x for x in ui_nodes() if x['cls'].endswith('EditText')][i]
+        tap_timed(field)
+        time.sleep(0.6)
+        shell('input keyevent KEYCODE_MOVE_END ' + 'KEYCODE_DEL ' * (len(field['text'] or '') + 2))
+        for k in range(0, len(text), chunk):
+            shell("input text '" + text[k:k + chunk] + "'; input keyevent KEYCODE_MOVE_END")
+            time.sleep(0.25)
+        time.sleep(0.5)
+        if ([x for x in ui_nodes() if x['cls'].endswith('EditText')][i]['text'] or '').strip() == text:
+            return True
+    return False
+
+
 def mine_state():
     """The list called Mine, and My Proxies, from the app's own saved state."""
     st = dump_state(read_prefs()[1], 'listedit')
@@ -6185,17 +6202,8 @@ def scenario_changes(state, lc):
             time.sleep(1.5)
             tap_label('MTProto Proxy', attempts=2, exact=True)
             time.sleep(1)
-            for i, text in enumerate((host, port, secret)):
-                fields = [x for x in ui_nodes() if x['cls'].endswith('EditText')]
-                if len(fields) < 3:
-                    break
-                tap_timed(fields[i])
-                time.sleep(0.6)
-                shell('input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL')
-                type_text(text)
-                time.sleep(0.4)
-            said = [x['text'].strip() for x in ui_nodes() if x['cls'].endswith('EditText')]
-            c['typed'] = said[:3] == [host, port, secret]
+            c['typed'] = len([x for x in ui_nodes() if x['cls'].endswith('EditText')]) >= 3 and all(
+                [type_exactly(i, text) for i, text in enumerate((host, port, secret))])
             screenshot('ch-6-typed-in')
             t = device_ms()
             tap_label('Save', attempts=2, exact=True)
