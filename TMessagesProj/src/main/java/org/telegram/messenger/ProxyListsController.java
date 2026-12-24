@@ -1628,6 +1628,7 @@ public final class ProxyListsController {
     /** What "Delete" took away, to put it back with Undo (round 12). */
     public static final class Deleted {
         final SharedConfig.ProxyInfo info;
+        final ProxySettings settings;                      // as they were: it may be edited since, if it was only out of one list
         final int index;                                   // its place in SharedConfig.proxyList
         final String id;
         final long at = System.currentTimeMillis();
@@ -1637,6 +1638,7 @@ public final class ProxyListsController {
 
         Deleted(SharedConfig.ProxyInfo info, int index, String id) {
             this.info = info;
+            this.settings = info.settings;
             this.index = index;
             this.id = id;
         }
@@ -1740,8 +1742,9 @@ public final class ProxyListsController {
             final Deleted d = deleted.get(i);
             final SharedConfig.ProxyInfo there = byId.get(d.id);
             if (there == null) {
-                SharedConfig.proxyList.add(Math.min(d.index, SharedConfig.proxyList.size()), d.info);
-                byId.put(d.id, d.info);
+                final SharedConfig.ProxyInfo back = d.info.settings == d.settings ? d.info : new SharedConfig.ProxyInfo(d.settings);
+                SharedConfig.proxyList.add(Math.max(0, Math.min(d.index, SharedConfig.proxyList.size())), back);
+                byId.put(d.id, back);
             }
             for (ListsState.Membership m : d.memberships) {
                 final ListsState.ListInfo l = s.list(m.listId);
