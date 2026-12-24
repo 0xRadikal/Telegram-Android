@@ -65,6 +65,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private static final long UNCONFIRMED_MS = 20_000;
     /** The gap between two looks for the network ({@link #lookForTheNetwork}): this, then twice, then three times as long. */
     private static final long LOOK_GAP_MS = 20_000;
+    /** The question whether the network works is not asked twice within the engine's time for a check (R216). */
+    private static final long SIGN_MS = 10_000;
+    /** The time of an answer is the request's own. Before it the connection was made: that takes as long again, or up to this. */
+    private static final long SETUP_MS = 2_000;
+    private static final long NEVER = Long.MIN_VALUE / 4;
     /** So many proxies are asked at each look: where most of a list is blocked, one alone would often be a blocked one. */
     private static final int LOOK_AT = 3;
     /** A failed check says something about its proxy if the network had been seen working for this long by then (R193). */
@@ -132,6 +137,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         CheckQueue.Priority priority; // the highest anybody asked with, also while it waits (R197)
         final List<SharedConfig.ProxyInfo> infos;
         boolean shown; // its rows show the failure, and no longer say Checking (R192)
+        boolean last;  // it was the last try: the failure stands, if the network turns out to have worked (R216)
 
         Retry(long failedAt, CheckQueue.Priority priority, List<SharedConfig.ProxyInfo> infos) {
             this.failedAt = failedAt;
@@ -172,6 +178,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         proofAsked = false;
         disprove();
     };
+    /** Since when a proxy has been asked for the sign that the network works; NEVER: none is (R216). */
+    private long signAskedAt = NEVER;
+    /** The last answer shows that the network had worked since about then (elapsed). */
+    private long workedFrom = NEVER;
+    /** The proxies that have had one more try because of an outage. If that fails as well, any sign will do, so that it ends. */
+    private final Set<String> oneMoreTry = new HashSet<>();
     /** The network the last look was on: -1 none, else ApplicationLoader.getAutodownloadNetworkType(). */
     private int lookedOn = -1;
     /** The checks that run: {started, the first answer of another proxy since then, 0: none}, both elapsed (R193). */
@@ -322,6 +334,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** A proxy screen is in front of the user: it has opened, what covered it has closed, or the user is back in the app. */
     public void onScreenResumed(Object screen) {
         this.screen = screen;
+        sweptIds.removeAll(unstoredFailures.keySet()); // auto-switch's, while nobody looked: the sweep that follows asks for them (R215)
         lookAtTheOneInUse();
         lookAtTheOthers();
     }
@@ -768,6 +781,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             }
         }
         retries.clear();
+        oneMoreTry.clear();
         AndroidUtilities.cancelRunOnUIThread(retryPoll);
         retryPollAt = 0;
     }
@@ -1021,6 +1035,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (time == -1) {
             failedInARow++;
         }
+        // The network worked: another proxy answered a moment ago, or Telegram has been connected all the while.
+        final boolean worked = end - lastAnswerAt <= SETUP_MS || up && connectionUp() && ran != null && upSince <= ran[0];
         final long attempt = attemptSince;
         final boolean answeredBefore = inUseAnswered && isInUse(id);
         final boolean inUseFailed = time == -1 && id.equals(askedInUse) && (answeredBefore || doubt == Doubt.NOBODYS && (isInUse(id) || !connectionUp()));
@@ -1033,7 +1049,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         } else {
             askForProof();
         }
-        final long nowWall = System.currentTimeMillis();
         if (time != -1) {
             onAnswer(id, infos, time);
         } else if (priority != CheckQueue.Priority.FAILOVER && !secondTry && !knownToFail(id) && infos != null && !infos.isEmpty()) {
@@ -1048,19 +1063,17 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // row shows the failure and auto-switch decides on it, but it is not stored against the proxy (round 12).
             FileLog.d("proxy lists: check " + tag(id) + " failed (auto-switch, not stored)");
             failedUnstored(id);
-            if (others != null && !knownToFail(id) && infos != null && !infos.isEmpty()) {
-                final Retry r = new Retry(end, others, infos);
-                r.shown = true;
-                retries.put(id, r);
-                scheduleRetryPoll(RETRY_DELAY_MS);
+            // The proxy screen shows it, too, whether it has asked or not (REVIEW R215: auto-switch had gone through a list in an
+            // outage, and long after it the open screen said Unavailable for every one of them).
+            if (others != null || screen != null) {
+                judge(id, others != null ? others : CheckQueue.Priority.SWEEP, infos, knownToFail(id), worked);
             }
             apply(infos, -1);
             answered(id, -1);
         } else {
             FileLog.d("proxy lists: check " + tag(id) + " failed" + (secondTry ? " again" : ""));
-            unstoredFailures.remove(id);
-            countResult(id, false);
-            store(id, nowWall, -1);
+            failedUnstored(id);
+            judge(id, priority, infos, true, worked);
             apply(infos, -1);
             answered(id, -1);
         }
@@ -1089,7 +1102,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (infos != null && !infos.isEmpty()) {
             lastAnswered = infos.get(0).settings;
         }
-        networkWorks();
+        networkWorks(time);
+        oneMoreTry.remove(id);
         unstoredFailures.remove(id);
         countResult(id, true);
         store(id, System.currentTimeMillis(), time);
@@ -1101,6 +1115,46 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             lookAtTheOneInUse();
         }
         dispatchRetries(); // the network works: second tries may go
+    }
+
+    /**
+     * What becomes of a failure that shows already. A first one waits for the network, and then has its second try. The last one
+     * (the second, or the only one of a proxy known to fail) is a verdict if the network worked. Otherwise the proxy may have
+     * met another outage, as a phone does that comes from one tunnel into the next (REVIEW R216). Then the proxy that answered
+     * last is asked at once, by itself: if the network turns out to have worked ({@link #workedFrom}), the failure stands after
+     * all, and if not, the proxy has one more try once it does.
+     */
+    private void judge(String id, CheckQueue.Priority priority, List<SharedConfig.ProxyInfo> infos, boolean last, boolean worked) {
+        if (last && worked) {
+            stands(id);
+            return;
+        }
+        if (infos == null || infos.isEmpty()) {
+            return;
+        }
+        final Retry r = new Retry(SystemClock.elapsedRealtime(), priority, infos);
+        r.shown = true;
+        r.last = last && ApplicationLoader.isNetworkOnline(); // a failure that ends without a network says nothing, whoever answers later
+        retries.put(id, r);
+        scheduleRetryPoll(RETRY_DELAY_MS);
+        if (r.last && lastAnswered != null && r.failedAt >= signAskedAt + SIGN_MS) {
+            signAskedAt = r.failedAt;
+            final ProxySettings settings = lastAnswered;
+            FileLog.d("proxy lists: an outage? asking " + tag(ProxyListsStore.identity(settings)));
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, time -> AndroidUtilities.runOnUIThread(() -> {
+                signAskedAt = NEVER;
+                if (time != -1) {
+                    onLookAnswered(settings, r.failedAt, time);
+                }
+            }));
+        }
+    }
+
+    /** The failure is the proxy's own: now it is stored. */
+    private void stands(String id) {
+        oneMoreTry.remove(id);
+        unstoredFailures.remove(id);
+        store(id, System.currentTimeMillis(), -1);
     }
 
     /** A failure that shows but is not stored: the network may be to blame, not the proxy. */
@@ -1173,10 +1227,20 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         boolean waiting = false;
         final List<String> unconfirmed = new ArrayList<>();
         final List<SharedConfig.ProxyInfo> unconfirmedRows = new ArrayList<>();
+        final List<SharedConfig.ProxyInfo> standing = new ArrayList<>();
         for (Iterator<Map.Entry<String, Retry>> it = retries.entrySet().iterator(); it.hasNext(); ) {
             final Map.Entry<String, Retry> e = it.next();
             final String id = e.getKey();
             final Retry r = e.getValue();
+            if (r.last) {
+                final boolean answered = lastAnswerAt >= r.failedAt;
+                if (oneMoreTry.contains(id) ? answered || connected : answered && workedFrom <= r.failedAt) {
+                    it.remove();
+                    stands(id);
+                    standing.addAll(r.infos);
+                    continue;
+                }
+            }
             if (now < r.failedAt + RETRY_DELAY_MS) {
                 next = Math.min(next, r.failedAt + RETRY_DELAY_MS);
                 continue;
@@ -1197,6 +1261,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 continue;
             }
             it.remove();
+            if (r.last) {
+                oneMoreTry.add(id);
+            }
             final List<SharedConfig.ProxyInfo> infos = pendingInfos(id);
             for (SharedConfig.ProxyInfo info : r.infos) {
                 addInfo(infos, info);
@@ -1217,6 +1284,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (started) {
             pump();
         }
+        if (!standing.isEmpty()) {
+            FileLog.d("proxy lists: the network worked: " + standing.size() + " failures stand");
+            apply(standing, -1); // they show already; now they are stored, and "Remove Unavailable" counts them
+        }
         if (!unconfirmed.isEmpty()) { // last: who hears of it may ask for checks
             FileLog.d("proxy lists: nothing answers: " + unconfirmed.size() + " failures shown, not stored");
             apply(unconfirmedRows, -1);
@@ -1227,8 +1298,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     }
 
     /** A check was answered: second tries may go. */
-    private void networkWorks() {
+    private void networkWorks(long time) {
         lastAnswerAt = SystemClock.elapsedRealtime();
+        workedFrom = lastAnswerAt - time - Math.max(SETUP_MS, time);
         failedInARow = 0;
         for (long[] check : runningSince.values()) {
             if (check[1] == 0) {
@@ -1250,7 +1322,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * @return when to come back (elapsed)
      */
     private long lookForTheNetwork(long now) {
-        if (screen == null || queue.runningCount() > 0 || queue.queuedCount() > 0) {
+        if (screen == null || queue.runningCount() > 0 || queue.queuedCount() > 0 || now < signAskedAt + SIGN_MS) { // it is being asked
             return now + RETRY_POLL_MS;
         }
         final int network = ApplicationLoader.isNetworkOnline() ? ApplicationLoader.getAutodownloadNetworkType() : -1;
@@ -1302,7 +1374,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final String id = ProxyListsStore.identity(settings);
         final Retry waiting = retries.remove(id);
         if (waiting == null) { // asked because it had answered last, or the user has asked for it again meanwhile
-            networkWorks();
+            networkWorks(time);
             dispatchRetries();
             return;
         }

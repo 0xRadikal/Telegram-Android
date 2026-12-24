@@ -85,6 +85,8 @@ public final class CheckQueue {
     private final Set<String> worked = new HashSet<>();
     private final Set<String> dead = new HashSet<>();
     private Set<String> inFront = new HashSet<>();
+    /** By then every check has ended, at the engine's 10 s and a little more, but for a WEB proxy's. */
+    private static final long LONGEST_MS = 12_000;
     /** Rows that come on screen within this time do so together: a screenful is drawn at once, a list flung row by row. */
     private static final long TOGETHER_MS = 100;
     private long shownAt;
@@ -235,15 +237,22 @@ public final class CheckQueue {
         return now - lastShownAt >= TOGETHER_MS;
     }
 
-    /** What the running checks weigh at a reduced pace: not a plain one that has been silent for too long. */
+    /**
+     * What the running checks weigh at a reduced pace: not a plain one that has been silent for too long, and no WEB proxy's
+     * for longer than others can take ({@link #LONGEST_MS}): it may run for 30 s, and held up a queue of 58 (REVIEW R218).
+     */
     private int load(long now) {
-        final long patience = pace.patienceMs();
+        final long patience = patienceMs();
         int n = 0;
         for (Map.Entry<String, Long> e : startedAt.entrySet()) {
             if (heavyInFlight.contains(e.getKey())) n += CheckPace.HEAVY;
             else if (now - e.getValue() < patience) n++;
         }
         return n;
+    }
+
+    private long patienceMs() {
+        return Math.min(pace.patienceMs(), LONGEST_MS);
     }
 
     /**
@@ -253,8 +262,8 @@ public final class CheckQueue {
     public long nextLookMs(long now) {
         if (pace == null || queued.isEmpty()) return -1;
         if (!atRest(now)) return lastShownAt + TOGETHER_MS - now;
-        final long patience = pace.patienceMs();
-        if (patience == Long.MAX_VALUE) return -1;
+        if (pace.limit() >= maxInFlight) return -1;
+        final long patience = patienceMs();
         long next = -1;
         for (Map.Entry<String, Long> e : startedAt.entrySet()) {
             final long left = heavyInFlight.contains(e.getKey()) ? 0 : e.getValue() + patience - now;

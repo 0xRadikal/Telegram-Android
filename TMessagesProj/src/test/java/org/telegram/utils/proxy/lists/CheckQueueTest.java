@@ -438,7 +438,7 @@ public class CheckQueueTest {
         for (int i = 0; i < 8; i++) q.finished("p" + i, 6_500, true);   // slow: four at once
         assertEquals(4, q.dispatch(6_500).size());                       // p8 to p11
         ask(q, 20, 30);
-        assertEquals("no answer at this pace yet: every one counts, however long", -1, q.nextLookMs(12_000));
+        assertEquals("no answer at this pace yet: every one counts for as long as it can take", 6_500, q.nextLookMs(12_000));
         q.finished("p8", 11_500, true);                                   // answers take 5 s: 7.5 s is too long
         assertEquals(1, q.dispatch(11_500).size());                      // p20
         assertEquals("p9, p10 and p11 stop counting 7.5 s after their start", 2_500, q.nextLookMs(11_500));
@@ -448,6 +448,24 @@ public class CheckQueueTest {
         assertEquals(5_000, q.nextLookMs(14_000));                       // p20
         q.cancel(CheckQueue.Priority.SWEEP);
         assertEquals("nothing waits", -1, q.nextLookMs(14_000));
+    }
+
+    @Test public void aWebCheckHoldsNobodyUpForLongerThanOthersTake() { // REVIEW R218: it may take thirty, and nobody has answered yet
+        CheckPace pace = new CheckPace(8);
+        CheckQueue q = new CheckQueue(8, 4, pace);
+        ask(q, 0, 7);
+        q.dispatch(0);
+        for (int i = 0; i < 7; i++) q.finished("p" + i, 10_000, false);  // silence: two at once from now on
+        assertEquals(2, pace.limit());
+        q.request("web", true, CheckQueue.Priority.SWEEP, NOW, 0, true);
+        assertEquals(Collections.singletonList("web"), q.dispatch(10_000));
+        q.request("tls", false, true, CheckQueue.Priority.SWEEP, NOW, 0, 0L);
+        q.request("plain", false, CheckQueue.Priority.SWEEP, NOW, 0, true);
+        assertEquals("one place is left, and the next one needs two", Collections.emptyList(), q.dispatch(13_000));
+        assertEquals("it is looked at again when the WEB check stops counting", 9_000, q.nextLookMs(13_000));
+        assertEquals(Collections.emptyList(), q.dispatch(21_999));
+        assertEquals(Collections.singletonList("tls"), q.dispatch(22_000));
+        assertEquals(2, q.runningCount());
     }
 
     @Test public void aFakeTlsCheckCountsAsTwoOnASlowLink() {

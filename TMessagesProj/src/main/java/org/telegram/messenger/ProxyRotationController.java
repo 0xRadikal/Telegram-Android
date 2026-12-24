@@ -469,13 +469,22 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         } else if (answered) {
             failing = !scheduler.lastResultOk(roundProxy);
         } else if (scheduler.isPending(roundProxy)) {
-            if (now - askedAt < verdictWaitMs) {
+            // Its own answer decides, and it has its time from when its check begins: on a slow link, or behind another WEB proxy's
+            // check, it may wait for a place (REVIEW R217: a working proxy was left 12 s after it had been asked for, and 3 s after
+            // its check had begun).
+            final long running = scheduler.runningFor(roundProxy);
+            final long left = Math.max(verdictWaitMs - (now - askedAt), running > 0 ? verdictWaitMs - running : 0);
+            if (left > 0) {
+                AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
+                AndroidUtilities.runOnUIThread(verdictDeadline, left);
                 if (batchesStarted) {
                     askOthers(false);
                 }
-                return; // the current proxy's own answer decides
+                return;
             }
-            failing = askedAgain || !connected(); // no answer in time: down if others answer now, or it is still not connected
+            // No answer in time: down if others answer now, or it is still not connected. A check that has not even begun is no
+            // silence: then only the connection tells.
+            failing = askedAgain && running > 0 || !connected();
         } else {
             failing = false; // no answer at all (the check could not run): nothing tells it is down
         }
