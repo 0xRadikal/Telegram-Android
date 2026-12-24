@@ -236,6 +236,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return; // not in the background; it gets its timeout when the app is back in front
         }
         isCurrentlyChecking = true;
+        confirming = null; // its checks may be dropped when the round ends (R213)
         roundProxy = SharedConfig.currentProxy;
         roundStartedAt = SystemClock.elapsedRealtime();
         roundOn = ApplicationLoader.getAutodownloadNetworkType();
@@ -294,6 +295,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private void endRound(String why) {
         if (isCurrentlyChecking) {
             FileLog.d("proxy lists: auto-switch round ended: " + why);
+            ProxyCheckScheduler.getInstance().failoverNeedsNoMore(null);
         }
         AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
         AndroidUtilities.cancelRunOnUIThread(headStartOver);
@@ -432,6 +434,17 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         return ProxyCheckScheduler.getInstance().latestLatency(info, SystemClock.elapsedRealtime() - roundStartedAt + 1);
     }
 
+    private boolean someoneAnswered() {
+        if (failoverBatch < failoverBatches.size()) {
+            for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
+                if (answeredInRound(info) > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private void switchToAvailable() {
         if (!isCurrentlyChecking) {
             return;
@@ -445,6 +458,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return;
         }
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+        if (someoneAnswered()) {
+            scheduler.failoverNeedsNoMore(roundProxy); // no other candidate is started (REVIEW R213)
+        }
         final long now = SystemClock.elapsedRealtime();
         final boolean answered = scheduler.resultCount(roundProxy) > verdictCount;
         final boolean failing;

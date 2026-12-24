@@ -7,8 +7,10 @@ import static org.junit.Assert.assertTrue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.Test;
 
@@ -362,6 +364,54 @@ public class CheckQueueTest {
         for (int i = 0; i < 6; i++) q.finished("p" + (12 + i), 10_400, false);
         assertEquals("the rest of failover's; the sweep waits until fewer than eight run in all", 3, q.dispatch(10_400).size());
         assertEquals(9, q.runningCount());
+    }
+
+    private static void failover(CheckQueue q, int from, int to) {
+        for (int i = from; i < to; i++) q.request("f" + i, false, CheckQueue.Priority.FAILOVER, NOW, 0, true);
+    }
+
+    @Test public void whatFailoverNeedsNoMoreIsDropped() { // REVIEW R213
+        CheckQueue q = new CheckQueue(8, 4);
+        q.request("rows", false, CheckQueue.Priority.VISIBLE, NOW, 0, true);
+        failover(q, 0, 16);
+        assertEquals(12, q.dispatch().size());
+        q.request("f15", false, CheckQueue.Priority.USER, NOW, 0, true);
+        q.request("f14", false, CheckQueue.Priority.SWEEP, NOW, 0, true);
+        q.request("mine", false, CheckQueue.Priority.USER, NOW, 0, true);
+        final Map<String, CheckQueue.Priority> others = new HashMap<>();
+        others.put("f3", CheckQueue.Priority.SWEEP);                     // this one runs
+        others.put("f14", CheckQueue.Priority.SWEEP);
+        others.put("f15", CheckQueue.Priority.USER);
+        others.put("rows", CheckQueue.Priority.SWEEP);                   // asked for with another priority
+        assertEquals("those the others want as well", Arrays.asList("f14", "f15"), q.release(CheckQueue.Priority.FAILOVER, others));
+        assertFalse("nobody else has asked for it", q.isQueued("f12"));
+        assertFalse(q.isQueued("f13"));
+        assertEquals("what runs, runs", 12, q.runningCount());
+        for (int i = 0; i < 12; i++) q.finished("f" + i);
+        assertEquals("the others' own priorities hold", Arrays.asList("f15", "mine", "rows", "f14"), q.dispatch());
+    }
+
+    @Test public void whatTheUserAsksForGoesBeforeFailoversLongTail() { // REVIEW R214
+        CheckQueue q = new CheckQueue(8, 4);
+        failover(q, 0, 31);
+        assertEquals(12, q.dispatch().size());
+        q.request("f25", false, CheckQueue.Priority.USER, NOW, 0, true); // one of the candidates
+        q.request("mine", false, CheckQueue.Priority.USER, NOW, 0, true); // and one that is not
+        q.request("row", false, CheckQueue.Priority.VISIBLE, NOW, 0, true);
+        q.request("f28", false, CheckQueue.Priority.VISIBLE, NOW, 0, true); // a candidate that is on screen: no reason to go first
+        for (int i = 0; i < 3; i++) q.finished("f" + i);
+        assertEquals(Arrays.asList("f25", "mine", "f12"), q.dispatch());
+        assertEquals("still failover's: its failure is not stored", CheckQueue.Priority.FAILOVER, q.runningPriority("f25"));
+        for (int i = 3; i < 11; i++) q.finished("f" + i);
+        assertEquals(8, q.dispatch().size());                            // f13 to f20, and nine are left
+        q.request("mine2", false, CheckQueue.Priority.USER, NOW, 0, true);
+        q.finished("f11");
+        assertEquals("nine are more than its best eight", Collections.singletonList("mine2"), q.dispatch());
+        q.finished("f12");
+        assertEquals(Collections.singletonList("f21"), q.dispatch());
+        q.request("mine3", false, CheckQueue.Priority.USER, NOW, 0, true);
+        q.finished("f13");
+        assertEquals("eight or fewer go first", Collections.singletonList("f22"), q.dispatch());
     }
 
     @Test public void onALinkNotKnownToBeQuickRowsOnScreenWait() { // REVIEW R208

@@ -141,6 +141,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     }
 
     private final Map<String, Retry> retries = new HashMap<>();
+    /**
+     * Who but auto-switch asked for a check that is queued or runs, with their highest priority. When auto-switch has asked for
+     * it as well, a failure is its own, not stored and with no second try; for the others it is a first failure like any
+     * other (REVIEW R212: a Test All met auto-switch's candidates in an outage, and they said Unavailable for minutes after it).
+     */
+    private final Map<String, CheckQueue.Priority> othersAsked = new HashMap<>();
     /** Ids whose running or queued check is the second try. */
     private final Set<String> secondTries = new HashSet<>();
     /**
@@ -499,6 +505,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             }
             if (priority == CheckQueue.Priority.FAILOVER) {
                 secondTries.add(id); // failover needs it now: the second try goes at once, with failover's priority
+                othersAsked.put(id, waiting.priority); // and if it fails, the others' is still to come (R212)
             } // else the user asks again after its failure was shown: from the start
         }
         final long now = System.currentTimeMillis();
@@ -547,7 +554,14 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             final boolean dead = ProxyHealth.lastCheckFailed(meta);
             queue.known(id, meta != null && meta.lastCheckAt > 0 && !dead, dead);
         }
-        return queue.request(id, type == ProxySettings.Type.WEB, fakeTls, priority, now, lastCheckAt, maxAge);
+        final boolean queued = queue.request(id, type == ProxySettings.Type.WEB, fakeTls, priority, now, lastCheckAt, maxAge);
+        if (queued && priority != CheckQueue.Priority.FAILOVER) {
+            final CheckQueue.Priority before = othersAsked.get(id);
+            if (before == null || priority.ordinal() < before.ordinal()) {
+                othersAsked.put(id, priority);
+            }
+        }
+        return queued;
     }
 
     /**
@@ -743,18 +757,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         queue.cancel(CheckQueue.Priority.USER);
         queue.cancel(CheckQueue.Priority.VISIBLE);
         queue.cancel(CheckQueue.Priority.SWEEP);
-        for (Iterator<Map.Entry<String, List<SharedConfig.ProxyInfo>>> it = pending.entrySet().iterator(); it.hasNext(); ) {
-            final Map.Entry<String, List<SharedConfig.ProxyInfo>> e = it.next();
-            if (!queue.isQueued(e.getKey()) && !queue.isRunning(e.getKey())) {
-                for (SharedConfig.ProxyInfo info : e.getValue()) {
-                    info.checking = false; // dropped before it started
-                }
-                secondTries.remove(e.getKey());
-                answerWaiters.remove(e.getKey()); // the screen that waited for it is gone
-                checkNowPending.remove(e.getKey());
-                it.remove();
-            }
-        }
+        forgetDropped();
+        othersAsked.clear();
         // Second tries that never got their chance: nothing is stored, the rows show what they showed before.
         answerWaiters.keySet().removeAll(retries.keySet());
         checkNowPending.removeAll(retries.keySet());
@@ -766,6 +770,40 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         retries.clear();
         AndroidUtilities.cancelRunOnUIThread(retryPoll);
         retryPollAt = 0;
+    }
+
+    /** What was dropped from the queue before it started: nothing is stored, its rows show what they showed before. */
+    private void forgetDropped() {
+        for (Iterator<Map.Entry<String, List<SharedConfig.ProxyInfo>>> it = pending.entrySet().iterator(); it.hasNext(); ) {
+            final Map.Entry<String, List<SharedConfig.ProxyInfo>> e = it.next();
+            if (!queue.isQueued(e.getKey()) && !queue.isRunning(e.getKey())) {
+                for (SharedConfig.ProxyInfo info : e.getValue()) {
+                    info.checking = false;
+                }
+                secondTries.remove(e.getKey());
+                answerWaiters.remove(e.getKey()); // the screen that waited for it is gone
+                checkNowPending.remove(e.getKey());
+                it.remove();
+            }
+        }
+    }
+
+    /**
+     * Auto-switch has its answer (REVIEW R213): what it asked for and has not started is dropped, or left to the others who
+     * have asked for it. Where most proxies are dead it asks for all of them in the end; one answered, and the other 87 were
+     * checked all the same, twelve at once, for more than a minute, before anything the user asked for.
+     * @param but the proxy whose own check still decides, or null
+     */
+    public void failoverNeedsNoMore(SharedConfig.ProxyInfo but) {
+        final Map<String, CheckQueue.Priority> others = new HashMap<>(othersAsked);
+        if (but != null) {
+            others.put(ProxyListsStore.identity(but.settings), CheckQueue.Priority.FAILOVER);
+        }
+        // Of those left, a second try that auto-switch took while it waited for the network is a first one again: there may
+        // still be none, and then its failure is no verdict.
+        secondTries.removeAll(queue.release(CheckQueue.Priority.FAILOVER, others));
+        forgetDropped();
+        tellScreens();
     }
 
     /**
@@ -936,6 +974,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // whoever waits for it (ProxyRotationController) that there is no answer.
             pending.remove(id);
             secondTries.remove(id);
+            othersAsked.remove(id);
             queue.finished(id);
             answered(id, -1);
             if (infos != null) {
@@ -977,7 +1016,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             maybeOutage.remove(id); // it answered, was refused, or was silent while the network was seen working
         }
         // Failover may have asked for it while it ran for a screen: then its answer is failover's, with no second try.
-        final CheckQueue.Priority priority = queue.runningPriority(id);
+        final CheckQueue.Priority priority = queue.runningPriority(id), others = othersAsked.remove(id);
         final boolean secondTry = secondTries.remove(id);
         if (time == -1) {
             failedInARow++;
@@ -1009,6 +1048,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // row shows the failure and auto-switch decides on it, but it is not stored against the proxy (round 12).
             FileLog.d("proxy lists: check " + tag(id) + " failed (auto-switch, not stored)");
             failedUnstored(id);
+            if (others != null && !knownToFail(id) && infos != null && !infos.isEmpty()) {
+                final Retry r = new Retry(end, others, infos);
+                r.shown = true;
+                retries.put(id, r);
+                scheduleRetryPoll(RETRY_DELAY_MS);
+            }
             apply(infos, -1);
             answered(id, -1);
         } else {
@@ -1314,6 +1359,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         tokens.remove(id);
         runningSince.remove(id);
         secondTries.remove(id);
+        othersAsked.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         queue.finished(id);
         FileLog.d("proxy lists: no answer to a proxy check within " + WATCHDOG_MS + " ms");

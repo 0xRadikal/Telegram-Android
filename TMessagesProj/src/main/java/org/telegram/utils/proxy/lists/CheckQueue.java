@@ -16,7 +16,8 @@ import java.util.Set;
  *   <li>Priorities: failover first, then the user's own "Check Now", then rows the user can see, then background sweeps.
  *   Inside a priority FIFO, but for what the screens ask for: the list in front of the user goes first
  *   ({@link #setInFront}), of the rows those that came on screen last ({@link #shown}), and proxies known to be dead last
- *   ({@link #known}).</li>
+ *   ({@link #known}). And where failover's best candidates are dead and it asks for all others, "Check Now" goes before
+ *   those ({@link #longTail}).</li>
  *   <li>At most 4 checks at once ({@link #MAX_IN_FLIGHT}: tgnet runs 4 proxy connections and queues the rest itself),
  *   or 8 with tgnet's MTProto engine ({@link #MAX_IN_FLIGHT_ENGINE}), where every check is its own session. With the
  *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
@@ -61,6 +62,7 @@ public final class CheckQueue {
         final boolean web;
         final boolean heavy;
         Priority priority;
+        boolean byUser; // "Check Now", whoever else has asked for it as well
         long shownAt;
 
         Item(String id, boolean web, boolean heavy, Priority priority) {
@@ -147,10 +149,13 @@ public final class CheckQueue {
         Item existing = queued.get(id);
         if (existing != null) {
             if (priority.ordinal() < existing.priority.ordinal()) existing.priority = priority;
+            existing.byUser |= priority == Priority.USER;
             return true;
         }
         if (maxAgeMs > 0 && isFresh(now, lastCheckAt, maxAgeMs)) return false;
-        queued.put(id, new Item(id, web, heavy, priority));
+        final Item item = new Item(id, web, heavy, priority);
+        item.byUser = priority == Priority.USER;
+        queued.put(id, item);
         return true;
     }
 
@@ -173,10 +178,11 @@ public final class CheckQueue {
     public List<String> dispatch(long now) {
         List<String> start = new ArrayList<>();
         while (true) {
+            final boolean longTail = longTail();
             Item next = null;
             for (Item item : queued.values()) {
                 if (item.web && !webInFlight.isEmpty()) continue;           // WEB: one at a time
-                if (next == null || better(item, next)) next = item;
+                if (next == null || better(item, next, longTail)) next = item;
             }
             if (next == null) break;
             final boolean urgent = next.priority == Priority.FAILOVER || next.priority == Priority.USER;
@@ -190,6 +196,17 @@ public final class CheckQueue {
             start.add(next.id);
         }
         return start;
+    }
+
+    /**
+     * Failover goes first with its best candidates, eight at a time. If these are dead, it asks for all others, by the dozen.
+     * What the user asks for goes before those (REVIEW R214): in a list with ninety-nine dead ones a "Check Now" was
+     * answered after 88 s.
+     */
+    private boolean longTail() {
+        int n = 0;
+        for (Item item : queued.values()) if (item.priority == Priority.FAILOVER) n++;
+        return n > Limits.FAILOVER_TOP_N;
     }
 
     private boolean mayStart(Item next, boolean urgent, long now) {
@@ -287,7 +304,8 @@ public final class CheckQueue {
      * Higher priority first. Inside what the screens ask for: the list in front of the user first, then the rows that came
      * on screen last, then those not known to be dead. Then non-WEB before WEB; otherwise keep request order.
      */
-    private boolean better(Item a, Item b) {
+    private boolean better(Item a, Item b, boolean longTail) {
+        if (longTail && a.byUser != b.byUser) return a.byUser;
         if (a.priority != b.priority) return a.priority.ordinal() < b.priority.ordinal();
         if (a.priority == Priority.VISIBLE || a.priority == Priority.SWEEP) {
             final boolean front = isInFront(a.id);
@@ -332,6 +350,28 @@ public final class CheckQueue {
         for (Iterator<Item> it = queued.values().iterator(); it.hasNext(); ) {
             if (it.next().priority == priority) it.remove();
         }
+    }
+
+    /**
+     * Who asked with this priority needs the answers no longer, as auto-switch when it has decided (REVIEW R213). Its requests
+     * that have not started fall back to what others have asked for them with, or are dropped.
+     * @param others id to the highest priority anybody else has asked with
+     * @return the ids that have fallen back
+     */
+    public List<String> release(Priority priority, Map<String, Priority> others) {
+        final List<String> kept = new ArrayList<>();
+        for (Iterator<Item> it = queued.values().iterator(); it.hasNext(); ) {
+            final Item item = it.next();
+            if (item.priority != priority) continue;
+            final Priority other = others.get(item.id);
+            if (other == null) {
+                it.remove();
+            } else {
+                item.priority = other;
+                kept.add(item.id);
+            }
+        }
+        return kept;
     }
 
     public boolean isQueued(String id) { return queued.containsKey(id); }
