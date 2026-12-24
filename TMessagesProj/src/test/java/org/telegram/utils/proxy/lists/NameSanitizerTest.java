@@ -25,6 +25,24 @@ public class NameSanitizerTest {
         assertNull(NameSanitizer.sanitize(null, 64));
     }
 
+    @Test public void lineSeparatorsAndHalvesOfCharactersGo() { // REVIEW R220
+        assertEquals("FastTap here", NameSanitizer.sanitize("Fast\u2028Tap\u2029 here", 64));
+        assertEquals("Nice", NameSanitizer.sanitize("Nice \ud83d", 64));
+        assertEquals("ab", NameSanitizer.sanitize("a\udc00b", 64));
+        assertEquals("\ud83d\ude80 ok", NameSanitizer.sanitize("\ud83d\ude80 ok", 64)); // a whole one stays
+    }
+
+    @Test public void aNameThatShowsNothingIsNone() { // REVIEW R220
+        for (String s : new String[] {"\u200c", "\u200b\u200e", "\ufeff \u2060", "\u00ad", "\u061c", "\u3164", "\uffa0", "\u115f\u1160", "\u2800", "\u034f", "\ufe0f"}) {
+            assertNull("U+" + Integer.toHexString(s.codePointAt(0)), NameSanitizer.sanitize(s, 64));
+        }
+        StringBuilder far = new StringBuilder();
+        for (int i = 0; i < 64; i++) far.append('\u3164');
+        assertNull("what is visible is cut off", NameSanitizer.sanitize(far + "x", 64));
+        assertEquals("\u3164x", NameSanitizer.sanitize("\u3164x", 64));
+        assertEquals("\u2764\ufe0f", NameSanitizer.sanitize("\u2764\ufe0f", 64));
+    }
+
     @Test public void truncationDoesNotSplitAFlag() {
         String de = "🇩🇪";                                    // 🇩🇪 = 2 code points
         // 3 code points allowed: "x" + flag fits exactly.
