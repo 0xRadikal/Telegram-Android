@@ -32,6 +32,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -1556,6 +1557,72 @@ public final class ProxyListsController {
         ProxyListsStore.reconcile();
         SharedConfig.saveProxyList();
         notifyUpdated(listId);
+    }
+
+    /**
+     * Telegram's proxy form has changed this proxy in place, and saves all of them right after this call. For the lists it is
+     * another one now. Until REVIEW R228 the user's proxy lost its name, its pin and its place with that, it was gone from My
+     * Proxies if a list had the same one, and a list that had the old one as well lost it. Now it stays what it was: in My
+     * Proxies, and in the lists of the user's own. A list with a source keeps the old one, as the source has it.
+     */
+    public static void onProxyEdited(SharedConfig.ProxyInfo info, ProxySettings before) {
+        final String was = ProxyListsStore.identity(before), is = ProxyListsStore.identity(info.settings);
+        if (was.equals(is)) {
+            return;
+        }
+        final ListsState s = ProxyListsStore.get();
+        final ListsState.ProxyMeta old = s.proxies.get(was);
+        final boolean dropped = old != null && old.removedFromList; // its list has it no more: it was only kept for the user
+        boolean listHasIt = false;
+        for (Iterator<ListsState.Membership> it = s.memberships.iterator(); it.hasNext(); ) {
+            final ListsState.Membership m = it.next();
+            if (!m.proxyId.equals(was)) {
+                continue;
+            }
+            final ListsState.ListInfo l = s.list(m.listId);
+            final boolean hasSource = l != null && "url".equals(l.sourceType);
+            if (!hasSource) {
+                m.proxyId = is; // if it is there twice now, reconcile() keeps one
+            } else if (dropped) {
+                it.remove();
+            } else {
+                listHasIt = true;
+            }
+        }
+        if (old != null) {
+            final ListsState.ProxyMeta now = ProxyListsStore.meta(is, true);
+            now.pinned |= old.pinned;
+            if (!TextUtils.isEmpty(old.customName)) {
+                now.customName = old.customName;
+            }
+            old.pinned = false;
+            old.customName = null;
+        }
+        // One object for each: the screens know a proxy by it, and the one in use, too.
+        boolean inUseAlready = false;
+        for (int i = SharedConfig.proxyList.size() - 1; i >= 0; i--) {
+            final SharedConfig.ProxyInfo other = SharedConfig.proxyList.get(i);
+            if (other != info && is.equals(ProxyListsStore.identity(other.settings))) {
+                if (other == SharedConfig.currentProxy) {
+                    inUseAlready = true;
+                } else {
+                    SharedConfig.proxyList.remove(i);
+                }
+            }
+        }
+        if (listHasIt && !ProxyListsStore.proxiesById().containsKey(was)) {
+            final SharedConfig.ProxyInfo own = new SharedConfig.ProxyInfo(before);
+            SharedConfig.proxyList.add(SharedConfig.proxyList.indexOf(info) + 1, own);
+            ProxyListsStore.restoreResult(own);
+        }
+        if (inUseAlready) {
+            SharedConfig.proxyList.remove(info);
+        } else {
+            info.checking = info.available = false; // that was the old one's result
+            info.ping = info.availableCheckTime = 0;
+            ProxyListsStore.restoreResult(info);
+        }
+        AndroidUtilities.runOnUIThread(() -> notifyUpdated(null)); // once they are saved
     }
 
     /** What "Delete" took away, to put it back with Undo (round 12). */

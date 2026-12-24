@@ -84,6 +84,12 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private static final int ASK_AGAIN = 2;
     /** The others are asked if none has answered this long after those: they may share the fate of the proxy in use. */
     private static final long ASK_OTHERS_MS = 2_000;
+    /**
+     * The verdict on the proxy in use counts for this long (REVIEW R230). Where a long list was dead, the round found another one
+     * after half a minute or more, and left a proxy that had been working again for most of that time. To ask it again costs 5 s, and
+     * nothing where another list helps out: there the verdict is 4 s old.
+     */
+    private static final long OLD_VERDICT_MS = 15_000L;
     private static final long TROUBLE_WINDOW_MS = 3 * 60_000L;
     private static final int TROUBLE_LIMIT = 3;
     private static final long UNSTABLE_SWITCH_GAP_MS = 10 * 60_000L;
@@ -577,7 +583,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         // On a very slow link the engine's 10 s are no verdict either (REVIEW R211: on GPRS, where the best of the others took
         // 5.7 s, a proxy that worked was left after one check, in the middle of a Test All).
         final boolean tooSoon = scheduler.runsOnEngine() && 4 * bestPing > CHECK_MS;
-        if (answered && !unstableRound && !askedAgain && (scheduler.mayHaveFailedInAnOutage(roundProxy) || tooSoon)) {
+        final boolean longAgo = now - roundProxy.availableCheckTime >= OLD_VERDICT_MS;
+        if (answered && !unstableRound && !askedAgain && (scheduler.mayHaveFailedInAnOutage(roundProxy) || tooSoon || longAgo)) {
             askedAgain = true;
             final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(roundProxy.settings), false);
             final long usual = Math.max(bestPing, meta == null ? 0 : meta.lastGoodLatencyMs);

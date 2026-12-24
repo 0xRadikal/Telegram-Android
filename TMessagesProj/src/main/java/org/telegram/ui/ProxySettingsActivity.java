@@ -51,6 +51,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.SvgHelper;
@@ -222,6 +223,7 @@ public class ProxySettingsActivity extends BaseFragment {
                         return;
                     }
 
+                    final ProxySettings before = currentProxyInfo.settings;
                     currentProxyInfo.settings = ProxySettings.builder()
                         .setType(currentType)
                         .setAddress(inputFields[FIELD_IP].getText().toString())
@@ -235,12 +237,13 @@ public class ProxySettingsActivity extends BaseFragment {
                     SharedPreferences.Editor editor = preferences.edit();
                     boolean enabled;
                     if (addingNewProxy) {
-                        SharedConfig.addProxy(currentProxyInfo);
-                        SharedConfig.currentProxy = currentProxyInfo;
+                        // The one that is there already, if any: a list may have it, and the screens know the proxy in use by its object.
+                        SharedConfig.currentProxy = currentProxyInfo = SharedConfig.addProxy(currentProxyInfo);
                         editor.putBoolean("proxy_enabled", true);
                         enabled = true;
                     } else {
                         enabled = preferences.getBoolean("proxy_enabled", false);
+                        ProxyListsController.onProxyEdited(currentProxyInfo, before); // Proxy Lists: it keeps its name, its pin and its place
                         SharedConfig.saveProxyList();
                     }
                     if (addingNewProxy || SharedConfig.currentProxy == currentProxyInfo) {
