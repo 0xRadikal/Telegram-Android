@@ -63,14 +63,17 @@ public final class ProxyListsStore {
      */
     private static void restoreResults() {
         for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
-            restoreResult(SharedConfig.proxyList.get(i));
+            final SharedConfig.ProxyInfo info = SharedConfig.proxyList.get(i);
+            if (!info.checking) {
+                restoreResult(info);
+            }
         }
     }
 
-    /** One proxy's last check, onto what its row shows. */
+    /** One proxy's last check, onto what its row shows; also while it waits for another one, which may be dropped. */
     static void restoreResult(SharedConfig.ProxyInfo info) {
         final ListsState.ProxyMeta meta = state.proxies.get(identity(info.settings));
-        if (info.checking || meta == null || meta.lastCheckAt <= 0) {
+        if (meta == null || meta.lastCheckAt <= 0) {
             return;
         }
         final boolean ok = meta.lastOkAt == meta.lastCheckAt && meta.lastGoodLatencyMs > 0;
