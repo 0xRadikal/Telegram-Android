@@ -120,6 +120,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long foundNothingAt = NEVER;  // the last round went through every candidate, and nobody answered (R194)
     private int foundNothingOn;           // the kind of network (Wi-Fi, mobile data) that round began on
     private int roundOn;                  // and the round that runs
+    private long vainAt = NEVER;          // when the last round in vain ended, also if somebody has answered since
+    private boolean roundOnAnswer;        // somebody had, before this round began: the network works
+    private boolean noneAnswers;          // and that round was in vain, too: whoever answers now, it is no candidate (R221)
     private int nextCandidate;            // whose turn it is, while a round asks only a few
     private final Set<SharedConfig.ProxyInfo> askedInVain = new HashSet<>(); // the candidates since then: others are new
     private long connectedAt = NEVER;
@@ -239,6 +242,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         confirming = null; // its checks may be dropped when the round ends (R213)
         roundProxy = SharedConfig.currentProxy;
         roundStartedAt = SystemClock.elapsedRealtime();
+        roundOnAnswer = vainAt > heldAt && ProxyCheckScheduler.getInstance().lastAnswerAt() > vainAt;
         roundOn = ApplicationLoader.getAutodownloadNetworkType();
         askedAgain = false;
         batchesStarted = false;
@@ -308,7 +312,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
 
     private void foundNothing() {
         endRound("no working proxy");
-        foundNothingAt = SystemClock.elapsedRealtime();
+        foundNothingAt = vainAt = SystemClock.elapsedRealtime();
+        noneAnswers |= roundOnAnswer;
         foundNothingOn = roundOn; // the network may have changed meanwhile: then the next round asks all of them there
         for (List<SharedConfig.ProxyInfo> batch : failoverBatches) {
             askedInVain.addAll(batch);
@@ -318,6 +323,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
 
     private void somethingAnswers() {
         foundNothingAt = NEVER;
+        noneAnswers = false;
         nextCandidate = 0;
         askedInVain.clear();
     }
@@ -350,10 +356,25 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         return left;
     }
 
-    /** Nobody answered in the last round, nothing has shown since that a network works, and it is the same kind of network. */
+    /**
+     * Nobody answered in the last round, and it would be no other now: the network is of the same kind, and nothing has shown
+     * since that it works. Or a second round has been in vain since somebody answered, and no candidate has. (REVIEW R221: one
+     * that is no candidate, as its list's "Use for auto-switch" is off, answers whenever it is asked whether the network works,
+     * and each time the next round began at once: a check every five seconds, for as long as every candidate was dead.)
+     */
     private boolean nothingWorks() {
-        return foundNothingAt > heldAt && foundNothingAt > ProxyCheckScheduler.getInstance().lastAnswerAt()
-                && foundNothingOn == ApplicationLoader.getAutodownloadNetworkType();
+        return foundNothingAt > heldAt && foundNothingOn == ApplicationLoader.getAutodownloadNetworkType()
+                && (foundNothingAt > ProxyCheckScheduler.getInstance().lastAnswerAt() || noneAnswers && !oneOfThemAnswered());
+    }
+
+    private boolean oneOfThemAnswered() {
+        final long since = SystemClock.elapsedRealtime() - foundNothingAt + 1;
+        for (SharedConfig.ProxyInfo info : askedInVain) {
+            if (info.available && ProxyCheckScheduler.getInstance().latestLatency(info, since) > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** After a whole round in vain, the later ones ask the new candidates, or else FAILOVER_TOP_N of them, in turn (R194). */
@@ -379,11 +400,27 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private void startFailoverBatch() {
         batchesStarted = true;
         if (failoverBatch >= failoverBatches.size()) {
+            // A later round asks only a few. Another candidate may have answered meanwhile, the user or a second try (REVIEW R221).
+            for (List<SharedConfig.ProxyInfo> batch : ProxyListsController.failoverBatches()) {
+                for (SharedConfig.ProxyInfo info : batch) {
+                    if (answeredInRound(info) > 0) {
+                        failoverBatches.add(new ArrayList<>(Collections.singletonList(info)));
+                        switchToAvailable();
+                        return;
+                    }
+                }
+            }
             foundNothing();
             return;
         }
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
         batchStartedAt = SystemClock.elapsedRealtime();
+        // Asked by others, a candidate has answered in this round: it is taken, not asked again (REVIEW R224). But while the proxy
+        // in use has yet to answer, it is: that shows whether the network works meanwhile.
+        if ((unstableRound || !scheduler.isPending(roundProxy)) && someoneAnswered()) {
+            switchToAvailable();
+            return;
+        }
         final Set<SharedConfig.ProxyInfo> there = new HashSet<>(SharedConfig.proxyList);
         int good = 0;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
@@ -695,6 +732,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         } else if (id == NotificationCenter.proxyListsUpdated) {
             armIfDown(); // there may be somewhere to go now
             lookAtNewOnes();
+            if (isCurrentlyChecking && batchesStarted) {
+                switchToAvailable(); // it may wait for one that has just been deleted (REVIEW R222)
+            }
         } else if (id == NotificationCenter.proxySettingsChanged) {
             if (!switching) {
                 lastUserChoiceAt = SystemClock.elapsedRealtime(); // the user's own choice is kept a while (R142)

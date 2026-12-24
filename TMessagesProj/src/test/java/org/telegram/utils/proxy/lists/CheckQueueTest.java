@@ -540,6 +540,20 @@ public class CheckQueueTest {
         assertEquals(7, pace.limit());
     }
 
+    @Test public void aProxyThatIsGoneIsDropped() { // REVIEW R222
+        CheckQueue q = new CheckQueue(1);
+        ask(q, 0, 3);
+        assertEquals(java.util.Collections.singletonList("p0"), q.dispatch(0));
+        q.drop("p1");
+        q.drop("p0");                     // it runs: that check goes on
+        q.drop("nobody");
+        assertFalse(q.isQueued("p1"));
+        assertTrue(q.isRunning("p0"));
+        assertEquals(1, q.queuedCount());
+        q.finished("p0", 1_000, true);
+        assertEquals(java.util.Collections.singletonList("p2"), q.dispatch(1_000));
+    }
+
     @Test public void withoutAPaceNothingChanges() {
         CheckQueue q = new CheckQueue(CheckQueue.MAX_IN_FLIGHT);
         ask(q, 0, 9);

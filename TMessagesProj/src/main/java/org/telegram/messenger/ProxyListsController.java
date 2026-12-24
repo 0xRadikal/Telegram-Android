@@ -1563,6 +1563,7 @@ public final class ProxyListsController {
         final SharedConfig.ProxyInfo info;
         final int index;                                   // its place in SharedConfig.proxyList
         final String id;
+        final long at = System.currentTimeMillis();
         final List<ListsState.Membership> memberships = new ArrayList<>();
         final List<String> blockedIn = new ArrayList<>();  // lists that now keep it out of their updates
         ListsState.ProxyMeta meta;
@@ -1656,20 +1657,33 @@ public final class ProxyListsController {
         }
     }
 
-    /** Undo of {@link #deleteProxies}: each comes back to its place (the last deleted first). */
+    /**
+     * Undo of {@link #deleteProxies}: each comes back to its place (the last deleted first). A list's update may have come in
+     * between. If it has brought the proxy back, as a new one, that one gets the last result, the name and the pin (REVIEW R223).
+     * If it no longer had the proxy, the next update must see that: it goes through the whole list, also one that has not changed
+     * since (R225: the source's "not modified" kept such a proxy in the list for ever).
+     */
     public static void undoDeletes(List<Deleted> deleted) {
         if (deleted == null || deleted.isEmpty()) {
             return;
         }
         final ListsState s = ProxyListsStore.get();
+        final Map<String, SharedConfig.ProxyInfo> byId = ProxyListsStore.proxiesById();
         for (int i = deleted.size() - 1; i >= 0; i--) {
             final Deleted d = deleted.get(i);
-            if (!ProxyListsStore.proxiesById().containsKey(d.id)) {
+            final SharedConfig.ProxyInfo there = byId.get(d.id);
+            if (there == null) {
                 SharedConfig.proxyList.add(Math.min(d.index, SharedConfig.proxyList.size()), d.info);
+                byId.put(d.id, d.info);
             }
             for (ListsState.Membership m : d.memberships) {
-                if (s.list(m.listId) != null && ProxyListsStore.membership(m.proxyId, m.listId) == null) {
+                final ListsState.ListInfo l = s.list(m.listId);
+                if (l != null && ProxyListsStore.membership(m.proxyId, m.listId) == null) {
                     s.memberships.add(m);
+                    if (l.lastUpdatedAt >= d.at) {
+                        l.etag = null;
+                        l.lastModified = null;
+                    }
                 }
             }
             for (String listId : d.blockedIn) {
@@ -1678,8 +1692,17 @@ public final class ProxyListsController {
                     l.deleted.remove(d.id);
                 }
             }
-            if (d.meta != null && !s.proxies.containsKey(d.id)) {
+            final ListsState.ProxyMeta now = s.proxies.get(d.id);
+            if (d.meta != null && now == null) {
                 s.proxies.put(d.id, d.meta);
+                if (there != null) {
+                    ProxyListsStore.restoreResult(there);
+                }
+            } else if (d.meta != null) { // it has been checked since: that result is the last one
+                now.pinned |= d.meta.pinned;
+                if (TextUtils.isEmpty(now.customName)) {
+                    now.customName = d.meta.customName;
+                }
             }
         }
         SharedConfig.saveProxyList();
