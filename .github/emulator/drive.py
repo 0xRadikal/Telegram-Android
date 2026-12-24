@@ -301,10 +301,14 @@ def view(link):
 # ---------------------------------------------------------------- app state
 
 def read_prefs():
-    """(device ms, mainconfig.xml text) read in one shell call."""
-    ms, xml = shell_timed(f'run-as {PKG} cat shared_prefs/mainconfig.xml', timeout=60)
-    if '<map' not in xml:
-        log('mainconfig.xml not readable:', xml.strip()[:200])
+    """(device ms, mainconfig.xml text) read in one shell call. A whole file: run 51471563148 read 4095 bytes of one that
+    this driver had just written."""
+    for _ in range(6):
+        ms, xml = shell_timed(f'run-as {PKG} cat shared_prefs/mainconfig.xml', timeout=60)
+        if xml.rstrip().endswith('</map>') or '<map />' in xml:
+            return ms, xml
+        time.sleep(0.7)
+    log('mainconfig.xml not readable:', len(xml), 'characters', xml.strip()[:200])
     return ms, xml
 
 
