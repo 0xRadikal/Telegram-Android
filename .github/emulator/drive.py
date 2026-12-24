@@ -662,7 +662,7 @@ def wait_switch(from_key, t0, timeout_s=180):
     return None, None
 
 
-APP_RX = r'proxy lists: (connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked|nothing answers: a list)'
+APP_RX = r'proxy lists: (is it dead\?|connection to the proxy dropped|the proxy is down|auto-switch|check |kept, still|nothing answers; looked|nothing answers: a list)'
 
 
 def app_events(lc, t0, until=None):
