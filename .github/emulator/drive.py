@@ -6018,12 +6018,14 @@ def last_results(lc, since, until=None):
 
 
 def scenario_changes(state, lc):
-    """REVIEW R222, R223: the user changes the proxies while the app checks them.
+    """REVIEW R222, R223, R228, R229: the user changes the proxies while the app checks them.
     (A) A proxy of the list answers "Check Now", the last one to answer, and the user deletes it. Then every proxy falls
     silent, and Test All: the app asks now and then whether the network works. The deleted one must not be asked for that:
     neither in the app's log nor among the connections the lab sees.
     (B) A proxy with a wrong port in My Proxies: "Checking...". The user opens Telegram's own form and corrects it, and saves
-    while the second try on the wrong port runs. The row must say Available, and still so when that try has failed."""
+    while the second try on the wrong port runs. The row must say Available, and still so when that try has failed. A list has
+    the corrected proxy as well: it must stay in My Proxies, and in the list.
+    (C) The user types in a proxy that the list has already, and is connected through it: its row must say so."""
     r = {}
     if not NETLAB:
         step('changes', ok=False, error='NETLAB is not 1')
@@ -6160,13 +6162,54 @@ def scenario_changes(state, lc):
                     b['later'] = wait_row_status(title2, ('Available',), 1)
                     screenshot('ch-5-later')
                     b['old_one_asked_again'] = len(lc.lines_since(t_save, r'check %s started' % old))
+                    st = dump_state(read_prefs()[1], 'ch-edited')
+                    b['in'] = sorted(l.get('title') or l.get('id') for l in st.get('lists', []) if any(m['id'] == good for m in l['members']))
                     b['app_log'] = [e for e in app_events(lc, t_save) if old in e[1] or check_tag(good) in e[1]][:12]
-                    b['ok'] = bool(b['typed'] and b['second_try_runs'] and b['old_one_asked_again'] == 0 and all(
+                    b['ok'] = bool(b['typed'] and b['second_try_runs'] and b['old_one_asked_again'] == 0 and len(b['in']) == 2 and all(
                         (b[k] or (None,))[0] == 'Available' for k in ('at_once', 'when_the_old_check_has_ended', 'later')))
         netlab('/profile', {'name': 'pass'})
     r['edited'] = b
+    # (C)
+    c = {}
+    st = dump_state(read_prefs()[1], 'ch-type-before')
+    in_use = ':'.join(current_key().split(':')[:2])
+    other = next((g[2] for g in best_working(st) if is_ip.match(g[2].split('|')[1]) and g[2] != good and len(g[2].split('|')[5]) <= 40
+                  and '%s:%s' % tuple(g[2].split('|')[1:3]) != in_use), None)
+    if other:
+        _, host, port, _, _, secret = other.split('|')
+        title = '%s:%s' % (host, port)
+        ensure_proxy_screen()
+        tap_tab('My Proxies')
+        page_to_top()
+        if tap_label('Add Proxy', attempts=2, exact=True) is not None and tap_label('Enter Manually', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            tap_label('MTProto Proxy', attempts=2, exact=True)
+            time.sleep(1)
+            for i, text in enumerate((host, port, secret)):
+                fields = [x for x in ui_nodes() if x['cls'].endswith('EditText')]
+                if len(fields) < 3:
+                    break
+                tap_timed(fields[i])
+                time.sleep(0.6)
+                shell('input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL')
+                type_text(text)
+                time.sleep(0.4)
+            said = [x['text'].strip() for x in ui_nodes() if x['cls'].endswith('EditText')]
+            c['typed'] = said[:3] == [host, port, secret]
+            screenshot('ch-6-typed-in')
+            t = device_ms()
+            tap_label('Save', attempts=2, exact=True)
+            wait_connected(lc, t, timeout=30)
+            time.sleep(2)
+            c['in_use'] = proxy_key(current_proxy(read_prefs()[1])).startswith(title + ':')
+            page_to_top()
+            c['row'] = wait_row_status(title, ('Connected',), 15)
+            c['connected_rows'] = sum(1 for x in ui_nodes() if (x['text'] or '').strip() == 'Connected')
+            screenshot('ch-7-in-use')
+            c['ok'] = bool(c['typed'] and c['in_use'] and (c['row'] or (None,))[0] == 'Connected')
+    r['typed_in'] = c
     r['anr'] = len(APP_ANRS)
-    step('changes', ok=bool(a.get('ok') and b.get('ok') and r['anr'] == 0), **r)
+    step('changes', ok=bool(a.get('ok') and b.get('ok') and c.get('ok') and r['anr'] == 0), **r)
     return dump_state(read_prefs()[1], 'changes-end')
 
 
