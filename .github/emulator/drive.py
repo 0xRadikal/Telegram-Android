@@ -6103,7 +6103,7 @@ def scenario_tunnels(state, lc):
         two['say_unavailable'] = len(wrong(t0))
         netlab('/profile', {'name': 'pass'})
         two['all_right_after_s'] = until_right(t0, 90)
-        time.sleep(max(0, 90 - (two['all_right_after_s'] or 90)))
+        time.sleep(0 if two['all_right_after_s'] is None else max(0, 90 - two['all_right_after_s']))
         two['still_wrong'] = len(wrong(t0))
         now = app_verdicts(dump_state(read_prefs()[1], 'tu-' + name))
         two['stored_as_failed'] = len([i for i in clean if now.get(i, ('gone',))[0] == 'unavailable'])
