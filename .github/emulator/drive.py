@@ -6007,6 +6007,120 @@ def scenario_fallback(state, lc):
     return scenario_weaknet(state, lc, [('quick', {'default': {'action': 'direct'}}), gprs], 'fallback')
 
 
+def last_results(lc, since, until=None):
+    """Each proxy's last result in the app's log: {tag: 'ok' | 'failed'}. A first failure that waits for its second try is none."""
+    out = {}
+    for t, line in lc.lines_since(since, r'proxy lists: check [0-9a-f]+ (ok|failed)'):
+        m = re.search(r'check ([0-9a-f]+) (ok|failed)(.*)', line)
+        if m and 'second try' not in m.group(3) and (until is None or t <= until):
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def scenario_tunnels(state, lc):
+    """REVIEW R212, R215, R216: the phone loses its network while the user looks at the proxy screen. In a tunnel nothing
+    passes: open connections stay open, new ones get no answer. The list's tab is open, after a sweep in which nearly all
+    answered. (1) Auto-switch on, 5 s, and a tunnel of 100 s: auto-switch asks one proxy after the other, and their rows say
+    Unavailable. Seconds after the tunnel until every proxy that had answered says Available again (5 minutes at most).
+    (2) Auto-switch off: Test All, and 2 s later a tunnel of 22 s, a slow station of 6 s, and a tunnel of 22 s. A minute and
+    a half after that: which of the proxies that had answered are stored as failed? (3) The same with Auto-switch on."""
+    r = {}
+    if not NETLAB:
+        step('tunnels', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Raydikalx Top 100'
+    clean = [i for i, v in app_verdicts(dump_state(read_prefs()[1], 'tu-clean')).items() if v[0] == 'available']
+    tags = {check_tag(i): i for i in clean}
+    r['clean_available'] = len(clean)
+
+    def tunnel():
+        netlab('/profile', {'name': 'tunnel', 'default': {'action': 'hang', 'hang_s': HANG_S}})
+        return netlab('/freeze', {}).get('frozen', 0)
+
+    def wrong(since):
+        return sorted(tags[t] for t, x in last_results(lc, since).items() if x == 'failed' and t in tags)
+
+    def until_right(since, seconds):
+        t0 = device_ms()
+        while (device_ms() - t0) / 1000 < seconds:
+            if not wrong(since):
+                return round((device_ms() - t0) / 1000)
+            time.sleep(3)
+        return None
+    # (1)
+    ensure_proxy_screen()
+    r['rotation_on'] = ensure_rotation_on()
+    r['timeout_index'] = set_rotation_timeout_index(0)
+    t_re = device_ms()
+    shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+    c = wait_connected(lc, t_re, timeout=60)
+    r['restarted_connected_ms'] = (c - t_re) if c else None
+    ensure_proxy_screen()
+    tap_tab_scrolling(label)
+    time.sleep(15)
+    one = {}
+    t0 = device_ms()
+    one['frozen'] = tunnel()
+    time.sleep(100)
+    one['rows_in_the_tunnel'] = rows_saying()
+    screenshot('tu-1-tunnel')
+    one['say_unavailable'] = len(wrong(t0))
+    netlab('/profile', {'name': 'pass'})
+    t_out = device_ms()
+    one['all_right_after_s'] = until_right(t0, 300)
+    one['still_wrong'] = len(wrong(t0))
+    c = wait_connected(lc, t_out, timeout=30)
+    one['connected_after_s'] = round((c - t_out) / 1000, 1) if c else None
+    one['rows_then'] = rows_saying()
+    one['checks'] = check_outcomes(lc, t0)
+    one['app_log'] = [e for e in app_events(lc, t0) if not e[1].startswith('check ')][:40]
+    screenshot('tu-1-after')
+    r['one_tunnel'] = one
+    # (2), (3)
+    for name, on in (('off', False), ('on', True)):
+        two = {}
+        ensure_proxy_screen()
+        tap_tab('My Proxies')
+        page_to_top()
+        two['auto_switch'] = ensure_rotation_on() if on else not ensure_rotation_off()
+        tap_tab_scrolling(label)
+        time.sleep(20)
+        tapped, t0 = None, 0
+        for _ in range(7):
+            page_to_top()
+            t0 = device_ms()
+            tapped = tap_label('Test All', attempts=1, exact=True)
+            if tapped is not None:
+                break
+        two['test_all_tapped'] = tapped is not None
+        time.sleep(2)
+        tunnel()
+        time.sleep(22)
+        netlab('/profile', {'name': 'station', 'default': {'action': 'direct', 'delay_ms': 1200}})
+        time.sleep(6)
+        tunnel()
+        time.sleep(22)
+        two['say_unavailable'] = len(wrong(t0))
+        netlab('/profile', {'name': 'pass'})
+        two['all_right_after_s'] = until_right(t0, 90)
+        time.sleep(max(0, 90 - (two['all_right_after_s'] or 90)))
+        two['still_wrong'] = len(wrong(t0))
+        now = app_verdicts(dump_state(read_prefs()[1], 'tu-' + name))
+        two['stored_as_failed'] = len([i for i in clean if now.get(i, ('gone',))[0] == 'unavailable'])
+        two['checks'] = check_outcomes(lc, t0)
+        two['rows_then'] = rows_saying()
+        two['app_log'] = [e for e in app_events(lc, t0) if not e[1].startswith('check ')][:40]
+        screenshot('tu-2-' + name)
+        r['two_tunnels_auto_switch_' + name] = two
+    r['anr'] = len(APP_ANRS)
+    ok = r['anr'] == 0 and one['say_unavailable'] > 0 and one['all_right_after_s'] is not None and one['all_right_after_s'] <= 120 and one['still_wrong'] <= 1
+    for name in ('off', 'on'):
+        two = r['two_tunnels_auto_switch_' + name]
+        ok = ok and two['test_all_tapped'] and two['still_wrong'] <= 1 and two['stored_as_failed'] <= 1  # one may really go down meanwhile
+    step('tunnels', ok=bool(ok), **r)
+    return dump_state(read_prefs()[1], 'tunnels-end')
+
+
 def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
     """Weak, slow and broken networks, every connection of the device through the lab, with the list of 100 and a proxy
     in use. For each network: Test All (how long, and how many answer, against the clean run's sweep), Telegram's
@@ -6397,6 +6511,8 @@ def main():
             state = scenario_weaknet(state, lc)
         if 'fallback' in SCENARIOS:
             state = scenario_fallback(state, lc)
+        if 'tunnels' in SCENARIOS:
+            state = scenario_tunnels(state, lc)
         if 'weakshared' in SCENARIOS:
             state = scenario_weakshared(state, lc)
         if 'mirrors' in SCENARIOS:
