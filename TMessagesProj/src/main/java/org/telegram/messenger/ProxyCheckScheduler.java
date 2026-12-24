@@ -156,6 +156,16 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private int looks;
     private long nextLookAt;
     private int lookTurn;
+    /**
+     * The proxy whose quick answer was the last to prove the link (CheckPace), and whether it has been asked for another one:
+     * when several that had worked are silent, they have been blocked, or the link is not what it was (REVIEW R210).
+     */
+    private ProxySettings provenBy;
+    private boolean proofAsked;
+    private final Runnable proofOver = () -> {
+        proofAsked = false;
+        disprove();
+    };
     /** The network the last look was on: -1 none, else ApplicationLoader.getAutodownloadNetworkType(). */
     private int lookedOn = -1;
     /** The checks that run: {started, the first answer of another proxy since then, 0: none}, both elapsed (R193). */
@@ -977,8 +987,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final boolean inUseFailed = time == -1 && id.equals(askedInUse) && (answeredBefore || doubt == Doubt.NOBODYS && (isInUse(id) || !connectionUp()));
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         final int before = pace != null ? pace.limit() : 0;
-        queue.finished(id, SystemClock.elapsedRealtime(), time != -1);
+        queue.finished(id, end, time != -1);
         logPace(before);
+        if (time != -1 && ran != null && infos != null && !infos.isEmpty()) {
+            noteProof(infos.get(0).settings, end - ran[0]);
+        } else {
+            askForProof();
+        }
         final long nowWall = System.currentTimeMillis();
         if (time != -1) {
             onAnswer(id, infos, time);
@@ -1237,6 +1252,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private void onLookAnswered(ProxySettings settings, long askedAt, long time) {
         if (SystemClock.elapsedRealtime() - askedAt <= CheckPace.QUICK_MS) {
             linkIsQuick(); // as any quick answer shows: the others' second tries go at full speed
+            noteProof(settings, 0);
         }
         final String id = ProxyListsStore.identity(settings);
         final Retry waiting = retries.remove(id);
@@ -1250,6 +1266,40 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             inPlace.remove(id); // as in start()
         }
         onAnswer(id, waiting.infos, time);
+    }
+
+    private void noteProof(ProxySettings settings, long took) {
+        if (took <= CheckPace.QUICK_MS && settings.getType() != ProxySettings.Type.WEB) {
+            provenBy = settings;
+        }
+    }
+
+    /** By itself, not through the queue or on its row: only how quickly it answers matters here. */
+    private void askForProof() {
+        if (pace == null || !pace.inDoubt() || proofAsked) {
+            return;
+        }
+        if (provenBy == null) {
+            disprove();
+            return;
+        }
+        proofAsked = true;
+        final ProxySettings settings = provenBy;
+        final long askedAt = SystemClock.elapsedRealtime();
+        FileLog.d("proxy lists: several are silent: is the link still quick? asking " + tag(ProxyListsStore.identity(settings)));
+        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, time -> AndroidUtilities.runOnUIThread(() -> {
+            if (time != -1) {
+                onLookAnswered(settings, askedAt, time);
+            }
+        }));
+        AndroidUtilities.runOnUIThread(proofOver, CheckPace.QUICK_MS);
+    }
+
+    private void disprove() {
+        if (pace.inDoubt()) { // else it has answered in time (linkIsQuick)
+            FileLog.d("proxy lists: it is not");
+            pace.disprove();
+        }
     }
 
     private static String lookKey(ProxySettings settings) {

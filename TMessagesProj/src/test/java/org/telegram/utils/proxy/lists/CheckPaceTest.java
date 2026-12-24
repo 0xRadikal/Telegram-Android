@@ -281,15 +281,19 @@ public class CheckPaceTest {
         }
     }
 
-    @Test public void eightThatHadWorkedEndTheProof() { // REVIEW R210: quick a moment ago, and now GPRS
+    @Test public void fourThatHadWorkedPutTheProofInDoubt() { // REVIEW R210: quick a moment ago, and now GPRS
         CheckPace p = new CheckPace(8);
         p.finished(0, 700, true, PLAIN, NEW);
-        for (int i = 0; i < 7; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
-        assertTrue(p.isQuick(11_000));
-        assertEquals("seven may be a coincidence", 8, p.limit());
+        for (int i = 0; i < 3; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
+        assertFalse("three may be a coincidence", p.inDoubt());
         p.finished(1_000, 11_000, false, PLAIN, WORKED);
-        assertFalse("the eighth is not", p.isQuick(11_000));
-        assertEquals("and it is the first to give its place back", 7, p.limit());
+        assertTrue(p.inDoubt());
+        for (int i = 0; i < 4; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
+        assertEquals("until it is known better, all goes on", 8, p.limit());
+        assertTrue(p.isQuick(11_000));
+        p.disprove();
+        assertFalse(p.isQuick(11_000));
+        assertFalse(p.inDoubt());
         for (int i = 0; i < 8; i++) p.finished(11_000, 21_000, false, PLAIN, NEW);
         assertEquals("from here on every silence counts", 2, p.limit());
         p.finished(31_000, 40_999, false, PLAIN, NEW);
@@ -298,29 +302,44 @@ public class CheckPaceTest {
         assertEquals("nobody answers two at once either: it is not our load", 8, p.limit());
     }
 
+    @Test public void theProofIsRenewed() { // REVIEW R210: they have been blocked, and the link is as quick as before
+        CheckPace p = new CheckPace(8);
+        p.finished(0, 700, true, PLAIN, NEW);
+        for (int i = 0; i < 4; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
+        p.linkIsQuick(11_300);
+        assertFalse(p.inDoubt());
+        p.disprove();
+        assertTrue("there was nothing to disprove any more", p.isQuick(11_300 + CheckPace.TRUST_MS - 1));
+        for (int i = 0; i < 3; i++) p.finished(11_400, 21_400, false, PLAIN, WORKED);
+        assertFalse("and it is counted from there", p.inDoubt());
+        p.finished(11_400, 21_400, false, PLAIN, WORKED);
+        assertTrue(p.inDoubt());
+        p.reset();
+        assertFalse("another network", p.inDoubt());
+    }
+
     @Test public void silenceThatWasToBeExpectedProvesNothing() { // REVIEW R210
         CheckPace p = new CheckPace(8);
         p.finished(0, 700, true, PLAIN, NEW);
-        for (int i = 0; i < 7; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
+        for (int i = 0; i < 3; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
         for (int i = 0; i < 40; i++) p.finished(11_000, 21_000, false, PLAIN, NEW);  // a new list, or dead ones
         assertEquals(8, p.limit());
-        assertTrue(p.isQuick(21_000));
+        assertFalse(p.inDoubt());
         p.finished(11_000, 21_500, true, PLAIN, NEW);                                // slow, but an answer
-        for (int i = 0; i < 7; i++) p.finished(22_000, 32_000, false, PLAIN, WORKED);
-        assertTrue("it is counted from the last answer", p.isQuick(32_000));
+        for (int i = 0; i < 3; i++) p.finished(22_000, 32_000, false, PLAIN, WORKED);
+        assertFalse("it is counted from the last answer", p.inDoubt());
         p.linkIsQuick(33_000);
-        for (int i = 0; i < 7; i++) p.finished(34_000, 44_000, false, PLAIN, WORKED);
-        assertTrue("or from the last proof", p.isQuick(44_000));
-        p.reset();
-        p.linkIsQuick(45_000);
-        for (int i = 0; i < 7; i++) p.finished(46_000, 56_000, false, PLAIN, WORKED);
-        assertTrue("and on each network by itself", p.isQuick(56_000));
+        for (int i = 0; i < 3; i++) p.finished(34_000, 44_000, false, PLAIN, WORKED);
+        assertFalse("or from the last proof", p.inDoubt());
+        for (int i = 0; i < 9; i++) p.finished(300_000, 310_000, false, PLAIN, WORKED);
+        assertFalse("without a proof there is nothing to doubt", p.inDoubt());
     }
 
     @Test public void afterAnAnswerTheTrialHasItsUsualLength() { // REVIEW R210
         CheckPace p = new CheckPace(8);
         p.linkIsQuick(0);
         for (int i = 0; i < 8; i++) p.finished(1_000, 11_000, false, PLAIN, WORKED);
+        p.disprove();
         p.finished(11_000, 15_000, true, PLAIN, NEW);                                 // the link carries something, slowly
         for (int i = 0; i < 8; i++) p.finished(15_500, 25_500, false, PLAIN, NEW);
         assertEquals(2, p.limit());
@@ -330,6 +349,7 @@ public class CheckPaceTest {
         assertEquals(8, p.limit());
         p.linkIsQuick(200_000);
         for (int i = 0; i < 8; i++) p.finished(201_000, 211_000, false, PLAIN, WORKED);
+        p.disprove();
         p.reset();                                                                    // Wi-Fi: nobody has proven anything there
         silentRound(p, 212_000);
         p.finished(232_000, 261_999, false, PLAIN, NEW);

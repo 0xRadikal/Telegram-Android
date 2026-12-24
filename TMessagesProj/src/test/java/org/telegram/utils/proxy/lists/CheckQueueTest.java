@@ -257,20 +257,20 @@ public class CheckQueueTest {
         CheckPace pace = new CheckPace(8);
         CheckQueue q = new CheckQueue(8, 0, pace);
         pace.linkIsQuick(0);
-        for (int round = 0; round < 3; round++) {                         // seven that worked, one that was dead: first and further tries
+        for (int round = 0; round < 3; round++) {                         // three that worked, five that were dead: first and further tries
             for (int i = 0; i < 8; i++) {
-                if (round == 0) q.known("p" + i, i < 7, i == 7);
+                if (round == 0) q.known("p" + i, i < 3, i >= 3);
                 q.request("p" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true);
             }
             assertEquals(8, q.dispatch(round * 10_000 + 1_000).size());
             for (int i = 0; i < 8; i++) q.finished("p" + i, round * 10_000 + 11_000, false);
         }
-        assertTrue("seven silences that say something", pace.isQuick(31_000));
+        assertFalse("three silences that say something", pace.inDoubt());
         q.known("late", true, false);
         q.request("late", false, CheckQueue.Priority.SWEEP, NOW, 0, true);
         q.dispatch(31_000);
         q.finished("late", 41_000, false);
-        assertFalse("the eighth", pace.isQuick(41_000));
+        assertTrue("the fourth", pace.inDoubt());
     }
 
     @Test public void oneThatHasJustAnsweredIsNews() { // REVIEW R210
@@ -282,7 +282,7 @@ public class CheckQueueTest {
         for (int i = 0; i < 8; i++) q.request("p" + i, false, CheckQueue.Priority.SWEEP, NOW, 0, true); // Test All, right after
         q.dispatch(1_000);
         for (int i = 0; i < 8; i++) q.finished("p" + i, 11_000, false);
-        assertFalse("all eight are silent now", pace.isQuick(11_000));
+        assertTrue("all eight are silent now", pace.inDoubt());
     }
 
     /** Finishes a running check, as the app does with its result. */
