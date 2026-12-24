@@ -361,6 +361,11 @@ public final class CheckQueue {
         }
     }
 
+    /** Drops the request for one proxy, if it has not started: the proxy is gone. */
+    public void drop(String id) {
+        queued.remove(id);
+    }
+
     /**
      * Who asked with this priority needs the answers no longer, as auto-switch when it has decided (REVIEW R213). Its requests
      * that have not started fall back to what others have asked for them with, or are dropped.

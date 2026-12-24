@@ -4572,7 +4572,7 @@ def scenario_iranlike(state, lc):
     r['add_s'] = round((device_ms() - t_add) / 1000)
     screenshot('ir-04-list-added')
     # (2) the checks, against the lab's truth
-    st, r['checks_s'] = wait_checked(tag='ir-checked')
+    st, r['checks_s'] = wait_checked(fraction=1.0, tag='ir-checked')  # all: 'unchecked' below has to be 0 (run 51548857378 looked at 99)
     conns, since1 = lab_since(since0)
     truth = truth_by_endpoint(conns)
     table, wrong = confusion(st, truth, names)
@@ -6017,6 +6017,159 @@ def last_results(lc, since, until=None):
     return out
 
 
+def scenario_changes(state, lc):
+    """REVIEW R222, R223: the user changes the proxies while the app checks them.
+    (A) A proxy of the list answers "Check Now", the last one to answer, and the user deletes it. Then every proxy falls
+    silent, and Test All: the app asks now and then whether the network works. The deleted one must not be asked for that:
+    neither in the app's log nor among the connections the lab sees.
+    (B) A proxy with a wrong port in My Proxies: "Checking...". The user opens Telegram's own form and corrects it, and saves
+    while the second try on the wrong port runs. The row must say Available, and still so when that try has failed."""
+    r = {}
+    if not NETLAB:
+        step('changes', ok=False, error='NETLAB is not 1')
+        return state
+    label = 'Raydikalx Top 100'
+    is_ip = re.compile(r'^\d+\.\d+\.\d+\.\d+$')
+    # (A)
+    ensure_proxy_screen()
+    tap_tab_scrolling(label)
+    page_to_top()
+    st = dump_state(read_prefs()[1], 'ch-before')
+    in_use = ':'.join(current_key().split(':')[:2])
+    ends = ['%s:%s' % tuple(i.split('|')[1:3]) for i in st.get('proxies', {})]
+    ids = {'%s:%s' % tuple(m['id'].split('|')[1:3]): m['id'] for m in the_list(st)['members']}
+    a, tried = {}, []
+    for _ in range(4):
+        row = next((n for n in visible_rows() if n['text'].strip() in ids and n['text'].strip() not in tried + [in_use]
+                    and is_ip.match(n['text'].strip().split(':')[0]) and ends.count(n['text'].strip()) == 1), None)
+        if row is None:
+            break
+        addr = row['text'].strip()
+        tried.append(addr)
+        tag = check_tag(ids[addr])
+        long_press(row)
+        t = device_ms()
+        if tap_label('Check Now', attempts=2, exact=True) is None:
+            continue
+        end = time.time() + 25
+        while time.time() < end and not lc.lines_since(t, r'check %s (ok|failed again)' % tag):
+            time.sleep(0.5)
+        if not lc.lines_since(t, r'check %s ok' % tag):
+            continue
+        time.sleep(3.5)  # the bulletin goes
+        row = next((n for n in visible_rows() if n['text'].strip() == addr), None)
+        if row is None:
+            continue
+        long_press(row)
+        if tap_label('Delete', attempts=2, exact=True) is None:
+            continue
+        a = {'tag': tag, 'deleted_at': device_ms()}
+        time.sleep(7)    # and the one with Undo
+        a['gone'] = ids[addr] not in dump_state(read_prefs()[1], 'ch-deleted').get('proxies', {})
+        screenshot('ch-1-deleted')
+        break
+    if a:
+        host, port = addr.split(':')
+        _, since0 = lab_since(10 ** 9)
+        netlab('/profile', {'name': 'silent', 'default': {'action': 'hang', 'hang_s': HANG_S}})
+        netlab('/kill', {})
+        t0 = device_ms()
+        answers = [re.search(r'check ([0-9a-f]+) ok', x).group(1) for _, x in lc.lines_since(0, r'check [0-9a-f]+ ok')]
+        a['answered_last'] = bool(answers) and answers[-1] == tag   # else the app has somebody else to ask
+        for _ in range(7):
+            page_to_top()
+            if tap_label('Test All', attempts=1, exact=True) is not None:
+                break
+        looks = []
+        end = time.time() + 330
+        while time.time() < end and len(looks) < 3:
+            time.sleep(5)
+            looks = lc.lines_since(t0, r'does the network work\? asking|an outage\? asking')
+        conns, _ = lab_since(since0)
+        a['looks'] = [x[x.index('proxy lists: ') + 13:][:90] for _, x in looks][:6]
+        a['looks_after_s'] = [round((t - t0) / 1000) for t, _ in looks][:6]
+        a['asked_after_all'] = len(lc.lines_since(a['deleted_at'] + 1000, r'(check %s started|asking.* %s\b)' % (tag, tag)))
+        a['lab_saw_it'] = len([c for c in conns if c['host'] == host and str(c['port']) == port])
+        a['lab_connections'] = len(conns)
+        screenshot('ch-2-silent')
+        netlab('/profile', {'name': 'pass'})
+        netlab('/kill', {})
+        wait_connected(lc, device_ms(), timeout=60)
+        a['ok'] = bool(a['gone'] and a['looks'] and a['answered_last'] and a['asked_after_all'] == 0 and a['lab_saw_it'] == 0)
+    r['deleted'] = a
+    # (B)
+    b = {}
+    st = dump_state(read_prefs()[1], 'ch-edit-before')
+    good = next((g[2] for g in best_working(st) if is_ip.match(g[2].split('|')[1]) and g[2].split('|')[2] not in ('81', '80')
+                 and '%s:%s' % tuple(g[2].split('|')[1:3]) != in_use), None)
+    if good:
+        _, host, port = good.split('|')[:3]
+        wrong = good.replace('|%s|%s|' % (host, port), '|%s|81|' % host)
+        old, title, title2 = check_tag(wrong), host + ':81', '%s:%s' % (host, port)
+        netlab('/profile', {'name': 'wrong-port', 'rules': [{'id': 'wrong', 'ips': [host], 'ports': [81], 'action': 'hang', 'hang_s': HANG_S}]})
+        ensure_proxy_screen()
+        tap_tab('My Proxies')
+        page_to_top()
+        t_add = device_ms()
+        if tap_label('Add Proxy', attempts=2, exact=True) is not None and tap_label('Paste Links', attempts=2, exact=True) is not None:
+            time.sleep(1.5)
+            type_text(link_of(wrong))
+            time.sleep(1)
+            tap_label('Add', attempts=2, exact=True)
+            time.sleep(1.5)
+        nodes = ui_nodes()
+        n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+        if n is None:
+            page_to_top()
+            nodes = ui_nodes()
+            n = next((x for x in nodes if (x['text'] or '').strip() == title), None)
+        b['row_there'] = n is not None
+        if n is not None:
+            b['row_said'] = row_status(nodes, n)[0]
+            info = next((x for x in nodes if x['desc'] == 'Edit' and x['b'][1] <= n['b'][3] and x['b'][3] >= n['b'][1]), None)
+            b['form_opened'] = info is not None
+            if info is not None:
+                tap_timed(info)
+                time.sleep(1.5)
+                field = next((x for x in ui_nodes() if x['cls'].endswith('EditText') and x['text'].strip() == '81'), None)
+                if field is not None:
+                    tap_timed(field)
+                    time.sleep(0.6)
+                    shell('input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL')
+                    shell('input text %s' % port)
+                    time.sleep(0.6)
+                nodes = ui_nodes()
+                b['typed'] = any(x['cls'].endswith('EditText') and x['text'].strip() == port for x in nodes)
+                screenshot('ch-3-form')
+                save = find(nodes, 'Save', exact=True)
+                end = time.time() + 40
+                while time.time() < end and not lc.lines_since(t_add, r'check %s started.*second try' % old):
+                    time.sleep(0.3)
+                started = lc.lines_since(t_add, r'check %s started.*second try' % old)
+                b['second_try_runs'] = bool(started) and not lc.lines_since(t_add, r'check %s failed again' % old)
+                if save is not None:
+                    t_save = tap_timed(save)
+                    b['saved_after_s'] = round((t_save - started[0][0]) / 1000, 1) if started else None
+                    time.sleep(1.5)
+                    b['at_once'] = wait_row_status(title2, ('Available',), 9)
+                    screenshot('ch-4-saved')
+                    while started and device_ms() < started[0][0] + 13_000:
+                        time.sleep(0.5)
+                    b['when_the_old_check_has_ended'] = wait_row_status(title2, ('Available',), 1)
+                    time.sleep(8)
+                    b['later'] = wait_row_status(title2, ('Available',), 1)
+                    screenshot('ch-5-later')
+                    b['old_one_asked_again'] = len(lc.lines_since(t_save, r'check %s started' % old))
+                    b['app_log'] = [e for e in app_events(lc, t_save) if old in e[1] or check_tag(good) in e[1]][:12]
+                    b['ok'] = bool(b['typed'] and b['second_try_runs'] and b['old_one_asked_again'] == 0 and all(
+                        (b[k] or (None,))[0] == 'Available' for k in ('at_once', 'when_the_old_check_has_ended', 'later')))
+        netlab('/profile', {'name': 'pass'})
+    r['edited'] = b
+    r['anr'] = len(APP_ANRS)
+    step('changes', ok=bool(a.get('ok') and b.get('ok') and r['anr'] == 0), **r)
+    return dump_state(read_prefs()[1], 'changes-end')
+
+
 def scenario_tunnels(state, lc):
     """REVIEW R212, R215, R216: the phone loses its network while the user looks at the proxy screen. In a tunnel nothing
     passes: open connections stay open, new ones get no answer. The list's tab is open, after a sweep in which nearly all
@@ -6161,19 +6314,22 @@ def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
         checks = check_outcomes(lc, t)
         now = app_verdicts(st)
         lost = [i for i in clean_ok if now.get(i, ('gone', None))[0] == 'unavailable']
-        time.sleep(45)  # the connection, after the checks
+        time.sleep(45)  # the connection, after the checks, and those that are asked once more by themselves (REVIEW R227)
         cur1 = proxy_key(current_proxy(read_prefs()[1]))
         changes = state_changes(lc, t)
+        later = app_verdicts(dump_state(read_prefs()[1], 'wn-later-' + name))
+        still_lost = [i for i in clean_ok if later.get(i, ('gone', None))[0] == 'unavailable']
+        once_more = [e for _, e in app_events(lc, t) if 'once more, by itself' in e]
         out[name] = {'test_all_s': secs, 'checked': '%d/%d' % (checked, total), 'available': counts['available'],
                      'median_ms': counts['median_ms'], 'lost_vs_clean': clean['available'] - counts['available'],
                      'state_changes': len(changes), 'connected_at_end': bool(changes and changes[-1].endswith('-> 3')) or not changes,
                      'proxy_changed': cur0 != cur1, 'checks': checks,
-                     'answered_clean_unavailable_now': len(lost)}
+                     'answered_clean_unavailable_now': len(lost), 'unavailable_45_s_later': len(still_lost), 'asked_once_more': len(once_more)}
         screenshot('wn-' + name)
-        if lost:
+        if still_lost:
             ensure_proxy_screen()
             tap_tab_scrolling(label)
-            out[name]['alone_on_the_same_link'] = alone_checks(lc, lost)
+            out[name]['alone_on_the_same_link'] = alone_checks(lc, still_lost)
         log('weaknet', name, out[name])
     r['networks'] = out
     t = device_ms()   # before the reset: on a fast link the app is back before the clock could be read after it
@@ -6184,7 +6340,9 @@ def scenario_weaknet(state, lc, profiles=None, name_of_step='weaknet'):
     # Of the proxies that answered on the clean network, none or next to none may be called Unavailable (R189, R210). A 2G
     # link of 12 kbit/s cannot carry even two checks at once for sure.
     r['called_dead'] = {k: v['answered_clean_unavailable_now'] for k, v in out.items()}
-    step(name_of_step, ok=r['anr'] == 0 and r['reconnected_ms'] is not None and all(n <= 5 for k, n in r['called_dead'].items() if '2g' not in k), **r)
+    r['called_dead_later'] = {k: v['unavailable_45_s_later'] for k, v in out.items()}
+    step(name_of_step, ok=r['anr'] == 0 and r['reconnected_ms'] is not None and all(n <= 5 for k, n in r['called_dead'].items() if '2g' not in k)
+         and all(n <= 2 for k, n in r['called_dead_later'].items() if '2g' not in k), **r)
     return dump_state(read_prefs()[1], name_of_step + '-end')
 
 
@@ -6511,6 +6669,8 @@ def main():
             state = scenario_weaknet(state, lc)
         if 'fallback' in SCENARIOS:
             state = scenario_fallback(state, lc)
+        if 'changes' in SCENARIOS:
+            state = scenario_changes(state, lc)
         if 'tunnels' in SCENARIOS:
             state = scenario_tunnels(state, lc)
         if 'weakshared' in SCENARIOS:
