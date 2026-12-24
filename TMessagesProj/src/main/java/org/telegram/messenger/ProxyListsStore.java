@@ -11,11 +11,14 @@ import org.telegram.utils.proxy.lists.ListsState;
 import org.telegram.utils.proxy.lists.ProxyLink;
 import org.telegram.utils.proxy.lists.StateCodec;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -182,13 +185,21 @@ public final class ProxyListsStore {
         return null;
     }
 
-    /** Members of a list, in the source's order. */
+    /**
+     * Members of a list, in the source's order (REVIEW R219: they were in the order in which they had joined it, so what an
+     * update brought came last, and what the source had moved stayed). Without a source, in the order of joining.
+     */
     public static Set<String> membersOf(String listId) {
-        final Set<String> out = new LinkedHashSet<>();
+        final List<ListsState.Membership> members = new ArrayList<>();
         for (ListsState.Membership m : get().memberships) {
             if (m.listId.equals(listId)) {
-                out.add(m.proxyId);
+                members.add(m);
             }
+        }
+        Collections.sort(members, (a, b) -> Integer.compare(a.position, b.position)); // stable; -1 without a source
+        final Set<String> out = new LinkedHashSet<>();
+        for (ListsState.Membership m : members) {
+            out.add(m.proxyId);
         }
         return out;
     }
