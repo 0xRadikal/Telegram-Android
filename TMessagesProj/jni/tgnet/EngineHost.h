@@ -107,6 +107,8 @@ struct EngineProxyCheck {
     std::unique_ptr<ProxyCheckInfo> info;
     uint64_t requestId = 0;
     int64_t startTime = 0;
+    // Connections the proxy refused, or answered as something else than an MTProxy with its secret
+    int32_t refusals = 0;
 };
 
 struct EngineState {

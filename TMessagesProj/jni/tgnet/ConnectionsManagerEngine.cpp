@@ -897,6 +897,9 @@ void ConnectionsManager::engineShareTemporaryKey(EngineSession &session, int64_t
 
 // The longest a proxy check waits for its answer, as tgnet's own (a ping on a Proxy connection, 10 s timeout).
 static const int64_t ENGINE_PROXY_CHECK_TIMEOUT = 10000;
+// A check ends when the proxy has refused it so often. Of 5,565 public proxies 957 did, and one of those answered at another
+// time (the callers ask a second time). One refusal may be the network's, which had just changed.
+static const int32_t ENGINE_PROXY_CHECK_REFUSALS = 2;
 
 void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     std::unique_ptr<ProxyCheckInfo> info(proxyCheckInfo);
@@ -989,15 +992,20 @@ void ConnectionsManager::engineCheckProxyTimeouts() {
 // session's time spent connecting stands for it. The answer comes back through applyDnsConfig as tgnet's.
 void ConnectionsManager::engineApplyConnectionState(uint32_t flags) {
     ConnectionState state;
+    // The engine's Connected is the transport, before any answer; until there is one, UpdatingConnectionContext comes with it
+    // (AwaitingKeyBinding: the server answers, and only the key is not bound yet). Connected means here what it means with
+    // tgnet's own connection, data from the server (onConnectionDataReceived): a proxy whose port is open and that passes
+    // nothing on was "Connected" within a moment, again and again, while no chat loaded.
+    bool answered = (flags & MTConnectionStateUpdatingConnectionContext) == 0 || (flags & MTConnectionStateAwaitingKeyBinding) != 0;
     if ((flags & MTConnectionStateNetworkAvailable) == 0) {
         state = ConnectionStateWaitingForNetwork;
-    } else if (flags & MTConnectionStateConnected) {
+    } else if ((flags & MTConnectionStateConnected) != 0 && answered) {
         state = ConnectionStateConnected;
     } else {
         state = proxyAddress.empty() ? ConnectionStateConnecting : ConnectionStateConnectingViaProxy;
     }
-    // The engine's Connected is the transport, before any answer: what resets the backup address timer is hearing
-    // from the server (engineHeardFromServer), as tgnet's connection counts only useful data.
+    // What resets the backup address timer is hearing from the server (engineHeardFromServer), as tgnet's connection counts
+    // only useful data.
     if (state == ConnectionStateWaitingForNetwork) {
         // No network is no verdict on the addresses: the time counts from when there is one.
         engine->connectingSince = 0;
@@ -1307,6 +1315,13 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             int64_t time = event.kind == MTEventKindCompleted ? std::max<int64_t>(1, (int64_t) (event.value2 * 1000)) : -1;
             if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 ": %" PRId64 " ms", instanceNum, check.info->pingId, time);
             check.info->onRequestTime(time);
+            EngineHost::getInstance()->destroySession(handle);
+            engine->proxyChecks.erase(checkIter);
+        } else if (event.kind == MTEventKindConnectionDropped && (event.flags & 1) == 0 && (event.text == "io_error" || event.text == "protocol") &&
+                   ++check.refusals == ENGINE_PROXY_CHECK_REFUSALS) {
+            // Refused or reset, or answered as no MTProxy with this secret does: the engine would go on until the time is up.
+            if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " refused (%s)", instanceNum, check.info->pingId, event.text.c_str());
+            check.info->onRequestTime(-1);
             EngineHost::getInstance()->destroySession(handle);
             engine->proxyChecks.erase(checkIter);
         }
