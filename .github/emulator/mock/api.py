@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = json.load(open(os.path.join(HERE, 'names.json')))
 SELF_ID = 5000000001
 PINNED = [2, 57, 163, 412, 871]          # places by date: only messages.getPinnedDialogs brings them all early
-BOT = 7                                  # this chat is a bot with a main mini app
+BOT = 2                                  # this chat is a bot with a main mini app: the first one, as it is pinned
 START = int(time.time())
 # A real page of chats does not pack well: thumbs, hashes, texts of all kinds. This one weighs what they weigh (about 55 KB packed).
 JPEG = base64.b64decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=')
@@ -78,6 +78,9 @@ for i in range(CHATS):
     chats.append({'i': i, 'uid': 6000000000 + i, 'name': 'Chat %04d' % i, 'date': START - 60 - i * 1800, 'msg': 2000000 - i * 3, 'pinned': i in PINNED,
                   'text': ' '.join(rnd.choice(WORDS) for _ in range(rnd.randint(3, 25))) + ' ' + base64.b64encode(rnd.randbytes(rnd.randint(20, 260))).decode(),
                   'thumb': rnd.randbytes(rnd.randint(180, 320)), 'unread': rnd.choice([0, 0, 0, 1, 4])})
+
+
+chats[BOT]['unread'] = 0                 # the counter has the place of the button that opens the app
 
 
 def a_user(c):
@@ -161,7 +164,7 @@ def answer(name, body):
     if name in ('TL_account.updateStatus', 'TL_account.registerDevice', 'TL_messages_readHistory'):
         return TRUE, None
     if name in ('TL_messages_requestMainWebView', 'TL_messages_requestWebView', 'TL_messages_requestAppWebView'):
-        url = os.environ.get('MINI_APP_URL', 'https://example.com/')
+        url = os.environ.get('MINI_APP_URL', 'http://203.0.113.50:8080/app.html')
         return C(0x4d22ff98) + I(0) + S(url + '#tgWebAppData=user%3D%257B%257D&tgWebAppVersion=9.5&tgWebAppPlatform=android&tgWebAppThemeParams=%7B%7D'), {'url': url}
     raise Mock()
 

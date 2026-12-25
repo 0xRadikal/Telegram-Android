@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
 SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
-passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked).
+passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
+miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
+import http.server
 import json
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.request
@@ -247,6 +250,94 @@ def scenario_names(lc, engines, seconds):
             d.step('names', case=case, engine=e, ok=first is not None, first_chats_s=first and round(first / 1000, 1), tried=tried, log=said[:12])
 
 
+PAGE = b"""<!doctype html><html><head><meta name="viewport" content="width=device-width">
+<script src="https://telegram.org/js/telegram-web-app.js?65"></script></head><body style="font:32px sans-serif;padding:40px">
+<div id="x"></div><script>
+var w = window.Telegram && window.Telegram.WebApp;
+document.getElementById('x').textContent = w ? 'MINI APP READY, script ' + w.version : 'NO SCRIPT: this mini app does not work';
+fetch('/done?ok=' + (w ? 1 : 0));
+if (w) { w.ready(); w.expand(); }
+</script></body></html>"""
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    """The mini app's own site."""
+    hits = []
+
+    def do_GET(self):  # noqa: N802
+        Site.hits.append((time.time(), self.path))
+        body = PAGE if self.path.startswith('/app.html') else b'ok'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html' if body is PAGE else 'text/plain')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def open_mini_app(name, limit=170):
+    """(s until the page is asked for, s until its script has run, whether it had telegram-web-app.js)"""
+    w, h = d.SCREEN
+    del Site.hits[:]
+    t0 = time.time()
+    d.shell(f'input tap {int(w * 0.925)} {int(h * 0.2415)}')      # OPEN, in the first row
+    page = done = ok = None
+    asked = False
+    while time.time() - t0 < limit and done is None:
+        time.sleep(0.5)
+        for t, path in list(Site.hits):
+            if path.startswith('/app.html') and page is None:
+                page = t - t0
+            if path.startswith('/done') and done is None:
+                done, ok = t - t0, path.endswith('=1')
+        if page is None and not asked and time.time() - t0 > 4:
+            asked = True                                         # "you are about to open a mini app"
+            nodes = d.ui_nodes()
+            d.screenshot(name + '-asked')
+            for label in ('Open', 'Continue', 'Launch', 'Start', 'OK'):
+                n = d.find(nodes, label, exact=True)
+                if n:
+                    d.tap_timed(n)
+                    break
+    time.sleep(2)
+    d.screenshot(name)
+    d.shell('input keyevent 4')
+    time.sleep(1.5)
+    return page and round(page, 1), done and round(done, 1), ok
+
+
+def scenario_miniapp(lc, engines):
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 7103), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    good = profile('x', {'delay_ms': 60})['rules']
+    site = {'id': 'site', 'hosts': ['203.0.113.50'], 'action': 'direct', 'to': ['127.0.0.1', 7103]}
+    org, others = r'(.*\.)?telegram\.org', r'(tg\.dev|telesco\.pe|telega\.one)'
+    cases = {
+        'open': ([], []),
+        'org-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}]),
+        'org-reset': ([{'id': 'sni', 'sni': [org], 'action': 'reset'}], []),
+        'all-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': others, 'action': 'poison', 'ip': LIE}]),
+    }
+    for case, (rules, dns) in cases.items():
+        name = 'miniapp-' + case
+        d.netlab('/profile', {'name': name, 'default': {'action': 'direct'}, 'dns': dns,
+                              'rules': [site, {'id': 'lie', 'hosts': [LIE], 'action': 'hang'}] + rules + good})
+        d.netlab('/kill', {})
+        fresh(engines[0], GOOD, name)
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        end = time.time() + 60
+        while time.time() < end and not lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'):
+            time.sleep(1)
+        time.sleep(4)
+        first, second = open_mini_app(name + '-1'), open_mini_app(name + '-2')
+        said = [l.split('mini app script: ', 1)[1][:110] for _, l in lc.lines_since(t0, r'mini app script: ')]
+        d.step('miniapp', case=case, ok=bool(first[2]), first=first, second=second, log=said[:8])
+
+
 def main():
     lc = None
     code = 0
@@ -274,6 +365,8 @@ def main():
             scenario_state(lc, engines)
         if 'names' in d.SCENARIOS:
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
+        if 'miniapp' in d.SCENARIOS:
+            scenario_miniapp(lc, engines)
     except Exception as e:  # noqa: BLE001
         code = 1
         d.RESULTS['error'] = repr(e)
