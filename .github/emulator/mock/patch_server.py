@@ -95,6 +95,15 @@ one('''        } else if decoded.header.salt != salt
             && !shared_ref''', '''        } else if EXTERNAL.get().is_none()
             && decoded.header.salt != salt
             && !shared_ref''')
+# After a change of proxy tgnet's own connection sends two requests for a key at once, and the real server answers the last one (22 of 22, 16
+# of them through public MTProxies: runs 51754518749 and 51755612609). The test server answered both, so that every answer belonged to the
+# request before, for ever (run 51751681393), and that looked like an error of tgnet's.
+one('''            if starts_handshake {
+                let fault''', '''            if EXTERNAL.get().is_some() && starts_handshake && !wire.plain.is_empty() {
+                continue;
+            }
+            if starts_handshake {
+                let fault''')
 # An answer that the client drops leaves the real server's queue (core.telegram.org/mtproto/service_messages, rpc_answer_dropped). The test
 # server kept it, and sent it first over every new connection: where one carries 16 KB, nothing behind it ever came (run 51713007366).
 one('''                    ids::RPC_DROP_ANSWER => {}

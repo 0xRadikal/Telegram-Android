@@ -65,6 +65,7 @@ CASES = {
     'dies': (GOOD, profile('dies', {'delay_ms': 100, 'die_after_s': [4, 12]})),
     'edge_dies': (GOOD, profile('edge_dies', {'delay_ms': 250, 'die_after_s': [5, 15]}, shared=EDGE)),
     'cut40k': (GOOD, profile('cut40k', {'delay_ms': 80, 'stop_down': {'bytes': 40000, 'how': 'silent'}})),
+    'cut24k': (GOOD, profile('cut24k', {'delay_ms': 80, 'stop_down': {'bytes': 24000, 'how': 'silent'}})),
     'cut16k': (GOOD, profile('cut16k', {'delay_ms': 80, 'stop_down': {'bytes': 16000, 'how': 'silent'}})),
     'flap': (GOOD, profile('flap', {'delay_ms': 80}, flap={'up_s': 12, 'down_s': 6})),
     'silent': (GOOD, profile('silent', {'action': 'blackhole'})),
@@ -359,7 +360,8 @@ def scenario_miniapp(lc, engines):
         d.step('miniapp', case=case, ok=bool(first[2]), first=first, second=second, log=said[:8])
 
 
-UP = r'account0: .*connection state \d -> 3|account0, dc\d+, type 1\) received (message|object)'
+# tgnet's own connection does not log its state. An object is an answer with a key: a message may be a part of the making of one.
+UP = r'account0: .*connection state \d -> 3|account0, dc\d+, type 1\) received object'
 
 
 def proxy_list(proxies):
@@ -558,11 +560,11 @@ def scenario_firstlist(lc, engines):
             while time.time() < end and not lc.lines_since(tapped, UP):
                 time.sleep(1)
             got = lc.lines_since(tapped, UP)
-            r['connected_after_tap_s'] = got and round((got[0][0] - tapped) / 1000, 1) or None
+            r['connected_after_tap_s'] = round((got[0][0] - tapped) / 1000, 1) if got else None
         time.sleep(4)
         d.screenshot(name + '-3-end')
         r['end'] = [x for x in d.ui_texts(d.ui_nodes()) if re.search(r'onnect|online|Unavailable|Available', x)][:10]
-        d.step('firstlist', engine=e, ok=bool(r.get('connected_after_tap_s')), **r)
+        d.step('firstlist', engine=e, ok=r.get('connected_after_tap_s') is not None, **r)
 
 
 def main():

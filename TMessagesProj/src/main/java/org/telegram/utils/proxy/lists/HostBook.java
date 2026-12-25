@@ -37,7 +37,7 @@ public final class HostBook {
         long namedAt;
         final Map<Integer, Long> worked = new LinkedHashMap<>(); // network -> when
         final Map<Integer, Long> failed = new LinkedHashMap<>();
-        final Map<Integer, Long> vain = new LinkedHashMap<>();   // network -> for how long it was waited for, when nobody answered
+        final Map<Integer, Long> vain = new LinkedHashMap<>();   // network -> how often it was asked when nobody answered
 
         Address(String ip) {
             this.ip = ip;
@@ -132,9 +132,9 @@ public final class HostBook {
     }
 
     /**
-     * The addresses in the order to try them on this network; empty: none is known. After the one that has worked, those that had the
-     * least time so far come first: on a slow link the third address has 2.5 s left of a check's 10.5, and where the first two were
-     * blocked, a proxy that works was "Unavailable" at every check.
+     * The addresses in the order to try them on this network; empty: none is known. After the one that has worked, those that have been
+     * asked in vain least often come first. One name in three has five addresses or more; on a slow link a check is over after the
+     * fourth, and a proxy whose first four were blocked was "Unavailable" at every check.
      */
     public List<String> order(String host, final int network, final long now) {
         final Host h = hosts.get(key(host));
@@ -195,11 +195,11 @@ public final class HostBook {
         for (Address other : h.addresses) other.vain.remove(network);
     }
 
-    /** No address of the host answered; this one was waited for so long. That may be the network's fault: it only changes whose turn it is. */
-    public void inVain(String host, String ip, int network, long ms) {
+    /** No address of the host answered; this one was asked. That may be the network's fault: it only changes whose turn it is. */
+    public void inVain(String host, String ip, int network) {
         final Host h = hosts.get(key(host));
         final Address a = h == null ? null : find(h, ip);
-        if (a != null) a.vain.put(network, at(a.vain, network) + ms);
+        if (a != null) a.vain.put(network, at(a.vain, network) + 1);
     }
 
     /** No proxy answered at this address, while another one did, or while the network was known to work. */

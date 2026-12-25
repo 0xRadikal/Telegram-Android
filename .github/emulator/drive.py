@@ -696,7 +696,9 @@ def scenario_failover(state, lc):
         return state
     rot = ensure_rotation_on()
     screenshot('08-rotation-on')
-    step('rotation', on=rot, timeout_index=rotation_on()[1])
+    index = rotation_on()[1]
+    step('rotation', on=rot, timeout_index=index)
+    after = 1_000 * {'0': 5, '1': 10, '2': 15, '3': 30, '4': 60}.get(str(index), 5)
     best_id = good[0][2]
     s, server, port, _, _, secret = best_id.split('|')
     variants = [('blackhole', 'tg://proxy?server=%s&port=443&secret=%s' % (BLACKHOLE, BLACKHOLE_SECRET)),
@@ -727,9 +729,9 @@ def scenario_failover(state, lc):
         stop_recording(rec, f'failover-{name}')
         screenshot(f'11-{name}-after')
         states = [(t - t0, re.search(STATE_RX, l).group(0)) for t, l in lc.lines_since(t0 - 1000, STATE_RX)]
-        # The timeout is 5 s, and the check of a proxy chosen on this screen ends 10 s after the choice (REVIEW R207: for a
-        # while it was left only after 21 s, and nothing here said so).
-        r = {'ok': t_switch is not None and t_switch - t0 <= 14_000, 'start_connected_ms': start_ms,
+        # The check of a proxy chosen on this screen ends 10 s after the choice (REVIEW R207: with the timeout of 5 s it was left only
+        # after 21 s for a while, and nothing here said so).
+        r = {'ok': t_switch is not None and t_switch - t0 <= after + 9_000, 'start_connected_ms': start_ms,
              'switch_ms': (t_switch - t0) if t_switch else None,
              'switched_to': proxy_key(cur) if cur else None, 'state_changes': states[:16],
              'app_log': app_events(lc, t0, (t_switch + 3000) if t_switch else None)[:40]}
