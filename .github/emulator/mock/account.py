@@ -3,7 +3,8 @@
 SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
 miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
-newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work).
+newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
+firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the last two work).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -393,6 +395,58 @@ def scenario_newinstall(lc, engines, seconds):
                checks_answered=sum(' ms' in x for x in keys), engine_log=keys[:14], log=said[:24])
 
 
+def scenario_firstlist(lc, engines):
+    """A new user where Telegram is blocked: the app, just installed, the link of a list, the sheet's button, "Connect to the fastest"."""
+    url = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/list.txt' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
+    link = 'tg://proxy?list=' + urllib.parse.quote(url, safe='') + '&name=Lab'
+    dead = ['203.0.113.%d' % (100 + i) for i in range(1, 11)]
+    good = [r for r in profile('x', {'delay_ms': 60})['rules'] if r['id'] != 'telegram']
+    rules = [{'id': 'dead', 'hosts': dead, 'action': 'hang'}, {'id': 'telegram', 'cidr': ['telegram'], 'action': 'hang'}] + good
+    for e in engines:
+        name = 'firstlist-' + e
+        d.netlab('/profile', {'name': name, 'default': {'action': 'direct'}, 'rules': rules, 'dns': []})
+        d.netlab('/kill', {})
+        d.shell(f'am force-stop {d.PKG}')
+        time.sleep(1)
+        d.shell(f"run-as {d.PKG} sh -c 'rm -rf files databases shared_prefs cache no_backup; mkdir -p files shared_prefs'")
+        d.push_prefs('mainconfig', ("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n<boolean name=\"android_mtproto_engine\" value=\"%s\" />\n</map>\n"
+                                    % ('true' if e == 'rust' else 'false')).encode())
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        time.sleep(4)
+        d.screenshot(name + '-0-new')
+        t0 = d.device_ms()
+        d.view(link)
+        r = {'sheet': False}
+        for _ in range(20):
+            time.sleep(1.5)
+            nodes = d.ui_nodes()
+            if any('proxies' in x and 'from' in x for x in d.ui_texts(nodes)):
+                b = d.sheet_button(nodes)
+                d.screenshot(name + '-1-sheet')
+                r['sheet'] = b is not None
+                if b is not None:
+                    d.tap_timed(b)
+                break
+        added = d.device_ms()
+        time.sleep(16)
+        d.screenshot(name + '-2-checked')
+        ok = lc.lines_since(added, r'proxy lists: check \S+ ok, \d+ ms')
+        r['first_answer_s'] = ok and round((ok[0][0] - added) / 1000, 1) or None
+        r['answered'] = len({re.search(r'check (\S+) ok', l).group(1) for _, l in ok})
+        r['screen'] = [x for x in d.ui_texts(d.ui_nodes()) if re.search(r'proxies|online|fastest|Unavailable|Available|Checking', x)][:14]
+        tapped = d.tap_label('Connect to the fastest', attempts=2)
+        if tapped:
+            end = time.time() + 45
+            while time.time() < end and not lc.lines_since(tapped, r'account0: .*connection state \d -> 3'):
+                time.sleep(1)
+            got = lc.lines_since(tapped, r'account0: .*connection state \d -> 3')
+            r['connected_after_tap_s'] = got and round((got[0][0] - tapped) / 1000, 1) or None
+        time.sleep(4)
+        d.screenshot(name + '-3-end')
+        r['end'] = [x for x in d.ui_texts(d.ui_nodes()) if re.search(r'onnect|online|Unavailable|Available', x)][:10]
+        d.step('firstlist', engine=e, ok=bool(r.get('connected_after_tap_s')), **r)
+
+
 def main():
     lc = None
     code = 0
@@ -420,6 +474,8 @@ def main():
             scenario_state(lc, engines)
         if 'names' in d.SCENARIOS:
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
+        if 'firstlist' in d.SCENARIOS:
+            scenario_firstlist(lc, engines)
         if 'newinstall' in d.SCENARIOS:
             scenario_newinstall(lc, engines, int(os.environ.get('SECONDS_EACH', '150')))
         if 'miniapp' in d.SCENARIOS:

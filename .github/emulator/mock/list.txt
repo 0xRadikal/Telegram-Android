@@ -1,0 +1,12 @@
+https://t.me/proxy?server=203.0.113.101&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.102&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.103&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.104&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.105&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.106&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.107&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.108&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.109&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.110&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.11&port=443&secret=dd000102030405060708090a0b0c0d0e0f
+https://t.me/proxy?server=203.0.113.12&port=443&secret=ee000102030405060708090a0b0c0d0e0f7777772e6d6963726f736f66742e636f6d
