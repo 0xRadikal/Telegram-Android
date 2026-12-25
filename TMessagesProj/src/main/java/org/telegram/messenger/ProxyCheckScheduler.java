@@ -574,17 +574,55 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 continue;
             }
             final boolean inUse = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
-            if (inUse && connectionUp() && (connectionHolds() || !flaps && !hasFailedOnce(info))) {
+            final boolean drops = isDropping(info);
+            if (inUse && !drops && connectionUp() && (connectionHolds() || !flaps && !hasFailedOnce(info))) {
                 connected = info; // it works, whatever becomes of its check
                 continue;
             }
-            final int itsDoubt = info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : 0; // the one in use has its 10 s
+            final int itsDoubt = drops ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : 0; // the one in use has its 10 s
             if ((best == null || itsDoubt < bestDoubt || itsDoubt == bestDoubt && info.ping < best.ping) && !hasFailedOnce(info)) {
                 best = info;
                 bestDoubt = itsDoubt;
             }
         }
         return connected != null && (best == null || isDoubted(best) || connected.ping <= best.ping) ? connected : best;
+    }
+
+    /**
+     * Proxies that answer every check, and through which Telegram's connection keeps dropping (REVIEW R239): a check is one short
+     * exchange. One in six of the public proxies that worked dropped three times or more within 20 s. Since when (elapsed), on this
+     * kind of network.
+     */
+    private final Map<String, Long> dropping = new HashMap<>();
+    private int droppingOn = -1;
+    private static final long DROPPING_MS = 30 * 60_000L;
+
+    /** For half an hour the others come first, whatever this one's ping. */
+    public void noteDropping(SharedConfig.ProxyInfo info) {
+        final int network = ApplicationLoader.getAutodownloadNetworkType();
+        if (network != droppingOn) {
+            droppingOn = network;
+            dropping.clear();
+        }
+        final String id = ProxyListsStore.identity(info.settings);
+        if (dropping.put(id, SystemClock.elapsedRealtime()) == null) {
+            FileLog.d("proxy lists: the connection through " + tag(id) + " keeps dropping: the others come first");
+        }
+    }
+
+    /** The user has chosen it all the same. */
+    public void forgetDropping(SharedConfig.ProxyInfo info) {
+        if (info != null && !dropping.isEmpty()) {
+            dropping.remove(ProxyListsStore.identity(info.settings));
+        }
+    }
+
+    public boolean isDropping(SharedConfig.ProxyInfo info) {
+        if (dropping.isEmpty() || droppingOn != ApplicationLoader.getAutodownloadNetworkType()) {
+            return false;
+        }
+        final Long since = dropping.get(ProxyListsStore.identity(info.settings));
+        return since != null && SystemClock.elapsedRealtime() - since < DROPPING_MS;
     }
 
     /** It answered before the proxy in use failed, not since: that one had answered then, too (REVIEW R200). */

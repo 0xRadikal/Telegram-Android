@@ -409,7 +409,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             // A later round asks only a few. Another candidate may have answered meanwhile, the user or a second try (REVIEW R221).
             for (List<SharedConfig.ProxyInfo> batch : ProxyListsController.failoverBatches()) {
                 for (SharedConfig.ProxyInfo info : batch) {
-                    if (answeredInRound(info) > 0) {
+                    if (answeredInRound(info) > 0 && !(unstableRound && ProxyCheckScheduler.getInstance().isDropping(info))) {
                         failoverBatches.add(new ArrayList<>(Collections.singletonList(info)));
                         switchToAvailable();
                         return;
@@ -460,7 +460,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         final List<SharedConfig.ProxyInfo> others = new ArrayList<>();
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
             final boolean pending = scheduler.isPending(info);
-            if (answeredInRound(info) > 0 || pending && !silent) {
+            if (answeredInRound(info) > 0 && !scheduler.isDropping(info) || pending && !silent) {
                 return;
             }
             if (!pending && SharedConfig.proxyList.contains(info) && scheduler.latestLatency(info, CheckQueue.FRESH_MS) > 0) {
@@ -477,10 +477,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         return ProxyCheckScheduler.getInstance().latestLatency(info, SystemClock.elapsedRealtime() - roundStartedAt + 1);
     }
 
+    /** One whose connection keeps dropping does not count: it is taken only if nobody else answers. */
     private boolean someoneAnswered() {
         if (failoverBatch < failoverBatches.size()) {
             for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
-                if (answeredInRound(info) > 0) {
+                if (answeredInRound(info) > 0 && !ProxyCheckScheduler.getInstance().isDropping(info)) {
                     return true;
                 }
             }
@@ -548,6 +549,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         final Set<SharedConfig.ProxyInfo> there = new HashSet<>(SharedConfig.proxyList);
         SharedConfig.ProxyInfo best = null;
         long bestPing = Long.MAX_VALUE;
+        SharedConfig.ProxyInfo dropping = null; // it answers, and dropped the connection again and again: better than none (R239)
+        long droppingPing = Long.MAX_VALUE;
         boolean waiting = false;
         boolean notAsked = false;
         for (SharedConfig.ProxyInfo info : failoverBatches.get(failoverBatch)) {
@@ -559,12 +562,21 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 continue;
             }
             final long ms = answeredInRound(info);
-            if (ms > 0 && ms < bestPing) {
+            if (ms > 0 && scheduler.isDropping(info)) {
+                if (ms < droppingPing) {
+                    dropping = info;
+                    droppingPing = ms;
+                }
+            } else if (ms > 0 && ms < bestPing) {
                 best = info;
                 bestPing = ms;
             } else if (ms <= 0 && scheduler.latestLatency(info, CheckQueue.FRESH_MS) > 0) {
                 notAsked = true;
             }
+        }
+        if (best == null && dropping != null && !waiting && !notAsked && !unstableRound) {
+            best = dropping;
+            bestPing = droppingPing;
         }
         if (best == null) {
             final boolean nobody = !waiting || now - batchStartedAt >= ASK_OTHERS_MS;
@@ -628,6 +640,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         final long now = SystemClock.elapsedRealtime();
         trouble.addLast(now);
         pruneTrouble(now);
+        if (trouble.size() >= TROUBLE_LIMIT) {
+            ProxyCheckScheduler.getInstance().noteDropping(SharedConfig.currentProxy); // also if nothing leaves it: it is not "the fastest"
+        }
     }
 
     private void pruneTrouble(long now) {
@@ -745,6 +760,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         } else if (id == NotificationCenter.proxySettingsChanged) {
             if (!switching) {
                 lastUserChoiceAt = SystemClock.elapsedRealtime(); // the user's own choice is kept a while (R142)
+                ProxyCheckScheduler.getInstance().forgetDropping(SharedConfig.currentProxy);
             }
             AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
             armed = false;

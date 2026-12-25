@@ -993,7 +993,7 @@ public final class ProxyListsController {
                 continue;
             }
             final long ms = scheduler.latestLatency(info, CheckQueue.STALE_MS);
-            if (ms > 0 && ms < bestMs) {
+            if (ms > 0 && ms < bestMs && !scheduler.isDropping(info)) {
                 best = info;
                 bestMs = ms;
             }
@@ -1016,7 +1016,11 @@ public final class ProxyListsController {
                 candidates.add(ProxyHealth.candidate(id, web, false, meta));
             }
         }
-        final List<String> order = FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused);
+        final List<String> order = new ArrayList<>(), dropping = new ArrayList<>();
+        for (String id : FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused)) {
+            (ProxyCheckScheduler.getInstance().isDropping(byId.get(id)) ? dropping : order).add(id);
+        }
+        order.addAll(dropping); // they answer, and the connection does not hold (REVIEW R239)
         final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
         for (List<String> group : ProxyHealth.failoverBatches(order)) {
             final List<SharedConfig.ProxyInfo> batch = new ArrayList<>(group.size());
