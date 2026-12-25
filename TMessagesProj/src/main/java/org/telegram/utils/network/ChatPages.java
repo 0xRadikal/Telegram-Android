@@ -1,0 +1,78 @@
+package org.telegram.utils.network;
+
+import android.os.SystemClock;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLog;
+import org.telegram.messenger.SharedConfig;
+import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.RequestDelegate;
+import org.telegram.tgnet.TLRPC;
+
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Pages of the list of chats, through a proxy (REVIEW R236).
+ * <p>
+ * Where proxies are needed, connections to them may carry only their first ten packets or so. All small answers arrive there, the pinned
+ * chats too, and a page of 100 chats never does. {@link PageSize} says how many to ask for, and a page that is late is asked for again,
+ * smaller. Without a proxy nothing changes.
+ */
+public final class ChatPages {
+    private static final long TICK_MS = 1_000;
+
+    private final int account;
+    private final PageSize size = new PageSize(100, 20, 5);
+    private volatile int session; // another one after a log out
+
+    public ChatPages(int account) {
+        this.account = account;
+    }
+
+    /** Asks for so many chats, or for fewer: when the answer comes, req.limit says how many. */
+    public void send(TLRPC.TL_messages_getDialogs req, int count, RequestDelegate onComplete) {
+        final SharedConfig.ProxyInfo proxy = SharedConfig.isProxyEnabled() ? SharedConfig.currentProxy : null;
+        if (proxy == null) {
+            req.limit = count;
+            ConnectionsManager.getInstance(account).sendRequest(req, onComplete);
+            return;
+        }
+        final String path = ApplicationLoader.getCurrentNetworkType() + " " + proxy.settings.getAddress() + ":" + proxy.settings.getPort();
+        final int limit = size.of(count, path);
+        final long askedAt = SystemClock.elapsedRealtime();
+        final AtomicBoolean over = new AtomicBoolean();
+        req.limit = limit;
+        final int token = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+            if (over.compareAndSet(false, true)) {
+                if (error == null) size.arrived(limit, SystemClock.elapsedRealtime() - askedAt, path);
+                onComplete.run(response, error);
+            }
+        });
+        if (!size.canShrink(limit)) return;
+        final int asked = session;
+        AndroidUtilities.runOnUIThread(new Runnable() {
+            private long waited; // with a connection: without one nothing can come
+
+            @Override
+            public void run() {
+                if (over.get() || asked != session) return;
+                final int state = ConnectionsManager.getInstance(account).getConnectionState();
+                if (state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating) waited += TICK_MS;
+                if (waited < PageSize.PATIENCE_MS) {
+                    AndroidUtilities.runOnUIThread(this, TICK_MS);
+                } else if (over.compareAndSet(false, true)) {
+                    ConnectionsManager.getInstance(account).cancelRequest(token, true);
+                    size.late(limit, path);
+                    FileLog.d("chat pages: " + limit + " chats did not come, " + size.of(count, path) + " are asked for");
+                    send(req, count, onComplete);
+                }
+            }
+        }, TICK_MS);
+    }
+
+    /** After a log out: what was asked for is not asked for again. */
+    public void cleanup() {
+        session++;
+    }
+}

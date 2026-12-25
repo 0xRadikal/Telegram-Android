@@ -51,6 +51,7 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.util.Consumer;
 
+import org.telegram.utils.network.ChatPages;
 import org.telegram.utils.wallpaper.WallpaperFiles;
 import org.telegram.SQLite.SQLiteCursor;
 import org.telegram.SQLite.SQLiteDatabase;
@@ -350,6 +351,7 @@ public class MessagesController extends BaseController implements NotificationCe
     public boolean dialogsLoaded;
     private SparseIntArray nextDialogsCacheOffset = new SparseIntArray();
     private SparseBooleanArray loadingDialogs = new SparseBooleanArray();
+    private final ChatPages chatPages = new ChatPages(currentAccount); // through a proxy a page of 100 chats may never arrive
     private SparseBooleanArray dialogsEndReached = new SparseBooleanArray();
     private SparseBooleanArray serverDialogsEndReached = new SparseBooleanArray();
 
@@ -4533,6 +4535,7 @@ public class MessagesController extends BaseController implements NotificationCe
         blockedEndReached = false;
         firstGettingTask = false;
         updatingState = false;
+        chatPages.cleanup();
         resetingDialogs = false;
         lastStatusUpdateTime = 0;
         offlineSent = false;
@@ -10568,7 +10571,6 @@ public class MessagesController extends BaseController implements NotificationCe
             getMessagesStorage().getDialogs(folderId, offset == 0 ? 0 : nextDialogsCacheOffset.get(folderId, 0), count, folderId == 0 && offset == 0);
         } else {
             TLRPC.TL_messages_getDialogs req = new TLRPC.TL_messages_getDialogs();
-            req.limit = count;
             req.exclude_pinned = true;
             if (folderId != 0) {
                 req.flags |= 2;
@@ -10640,10 +10642,10 @@ public class MessagesController extends BaseController implements NotificationCe
                     req.offset_peer = new TLRPC.TL_inputPeerEmpty();
                 }
             }
-            getConnectionsManager().sendRequest(req, (response, error) -> {
+            chatPages.send(req, count, (response, error) -> {
                 if (error == null) {
                     TLRPC.messages_Dialogs dialogsRes = (TLRPC.messages_Dialogs) response;
-                    processLoadedDialogs(dialogsRes, null, null, folderId, 0, count, 0, false, false, false);
+                    processLoadedDialogs(dialogsRes, null, null, folderId, 0, req.limit, 0, false, false, false);
                     if (onEmptyCallback != null && dialogsRes.dialogs.isEmpty()) {
                         AndroidUtilities.runOnUIThread(onEmptyCallback);
                     }
@@ -10954,10 +10956,9 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             });
             TLRPC.TL_messages_getDialogs req2 = new TLRPC.TL_messages_getDialogs();
-            req2.limit = 100;
             req2.exclude_pinned = true;
             req2.offset_peer = new TLRPC.TL_inputPeerEmpty();
-            getConnectionsManager().sendRequest(req2, (response, error) -> {
+            chatPages.send(req2, 100, (response, error) -> {
                 if (error == null) {
                     resetDialogsAll = (TLRPC.messages_Dialogs) response;
                     resetDialogs(false, seq, newPts, date, qts);
