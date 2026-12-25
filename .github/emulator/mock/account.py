@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
-SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a silent proxy).
+SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
+passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import json
 import os
@@ -150,6 +151,99 @@ def chats_case(lc, net, engine, seconds):
     return total
 
 
+def open_proxies():
+    """Settings, Data and Storage, Proxy Settings. True if the screen is there."""
+    for label in ('Settings', 'Data and Storage', 'Proxy Settings'):
+        for _ in range(6):
+            nodes = d.ui_nodes()
+            n = d.find(nodes, label, exact=True) or d.find(nodes, label)
+            if n:
+                d.tap_timed(n)
+                time.sleep(1.5)
+                break
+            d.swipe_up()
+            time.sleep(1)
+        else:
+            d.log('not found:', label, d.ui_texts(d.ui_nodes())[:30])
+            return False
+    return True
+
+
+def scenario_state(lc, engines):
+    """A proxy whose port is open, and nothing comes back (what a filter leaves of one, or a dead server's firewall)."""
+    for e in engines:
+        name = 'silent-' + e
+        proxy, prof = CASES['silent']
+        d.netlab('/profile', prof)
+        d.netlab('/kill', {})
+        fresh(e, proxy, name)
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        head = []
+        while d.device_ms() - t0 < 70_000:
+            head.append(((d.device_ms() - t0) // 1000, (title()[0] or ['?'])[0]))
+            time.sleep(1)
+        d.screenshot(name + '-chats')
+        rows = []
+        if open_proxies():
+            for i in range(14):
+                texts = d.ui_texts(d.ui_nodes())
+                rows.append(next((x for x in texts if re.search(r'^(Connected|Connecting|Unavailable|Checking|Available)', x)), '?'))
+                if i in (1, 6, 12):
+                    d.screenshot(f'{name}-row-{i}')
+                time.sleep(1)
+        states = [(t - t0, re.search(r'state (\d) -> (\d)', l).group(2)) for t, l in lc.lines_since(t0, r'account0: .*connection state \d -> \d')]
+        end = d.device_ms() - t0
+        up = sum((states[i + 1][0] if i + 1 < len(states) else end) - t for i, (t, s) in enumerate(states) if s == '3')
+        lied = sum(1 for _, x in head if x == 'Telegram')
+        d.step('state', engine=e, ok=lied <= 1 and up == 0, readings=len(head), said_telegram=lied, head=head[:40], rows=rows,
+               connected_ms=up, of_ms=end, times_connected=sum(1 for _, s in states if s == '3'))
+
+
+DOH = ['1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '94.140.14.14', '185.222.222.222']
+LIE = '10.10.34.35'
+BLOCKED = ['192.0.2.1', '192.0.2.2', '192.0.2.3']
+KNOWN = 'a.203.0.113.11.nip.io'           # a public service: the name has the address that it contains, for every DNS
+
+
+def scenario_names(lc, engines, seconds):
+    good = profile('x', {'delay_ms': 60})['rules']
+    silent = {'id': 'blocked', 'hosts': BLOCKED + [LIE], 'action': 'hang'}
+    doh_open, doh_shut = {'id': 'doh', 'hosts': DOH, 'action': 'direct'}, {'id': 'doh', 'hosts': DOH, 'action': 'hang'}
+    refuse = {'action': 'refuse'}
+    cases = {
+        # one address of four gets through, as on TCI
+        'one-of-four': ('four.lab.example', {'rules': [silent, doh_shut] + good, 'dns': [{'name': r'four\.lab\.example', 'action': 'poison', 'ip': BLOCKED + [GOOD[0]]}]}),
+        # the phone's DNS names the filter's server; 1.1.1.1 is open
+        'dns-lies': (KNOWN, {'rules': [silent, doh_open] + good, 'dns': [{'name': r'.*nip\.io', 'action': 'poison', 'ip': LIE}]}),
+        # the phone's DNS tells the truth, no secure server gets through, as on Rightel
+        'doh-blocked': (KNOWN, {'rules': [silent, doh_shut] + good, 'dns': []}),
+    }
+    for case, (host, prof) in cases.items():
+        for e in engines:
+            name = f'{case}-{e}'
+            d.netlab('/profile', {'name': name, 'default': refuse, **prof})
+            d.netlab('/kill', {})
+            fresh(e, (host, GOOD[1], GOOD[2]), name)
+            since = d.netlab('/log?since=0')['next'] - 1
+            t0 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            first = None
+            end = time.time() + seconds
+            while time.time() < end and first is None:
+                time.sleep(1.5)
+                got = lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')
+                first = got[0][0] - t0 if got else None
+            d.screenshot(name)
+            conns, _ = d.lab_since(since)
+            tried = {}
+            for c in conns:
+                if c.get('host') in BLOCKED + [LIE, GOOD[0]] + DOH:
+                    tried[c['host']] = tried.get(c['host'], 0) + 1
+            said = [l.split('proxy names: ', 1)[1][:110] for _, l in lc.lines_since(t0, r'proxy names: ')]
+            d.step('names', case=case, engine=e, ok=first is not None, first_chats_s=first and round(first / 1000, 1), tried=tried, log=said[:12])
+
+
 def main():
     lc = None
     code = 0
@@ -171,7 +265,12 @@ def main():
         if 'chats' in d.SCENARIOS:
             for net in cases:
                 for e in engines:
-                    chats_case(lc, net, e, int(os.environ.get('SECONDS_EACH', '150')))
+                    for _ in range(int(os.environ.get('TIMES', '1'))):
+                        chats_case(lc, net, e, int(os.environ.get('SECONDS_EACH', '150')))
+        if 'state' in d.SCENARIOS:
+            scenario_state(lc, engines)
+        if 'names' in d.SCENARIOS:
+            scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
     except Exception as e:  # noqa: BLE001
         code = 1
         d.RESULTS['error'] = repr(e)

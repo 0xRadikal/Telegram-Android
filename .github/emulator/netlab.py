@@ -21,7 +21,7 @@ Rules can match the destination at CONNECT time (cidr, ports, hosts) or its firs
 which needs the connection accepted first, as a DPI box sees it. A catch-all rule can spread destinations over several
 behaviours by a stable hash (buckets). A global flap takes the network down and up on a schedule.
 
-A small DNS server (UDP 127.0.0.2:53) can pass, answer NXDOMAIN, poison (an A record of its choice), drop or delay.
+A small DNS server (UDP 127.0.0.2:53) can pass, answer NXDOMAIN, poison (`ip`: an A record of its choice, or several), drop or delay.
 
 Control API, JSON over HTTP on 127.0.0.1:18119: GET /health, GET|POST /profile, GET /log?since=N, GET /dns?since=N,
 POST /kill, POST /freeze[?host=H], POST /egress, POST /egress/probe. Every connection is logged (destination, SNI, rule, action, bytes, times,
@@ -610,11 +610,12 @@ class Lab:
     @staticmethod
     def _dns_reply(query, qend, rcode=0, a=None):
         flags = (0x8180 if query[2] & 0x01 else 0x8080) | rcode     # QR, RD copied, RA, rcode
-        an = 1 if a else 0
+        a = [a] if isinstance(a, str) else a or []
+        an = len(a)
         head = query[:2] + struct.pack('>HHHHH', flags, 1, an, 0, 0)
         out = head + query[12:qend]
-        if a:
-            out += b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, 60, 4) + socket.inet_aton(a)
+        for ip in a:
+            out += b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, 60, 4) + socket.inet_aton(ip)
         return out
 
     async def _dns_forward(self, data):
