@@ -134,7 +134,9 @@ public class FileMirrorTest {
         assertEquals("nobody has the next one", "v65", text(m.get(66, NOW + 6)));
         says.put("b", "again");
         assertEquals("four days later, a page that names none", "again", text(m.get(0, NOW + 5 * DAY)));
-        assertEquals("the version is not forgotten", "again", text(m.get(65, NOW + 5 * DAY + 1)));
+        final int before = asked.size();
+        assertEquals("again", text(m.get(65, NOW + 5 * DAY + 1)));
+        assertEquals("the version is not forgotten", before, asked.size());
     }
 
     /** The clock was set back: the copy is from the future, and nobody knows how old it is. */

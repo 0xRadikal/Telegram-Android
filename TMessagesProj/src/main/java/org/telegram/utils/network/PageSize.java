@@ -3,16 +3,14 @@ package org.telegram.utils.network;
 /**
  * How much to ask for at once where a connection may carry only so much.
  * <p>
- * Some filters let every connection through for its first ten packets or so, and then nothing more. Small answers arrive, so everything
+ * Some filters let every connection through for its first few kilobytes, and then nothing more. Small answers arrive, so everything
  * looks connected; a page of 100 chats is some 50 KB, and never does, however often it is sent again: the list stays empty but for the
- * pinned chats. So the first page is a screenful, the next ones grow while they come quickly, and one that does not come is asked for
- * again, smaller. What was learned holds for the network and the proxy it was learned on, the path.
+ * pinned chats. So the first page is a screenful, which is there sooner on any network, the next ones are full ones, and one that does
+ * not come is asked for again, smaller. What was learned holds for the network and the proxy it was learned on, the path.
  */
 public final class PageSize {
-    /** A page is late after so long, if as much as it weighs has arrived meanwhile. */
+    /** A page may be late after so long. */
     public static final long PATIENCE_MS = 15_000;
-    /** One that came within this time leaves room for more. */
-    public static final long QUICK_MS = 5_000;
 
     private final int max, first, min, weight;
     private Object path;
@@ -46,12 +44,13 @@ public final class PageSize {
     }
 
     /**
-     * Whether a smaller page should be asked for instead. Where connections are cut, parts of the page arrive again and again; in an outage
-     * nothing does, and then its size is not to blame.
+     * Whether a smaller page should be asked for instead. Where connections are cut, parts of the page arrive again and again, and the
+     * connection is lost each time. On a slow link it is not, however long the page takes; in an outage nothing arrives.
      * @param received bytes, of anything, since the page was asked for
+     * @param lost     how often the connection was lost since then
      */
-    public boolean isLate(int asked, long waitedMs, long received) {
-        return canShrink(asked) && waitedMs >= PATIENCE_MS && received >= (long) asked * weight;
+    public boolean isLate(int asked, long waitedMs, long received, int lost) {
+        return canShrink(asked) && waitedMs >= PATIENCE_MS && lost > 0 && received >= (long) asked * weight;
     }
 
     /** A page of this size did not come: back to one that did, or to half of it. */
@@ -61,10 +60,10 @@ public final class PageSize {
         size = Math.min(size, cap);
     }
 
-    /** A page of this size has come, after so long. */
-    public synchronized void arrived(int asked, long tookMs, Object path) {
+    /** A page of this size has come. The next one after a screenful is what is missing from a full one, and then full ones follow. */
+    public synchronized void arrived(int asked, Object path) {
         if (!path.equals(this.path)) return;
         came = Math.max(came, asked);
-        if (asked >= size && tookMs <= QUICK_MS) size = Math.min(cap, size * 2);
+        if (asked >= size) size = Math.min(cap, size < max - size ? max - size : max);
     }
 }
