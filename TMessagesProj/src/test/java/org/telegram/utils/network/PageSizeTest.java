@@ -11,7 +11,7 @@ public class PageSizeTest {
     private static final String A = "1 proxy.example:443", B = "0 proxy.example:443";
 
     private static PageSize chats() {
-        return new PageSize(100, 20, 5);
+        return new PageSize(100, 20, 5, 500);
     }
 
     @Test public void aScreenfulFirstThenMore() {
@@ -77,6 +77,16 @@ public class PageSizeTest {
         assertEquals("nothing above it has come", 5, p.of(100, A));
     }
 
+    @Test public void lateOnlyIfSomethingArrives() {
+        PageSize p = chats();
+        assertTrue(p.isLate(20, 15_000, 10_000));
+        assertFalse("it may still come", p.isLate(20, 14_999, 90_000));
+        assertFalse("an outage, or a link that is slower than anything", p.isLate(20, 600_000, 9_999));
+        assertFalse(p.isLate(40, 15_000, 19_999));
+        assertTrue(p.isLate(40, 15_000, 20_000));
+        assertFalse("there is no smaller one", p.isLate(5, 600_000, 900_000));
+    }
+
     /** Another network, or another proxy: nothing learned holds, and an answer that was asked for before says nothing. */
     @Test public void anotherPath() {
         PageSize p = chats();
@@ -93,7 +103,7 @@ public class PageSizeTest {
     @Test public void sizesThatMakeNoSense() {
         for (int[] s : new int[][] {{5, 10, 1}, {10, 5, 6}, {10, 5, 0}, {0, 0, 0}}) {
             try {
-                new PageSize(s[0], s[1], s[2]);
+                new PageSize(s[0], s[1], s[2], 500);
                 fail(s[0] + ", " + s[1] + ", " + s[2]);
             } catch (IllegalArgumentException expected) {
                 // as it should be

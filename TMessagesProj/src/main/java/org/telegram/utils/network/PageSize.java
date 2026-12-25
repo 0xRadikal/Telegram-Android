@@ -9,22 +9,24 @@ package org.telegram.utils.network;
  * again, smaller. What was learned holds for the network and the proxy it was learned on, the path.
  */
 public final class PageSize {
-    /** A page that has not come for so long, while there was a connection, is late. */
+    /** A page is late after so long, if as much as it weighs has arrived meanwhile. */
     public static final long PATIENCE_MS = 15_000;
     /** One that came within this time leaves room for more. */
     public static final long QUICK_MS = 5_000;
 
-    private final int max, first, min;
+    private final int max, first, min, weight;
     private Object path;
     private int size; // to ask for now
     private int cap;  // no more than this
     private int came; // the largest that has come
 
-    public PageSize(int max, int first, int min) {
+    /** @param weight of one of what a page holds many of, in bytes, about */
+    public PageSize(int max, int first, int min, int weight) {
         if (min < 1 || first < min || max < first) throw new IllegalArgumentException(max + ", " + first + ", " + min);
         this.max = max;
         this.first = first;
         this.min = min;
+        this.weight = weight;
     }
 
     /** How many to ask for on this path when so many are wanted. */
@@ -41,6 +43,15 @@ public final class PageSize {
     /** Whether there is a smaller page to try when one of this size is late. */
     public boolean canShrink(int asked) {
         return asked > min;
+    }
+
+    /**
+     * Whether a smaller page should be asked for instead. Where connections are cut, parts of the page arrive again and again; in an outage
+     * nothing does, and then its size is not to blame.
+     * @param received bytes, of anything, since the page was asked for
+     */
+    public boolean isLate(int asked, long waitedMs, long received) {
+        return canShrink(asked) && waitedMs >= PATIENCE_MS && received >= (long) asked * weight;
     }
 
     /** A page of this size did not come: back to one that did, or to half of it. */
