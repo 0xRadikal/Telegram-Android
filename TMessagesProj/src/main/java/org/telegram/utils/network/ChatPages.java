@@ -3,7 +3,6 @@ package org.telegram.utils.network;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
-import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.StatsController;
 import org.telegram.tgnet.ConnectionsManager;
@@ -13,20 +12,18 @@ import org.telegram.tgnet.TLRPC;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Pages of the list of chats, through a proxy (REVIEW R236).
+ * The pages of the list of chats, through a proxy (REVIEW R236).
  * <p>
  * Where proxies are needed, connections to them may carry only so many kilobytes each. All small answers arrive there, the pinned chats
- * too, and a page of 100 chats never does. Such a page is asked for again, smaller ({@link PageSize}). Where pages come, and without a
- * proxy, nothing changes.
+ * too, and a page of 100 chats never does. So the pages begin small, and grow with what comes through ({@link PageSize}); one that is
+ * late is asked for again, smaller. Without a proxy nothing changes.
  */
-public final class ChatPages implements NotificationCenter.NotificationCenterDelegate {
-    private static final long TICK_MS = 1_000;
+public final class ChatPages {
+    private static final long TICK_MS = 500;
 
     private final int account;
-    private final PageSize size = new PageSize(20, 5);
+    private final PageSize size = new PageSize(100, 20, 5);
     private volatile int session; // another one after a log out
-    private boolean observing, connected; // UI thread
-    private int lost;                     // how often the connection was
 
     public ChatPages(int account) {
         this.account = account;
@@ -46,25 +43,34 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
         req.limit = limit;
         final int token = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
             if (over.compareAndSet(false, true)) {
+                if (response instanceof TLRPC.messages_Dialogs) {
+                    size.arrived(((TLRPC.messages_Dialogs) response).dialogs.size(), path);
+                }
                 onComplete.run(response, error);
             }
         });
-        if (!size.canShrink(limit)) return;
         final int asked = session;
         final long before = received();
         AndroidUtilities.runOnUIThread(new Runnable() {
             // Not only while connected: where every connection is cut in the middle of the page, nothing else gets through either, and
-            // Telegram is "connecting" nearly all the time.
+            // Telegram is "connecting" nearly all the time. (It is looked at now and then only: tgnet's engine says "connecting" for a
+            // moment at times without having lost anything.)
             private long waited;
-            private int lostBefore = -1;
+            private int lost;
+            private boolean connected;
 
             @Override
             public void run() {
                 if (over.get() || asked != session) return;
-                observe();
-                if (lostBefore < 0) lostBefore = lost;
-                if (ConnectionsManager.getInstance(account).getConnectionState() != ConnectionsManager.ConnectionStateWaitingForNetwork) waited += TICK_MS;
-                if (!size.isLate(limit, waited, received() - before, lost - lostBefore)) {
+                final int state = ConnectionsManager.getInstance(account).getConnectionState();
+                final boolean now = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
+                if (!now) {
+                    size.lost(); // what comes next comes over another connection
+                    if (connected) lost++;
+                }
+                connected = now;
+                if (state != ConnectionsManager.ConnectionStateWaitingForNetwork) waited += TICK_MS;
+                if (!size.isLate(limit, waited, received() - before, lost)) {
                     AndroidUtilities.runOnUIThread(this, TICK_MS);
                 } else if (over.compareAndSet(false, true)) {
                     ConnectionsManager.getInstance(account).cancelRequest(token, true);
@@ -73,27 +79,7 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
                     send(req, count, onComplete);
                 }
             }
-        }, TICK_MS);
-    }
-
-    private void observe() {
-        if (!observing) {
-            observing = true;
-            NotificationCenter.getInstance(account).addObserver(this, NotificationCenter.didUpdateConnectionState);
-            didReceivedNotification(NotificationCenter.didUpdateConnectionState, account);
-        }
-    }
-
-    @Override
-    public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.didUpdateConnectionState) {
-            final int state = ConnectionsManager.getInstance(this.account).getConnectionState();
-            final boolean now = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
-            if (connected && !now) {
-                lost++;
-            }
-            connected = now;
-        }
+        });
     }
 
     private long received() {

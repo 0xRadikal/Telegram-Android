@@ -4,10 +4,13 @@ package org.telegram.utils.network;
  * How much to ask for at once where a connection may carry only so much.
  * <p>
  * Some filters let every connection through for its first few kilobytes, and then nothing more. Small answers arrive, so everything
- * looks connected; a page of 100 chats is some 50 KB, and never does, however often it is sent again: the list stays empty but for the
- * pinned chats. So one that does not come is asked for again, smaller, and the next ones are no larger. What was learned holds for the
- * network and the proxy it was learned on, the path. Where pages come, nothing changes. (A small first page and larger ones after it
- * was tried: on EDGE the first chats were there 3 s sooner, and on GPRS all 400 of them 50 s later.)
+ * looks connected; a page of 100 chats is some 50 KB, and never does, however often it is sent again. It must not even be asked for:
+ * the server sends it first over every new connection, and tgnet's engine tells it only once that nobody wants the answer any more,
+ * over a connection that is dead by then. (Emulator runs 51753643765 and 51715287273: in 320 s no chat at all, and all 400 in 102 s.)
+ * <p>
+ * So a page is no larger than what has come through since a connection was last lost: 20, 20, 40, 80, 100. Whoever carried that carries
+ * the next page as well, at the latest over a new connection. What was learned holds for the network and the proxy it was learned on,
+ * the path. A page that does not come all the same is asked for again, smaller.
  */
 public final class PageSize {
     /** A page may be late after so long. */
@@ -15,32 +18,43 @@ public final class PageSize {
     /** So much of it, or of anything, has arrived meanwhile: in an outage nothing does. */
     public static final long SOME_BYTES = 8 * 1024;
 
-    private final int[] smaller;
+    private final int max, first, min;
     private Object path;
-    private int limit; // no more than this
+    private int start;   // so many at least
+    private int carried; // came since the connection was last lost
+    private int proven;  // the most that ever did
 
-    /** @param smaller the sizes to try, one after the other, where a page does not come */
-    public PageSize(int... smaller) {
-        this.smaller = smaller.clone();
+    public PageSize(int max, int first, int min) {
+        this.max = max;
+        this.first = first;
+        this.min = min;
     }
 
     /** How many to ask for on this path when so many are wanted. */
     public synchronized int of(int wanted, Object path) {
         if (!path.equals(this.path)) {
             this.path = path;
-            limit = Integer.MAX_VALUE;
+            start = first;
+            carried = proven = 0;
         }
-        return Math.min(wanted, limit);
+        return Math.min(wanted, Math.min(max, Math.max(start, proven)));
     }
 
-    /** The next smaller size to try; 0: there is none. */
-    private int below(int asked) {
-        for (int s : smaller) if (s < asked) return s;
-        return 0;
+    /** So many have come. */
+    public synchronized void arrived(int rows, Object path) {
+        if (path.equals(this.path)) {
+            carried += rows;
+            proven = Math.max(proven, carried);
+        }
+    }
+
+    /** The connection was lost. */
+    public synchronized void lost() {
+        carried = 0;
     }
 
     public boolean canShrink(int asked) {
-        return below(asked) > 0;
+        return asked > min;
     }
 
     /**
@@ -53,8 +67,11 @@ public final class PageSize {
         return canShrink(asked) && waitedMs >= PATIENCE_MS && lost > 0 && received >= SOME_BYTES;
     }
 
-    /** A page of this size did not come. */
+    /** A page of this size did not come: from the start, or from half of it. */
     public synchronized void late(int asked, Object path) {
-        if (path.equals(this.path) && canShrink(asked)) limit = Math.min(limit, below(asked));
+        if (path.equals(this.path)) {
+            if (asked <= start) start = Math.max(min, asked / 2);
+            carried = proven = 0;
+        }
     }
 }
