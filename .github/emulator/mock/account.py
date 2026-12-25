@@ -332,10 +332,11 @@ def scenario_miniapp(lc, engines):
     site = {'id': 'site', 'hosts': ['203.0.113.50'], 'action': 'direct', 'to': ['127.0.0.1', 7103]}
     org, others = r'(.*\.)?telegram\.org', r'(fragment\.com|telega\.one)'
     web = {'id': 'web', 'hosts': ['149.154.167.99', '95.161.64.100'], 'action': 'direct'}      # telegram.org, telega.one: not the mock's
+    # What is blocked comes first: the true address of fragment.com is good for five minutes, and Android keeps it (run 51713730586).
     cases = {
-        'org-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}]),
-        'fragment-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': r'fragment\.com', 'action': 'poison', 'ip': LIE}]),
         'all-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': others, 'action': 'poison', 'ip': LIE}]),
+        'fragment-silent': ([web], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': r'fragment\.com', 'action': 'poison', 'ip': LIE}]),
+        'org-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}]),
         'org-reset': ([{'id': 'sni', 'sni': [org], 'action': 'refuse'}, web], []),
         'open': ([web], []),
     }

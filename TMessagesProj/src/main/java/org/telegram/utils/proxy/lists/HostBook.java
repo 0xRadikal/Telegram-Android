@@ -140,8 +140,8 @@ public final class HostBook {
             public int compare(Address a, Address b) {
                 final int ra = rank(a, network, now), rb = rank(b, network, now);
                 if (ra != rb) return ra < rb ? -1 : 1;
-                if (ra == 0) return Long.compare(at(b.worked, network), at(a.worked, network));     // the latest success first
-                if (ra == 4) return Long.compare(at(a.failed, network), at(b.failed, network));     // the oldest failure first
+                if (ra == 0) return Long.compare(at(b.worked, network), at(a.worked, network));     // the latest success here first
+                if (ra == 3) return Long.compare(at(a.failed, network), at(b.failed, network));     // the oldest failure first
                 return 0;
             }
         });
@@ -150,13 +150,12 @@ public final class HostBook {
         return out;
     }
 
-    /** 0 worked here, 1 worked on another network, 2 named by secure DNS, 3 by the network's, 4 did not answer here lately. */
+    /** 0 has worked, on this network or another, 1 named by secure DNS, 2 by the network's, 3 did not answer here lately. */
     private static int rank(Address a, int network, long now) {
         final long worked = at(a.worked, network), failed = at(a.failed, network);
-        if (failed > worked && now - failed < FAILED_MS) return 4;
-        if (worked > 0) return 0;
-        if (a.lastWorked() > 0) return 1;
-        return a.secure ? 2 : 3;
+        if (failed > worked && now - failed < FAILED_MS) return 3;
+        if (a.lastWorked() > 0) return 0;
+        return a.secure ? 1 : 2;
     }
 
     private static long at(Map<Integer, Long> m, int network) {

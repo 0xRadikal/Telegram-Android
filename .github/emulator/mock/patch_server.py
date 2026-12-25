@@ -95,6 +95,18 @@ one('''        } else if decoded.header.salt != salt
             && !shared_ref''', '''        } else if EXTERNAL.get().is_none()
             && decoded.header.salt != salt
             && !shared_ref''')
+# An answer that the client drops leaves the real server's queue (core.telegram.org/mtproto/service_messages, rpc_answer_dropped). The test
+# server kept it, and sent it first over every new connection: where one carries 16 KB, nothing behind it ever came (run 51713007366).
+one('''                    ids::RPC_DROP_ANSWER => {}
+''', '''                    ids::RPC_DROP_ANSWER => {
+                        let dropped = i64::from_le_bytes(message.body[4..12].try_into().unwrap());
+                        session.unacked.retain(|(_, _, body)| {
+                            !(body.len() >= 12
+                                && u32::from_le_bytes(body[..4].try_into().unwrap()) == ids::RPC_RESULT
+                                && i64::from_le_bytes(body[4..12].try_into().unwrap()) == dropped)
+                        });
+                    }
+''')
 open(path, 'w', encoding='utf-8').write(s)
 
 open(root + 'src/bin/mock-telegram.rs', 'w', encoding='utf-8').write('''//! mock-telegram <address of the datacenter> <address of api.py> [<address of a door> <its secret, hex>]...
