@@ -599,6 +599,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
 
     /** For half an hour the others come first, whatever this one's ping. */
     public void noteDropping(SharedConfig.ProxyInfo info) {
+        if (info == null) {
+            return; // the state may still be reported when the proxy has just been deleted
+        }
         final int network = ApplicationLoader.getAutodownloadNetworkType();
         if (network != droppingOn) {
             droppingOn = network;

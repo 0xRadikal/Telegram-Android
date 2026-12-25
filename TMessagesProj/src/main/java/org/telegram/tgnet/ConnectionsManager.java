@@ -135,7 +135,6 @@ public class ConnectionsManager extends BaseController {
 
     private static AsyncTask currentTask;
 
-
     public static final Executor DNS_THREAD_POOL_EXECUTOR;
     public static final int CPU_COUNT = Runtime.getRuntime().availableProcessors();
     private static final int CORE_POOL_SIZE = Math.max(2, Math.min(CPU_COUNT - 1, 4));
