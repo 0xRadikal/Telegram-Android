@@ -161,6 +161,7 @@ import org.telegram.ui.bots.BotWebViewSheet;
 import org.telegram.ui.bots.ChatAttachAlertBotWebViewLayout;
 import org.telegram.ui.bots.SetupEmojiStatusSheet;
 import org.telegram.ui.bots.WebViewRequestProps;
+import org.telegram.utils.network.WebAppScript;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -4136,6 +4137,12 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         d("proxying ton");
                         firstRequest = false;
                         return proxyTON(request);
+                    }
+                    if (bot && request != null) {
+                        final WebResourceResponse script = WebAppScript.intercept(request.getUrl()); // telegram.org is blocked where proxies are used
+                        if (script != null) {
+                            return script;
+                        }
                     }
                     if (!bot && opener != null && firstRequest) {
                         HttpURLConnection connection = null;
