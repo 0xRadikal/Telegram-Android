@@ -4,7 +4,8 @@ SCENARIOS: chats (the list of chats on every network, with both engines), state 
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
 miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
 newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
-firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the last two work),
+firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the fifth and the ninth work),
+dnsmenu (the DNS row of the proxy screen, its menu, a server of the user's own, and one that is silent),
 leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
@@ -412,6 +413,64 @@ def scenario_newinstall(lc, engines, seconds):
                checks_answered=sum(' ms' in x for x in keys), engine_log=keys[:14], log=said[:24])
 
 
+def scenario_dnsmenu(lc, engines):
+    name = 'dnsmenu'
+    host = 'menu-%d.203.0.113.11.nip.io' % int(time.time())
+    good = profile('x', {'delay_ms': 60})['rules']
+    d.netlab('/profile', {'name': name, 'default': {'action': 'direct'}, 'rules': [{'id': 'silent', 'hosts': ['192.0.2.77'], 'action': 'hang'}] + good, 'dns': []})
+    d.netlab('/kill', {})
+    fresh(engines[0], (host, GOOD[1], GOOD[2]), name)
+    head = ["<?xml version='1.0' encoding='utf-8' standalone='yes' ?>", '<map>']
+    d.push_prefs('mainconfig', ('\n'.join(head + [
+        '<boolean name="android_mtproto_engine" value="%s" />' % ('true' if engines[0] == 'rust' else 'false'),
+        '<string name="proxy_ip">%s</string>' % host, '<int name="proxy_port" value="443" />', '<string name="proxy_secret">%s</string>' % GOOD[2],
+        '<int name="proxy_type" value="1" />', '<boolean name="proxy_enabled" value="true" />',
+        '<string name="proxy_list">%s</string>' % proxy_list([(host, GOOD[1], GOOD[2]), TLS]), '</map>']) + '\n').encode())
+    d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+    time.sleep(12)
+    r = {'page': open_proxies()}
+    time.sleep(2)
+    d.screenshot(name + '-1-page')
+
+    def value():
+        t = next((x for x in d.ui_texts(d.ui_nodes()) if x.startswith('DNS')), None)
+        return t and t.replace('\n', ' | ')
+
+    def saved():
+        x = d.read_prefs()[1]
+        return d.pref(x, 'int', 'proxy_dns'), d.pref(x, 'string', 'proxy_dns_server')
+    r['row'] = value()
+    if d.tap_label('DNS', attempts=2) is not None:
+        time.sleep(1.2)
+        d.screenshot(name + '-2-menu')
+        r['menu'] = [x for x in d.ui_texts(d.ui_nodes()) if re.search(r'Automatic|Network|Cloudflare|Google|Custom|addresses', x)]
+        d.tap_label('Cloudflare', attempts=2, exact=True)
+        time.sleep(1.5)
+        r['cloudflare'] = [value(), saved()]
+
+    def custom(text, shot):
+        d.tap_label('DNS', attempts=2)
+        time.sleep(1.2)
+        d.tap_label('Custom…', 'dns.google', attempts=2)
+        time.sleep(1.5)
+        d.shell('input keycombination 113 29 && input keyevent 67')  # all of it, and away
+        d.shell("input text '%s'" % text)
+        time.sleep(1)
+        d.screenshot(shot + '-typed')
+        d.tap_label('Done', attempts=2, exact=True)
+        time.sleep(6)
+        d.screenshot(shot + '-done')
+        return [x for x in d.ui_texts(d.ui_nodes()) if re.search(r'answer|Use Anyway|DNS', x)][:6]
+    r['own'] = [custom('dns.google', name + '-3-own'), value(), saved()]
+    r['silent'] = [custom('192.0.2.77', name + '-4-silent'), saved()]
+    d.tap_label('Cancel', attempts=1, exact=True)
+    time.sleep(1)
+    d.shell('input keyevent 4')
+    time.sleep(1)
+    r['after_cancel'] = saved()
+    d.step('dnsmenu', ok=r['row'] is not None and r.get('cloudflare', [0, [0]])[1][0] == '2' and r['own'][2][0] == '4', **r)
+
+
 def scenario_leaves(lc, engines, seconds):
     bad = {'cut16k': {'delay_ms': 40, 'stop_down': {'bytes': 16000, 'how': 'silent'}}, 'drops': {'delay_ms': 40, 'die_after_s': [3, 8]}}
     for case, spec in bad.items():
@@ -481,7 +540,12 @@ def scenario_firstlist(lc, engines):
                     d.tap_timed(b)
                 break
         added = d.device_ms()
-        time.sleep(16)
+        end = time.time() + 45
+        while time.time() < end:                                 # the row says the best one's time as soon as one has answered
+            time.sleep(0.7)
+            if any(re.search(r'Connect to the fastest\s+\d+ ms', x) for x in d.ui_texts(d.ui_nodes())):
+                r['fastest_there_s'] = round((d.device_ms() - added) / 1000, 1)
+                break
         d.screenshot(name + '-2-checked')
         ok = lc.lines_since(added, r'proxy lists: check \S+ ok, \d+ ms')
         r['first_answer_s'] = ok and round((ok[0][0] - added) / 1000, 1) or None
@@ -527,6 +591,8 @@ def main():
             scenario_state(lc, engines)
         if 'names' in d.SCENARIOS:
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
+        if 'dnsmenu' in d.SCENARIOS:
+            scenario_dnsmenu(lc, engines)
         if 'leaves' in d.SCENARIOS:
             scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
         if 'firstlist' in d.SCENARIOS:
