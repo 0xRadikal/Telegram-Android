@@ -12279,6 +12279,16 @@
     <string name="ProxyListSwitchWhenDown">Switch when the proxy is down for</string>
     <string name="ProxyListPreferFastest">Prefer the fastest</string>
     <string name="ProxyListPreferFastestInfo">Also moves to a proxy that is clearly faster, after checking both once more.</string>
+    <string name="ProxyListDns">DNS</string>
+    <string name="ProxyListDnsFinds">Find the addresses of proxies with</string>
+    <string name="ProxyListDnsAutomatic">Automatic</string>
+    <string name="ProxyListDnsNetwork">Your Network</string>
+    <string name="ProxyListDnsCustom">Custom…</string>
+    <string name="ProxyListDnsInfo">Automatic also asks secure DNS servers, as some networks give wrong addresses.</string>
+    <string name="ProxyListDnsServer">DNS Server</string>
+    <string name="ProxyListDnsServerInfo">Enter the address of a DNS over HTTPS server.</string>
+    <string name="ProxyListDnsServerSilent">This server doesn\'t answer on your current network.</string>
+    <string name="ProxyListDnsUseAnyway">Use Anyway</string>
     <string name="ProxyListProxyDeleted">Proxy deleted</string>
     <string name="ProxyListProxyDeletedInfo">Its list won\'t add it back when it updates.</string>
     <string name="ProxyListRestoreDeleted_one">Restore %1$d Deleted Proxy</string>

@@ -52,10 +52,14 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     /** Who names the addresses. */
     public static final int DNS_AUTOMATIC = 0, DNS_NETWORK = 1, DNS_CLOUDFLARE = 2, DNS_GOOGLE = 3, DNS_CUSTOM = 4;
 
-    /** By address first: where names are filtered, the names of the DNS servers are the first to go. */
-    private static final String[] CLOUDFLARE = {"https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query", "https://cloudflare-dns.com/dns-query"};
+    /**
+     * By address: where names are filtered, the names of the DNS servers are the first to go. Of seven Iranian home and mobile networks
+     * (December 2026) 162.159.36.1, which is Cloudflare's as well, answered on all, 45.11.45.11 (DNS.SB) too, 1.1.1.1 on four or five, and
+     * Google's on none.
+     */
+    private static final String[] CLOUDFLARE = {"https://162.159.36.1/dns-query", "https://1.1.1.1/dns-query", "https://cloudflare-dns.com/dns-query"};
     private static final String[] GOOGLE = {"https://dns.google/dns-query", "https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query"};
-    private static final String[] AUTOMATIC = {"https://1.1.1.1/dns-query", "https://dns.google/dns-query", "https://94.140.14.14/dns-query", "https://185.222.222.222/dns-query"};
+    private static final String[] AUTOMATIC = {"https://162.159.36.1/dns-query", "https://45.11.45.11/dns-query", "https://1.1.1.1/dns-query", "https://dns.google/dns-query"};
 
     /** The time a check has: a little more than tgnet's own 10 s, so that an answer in the last moment counts here as well. */
     private static final long CHECK_MS = 10_500;

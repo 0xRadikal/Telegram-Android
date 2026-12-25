@@ -86,6 +86,7 @@ import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ProxyDnsMenu;
 import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.RecyclerPagerView;
@@ -136,6 +137,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int proxyAddRow;
     private int proxyShadowRow;
     private int rotationRow;           // Proxy Lists (round 12): one row, its timeout and "Prefer the fastest" in a menu
+    private int dnsRow;                // Proxy Lists (R235): there if a proxy has a name instead of an address
     private int deleteAllRow;
     private int removeUnavailableRow;  // Proxy Lists (round 16, H4): "Remove N Unavailable Proxies", above Delete All
     private int myUnavailableShown;
@@ -662,6 +664,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 } else {
                     showAutoSwitchOptions(view);
                 }
+            } else if (position == dnsRow) {
+                ProxyDnsMenu.show(this, view, () -> commonAdapter.notifyItemChanged(dnsRow));
             }
         });
 
@@ -1247,6 +1251,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         } else {
             rotationRow = -1;
         }
+        dnsRow = useProxySettings && SharedConfig.currentProxy != null && ProxyDnsMenu.isNeeded() ? commonRowCount++ : -1;
         useProxyShadowRow = commonRowCount++;
         boundaryRow = commonRowCount++;
 
@@ -1852,7 +1857,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             cell.setChecked(on);
             cell.setValue(value);
         } else {
-            cell.setTextAndValueAndCheck(getString(R.string.UseProxyRotation), value, on, false);
+            cell.setTextAndValueAndCheck(getString(R.string.UseProxyRotation), value, on, dnsRow != -1);
         }
     }
 
@@ -1900,12 +1905,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         options.show();
     }
 
-    /** The rows above the tabs: Use Proxy and Auto-switch (Telegram's own rows). */
+    /** The rows above the tabs: Use Proxy, Auto-switch and DNS (Telegram's own rows). */
     private class CommonAdapter extends RecyclerListView.SelectionAdapter {
         private final static int VIEW_TYPE_SHADOW = 0,
             VIEW_TYPE_TEXT_CHECK = 3,
             VIEW_TYPE_BOUNDARY = 8,
-            VIEW_TYPE_AUTO_SWITCH = 9;
+            VIEW_TYPE_AUTO_SWITCH = 9,
+            VIEW_TYPE_DNS = 10;
 
         private final Context mContext;
 
@@ -1922,7 +1928,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             final int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow;
+            return position == useProxyRow || position == rotationRow || position == dnsRow;
         }
 
         @Override
@@ -1933,6 +1939,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return VIEW_TYPE_TEXT_CHECK;
             } else if (position == rotationRow) {
                 return VIEW_TYPE_AUTO_SWITCH;
+            } else if (position == dnsRow) {
+                return VIEW_TYPE_DNS;
             }
             return VIEW_TYPE_SHADOW;
         }
@@ -1943,6 +1951,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -4;
             } else if (position == rotationRow) {
                 return -19; // a new id: the row is a different cell now (round 12)
+            } else if (position == dnsRow) {
+                return -20;
             } else if (position == useProxyShadowRow) {
                 return -1;
             }
@@ -1967,6 +1977,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     view = new AutoSwitchCell(mContext);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
+                case VIEW_TYPE_DNS:
+                    view = new ProxyRowMenu.MenuRowCell(mContext);
+                    ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                    break;
                 case VIEW_TYPE_SHADOW:
                 default:
                     view = new ShadowSectionCell(mContext);
@@ -1982,12 +1996,15 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_TEXT_CHECK: {
                     TextCheckCell checkCell = (TextCheckCell) holder.itemView;
                     if (position == useProxyRow) {
-                        checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
+                        checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1 || dnsRow != -1);
                     }
                     break;
                 }
                 case VIEW_TYPE_AUTO_SWITCH:
                     bindAutoSwitch((NotificationsCheckCell) holder.itemView, false);
+                    break;
+                case VIEW_TYPE_DNS:
+                    ((TextSettingsCell) holder.itemView).setTextAndValue(getString(R.string.ProxyListDns), ProxyDnsMenu.value(), false);
                     break;
             }
         }
