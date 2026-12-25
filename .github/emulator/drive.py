@@ -4298,6 +4298,8 @@ def scenario_handshake(lc_holder):
     lc_holder.append(lc)
     socks_relay(7301)
     seconds = int(os.environ.get('SECONDS_EACH') or 60)
+    if os.environ.get('CASES') == 'public':
+        return handshake_public(lc, seconds, int(os.environ.get('TIMES') or 14))
     for engine in (os.environ.get('ENGINES') or 'classic,rust').split(','):
         for case in ('link', 'start') * int(os.environ.get('TIMES') or 1):
             name = 'handshake-%s-%s' % (case, engine)
@@ -4327,6 +4329,39 @@ def scenario_handshake(lc_holder):
             screenshot(name + '-end')
             step('handshake', case=case, engine=engine, ok=bool(done), key_after_s=done and round((done[0][0] - t0) / 1000, 1) or None,
                  watched_s=seconds, begun=since('begin'), wrong_nonce=since('invalid client nonce'), completed=since('completed'))
+
+
+def handshake_public(lc, seconds, n):
+    """The same through public MTProxies, as the owner's list has them: does Telegram's server see both of the two requests that a change of
+    proxy sends out, and answer both? (The lab's mock does, and then every answer belongs to the request before: an endless loop.)"""
+    import random
+    url = 'https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/top100.txt'
+    links = [x.strip() for x in urllib.request.urlopen(url, timeout=60).read().decode().splitlines() if 'secret=' in x]
+    random.shuffle(links)
+    log('public proxies:', len(links))
+    for i, link in enumerate(links[:n]):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(link).query))
+        secret = q['secret']
+        kind = 'fake-TLS' if secret[:2].lower() == 'ee' or secret[:1] == '7' else 'padded' if secret[:2].lower() == 'dd' else 'plain'
+        netlab('/profile', {'name': 'public-%d' % i, 'default': {'action': 'direct'}, 'dns': [], 'rules': [{'id': 'tg-dc', 'cidr': ['telegram'], 'action': 'hang', 'hang_s': HANG_S}]})
+        netlab('/kill', {})
+        shell(f'am force-stop {PKG}')
+        time.sleep(1)
+        shell(f"run-as {PKG} sh -c 'rm -rf files databases shared_prefs cache no_backup; mkdir -p files shared_prefs'")
+        push_prefs('mainconfig', b"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n<boolean name=\"android_mtproto_engine\" value=\"false\" />\n</map>\n")
+        shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+        time.sleep(9)
+        t0 = connect_link('tg://proxy?' + urllib.parse.urlencode({k: q[k] for k in ('server', 'port', 'secret')}), 'public-%d' % i) or device_ms()
+        done = None
+        end = time.time() + seconds
+        while time.time() < end and not done:
+            time.sleep(1.5)
+            done = lc.lines_since(t0, r'account0 dc2 handshake: completed.*type = 0')
+        time.sleep(3)
+        since = lambda rx: len(lc.lines_since(t0, r'account0 dc2 handshake: ' + rx))
+        got = [int(re.search(r'len (\d+)', x).group(1)) for _, x in lc.lines_since(t0, r'account0, dc2, type 1\) received message len')]
+        step('handshake', case='public', kind=kind, ok=bool(done), key_after_s=done and round((done[0][0] - t0) / 1000, 1) or None,
+             begun=since('begin'), wrong_nonce=since('invalid client nonce'), completed=since('completed'), first_answers=got[:6])
 
 
 def summary():
