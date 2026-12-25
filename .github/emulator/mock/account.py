@@ -329,15 +329,19 @@ def scenario_miniapp(lc, engines):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     good = profile('x', {'delay_ms': 60})['rules']
     site = {'id': 'site', 'hosts': ['203.0.113.50'], 'action': 'direct', 'to': ['127.0.0.1', 7103]}
-    org, others = r'(.*\.)?telegram\.org', r'(tg\.dev|telesco\.pe|telega\.one)'
+    org, others = r'(.*\.)?telegram\.org', r'(fragment\.com|telega\.one)'
+    web = {'id': 'web', 'hosts': ['149.154.167.99', '95.161.64.100'], 'action': 'direct'}      # telegram.org, telega.one: not the mock's
     cases = {
-        'open': ([], []),
         'org-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}]),
-        'org-reset': ([{'id': 'sni', 'sni': [org], 'action': 'refuse'}], []),
+        'fragment-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': r'fragment\.com', 'action': 'poison', 'ip': LIE}]),
         'all-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': others, 'action': 'poison', 'ip': LIE}]),
+        'org-reset': ([{'id': 'sni', 'sni': [org], 'action': 'refuse'}, web], []),
+        'open': ([web], []),
     }
     for case, (rules, dns) in cases.items():
         name = 'miniapp-' + case
+        d.shell(f'am force-stop {d.PKG}')
+        time.sleep(65)                       # Android keeps what DNS said in the last case for a minute
         d.netlab('/profile', {'name': name, 'default': {'action': 'direct'}, 'dns': dns,
                               'rules': [site, {'id': 'lie', 'hosts': [LIE], 'action': 'hang'}] + rules + good})
         d.netlab('/kill', {})
