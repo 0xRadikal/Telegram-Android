@@ -89,6 +89,12 @@ fn external_call(dc: i32, key: u64, constructor: u32, body: &[u8]) -> Option<Opt
 }
 
 /// Skips the JSONValue''')
+# tgnet's own handshake derives the first salt from the nonces, as the real server does; the test server has one fixed salt and refused
+# every bind for it. Salts are not what the lab is about.
+one('''        } else if decoded.header.salt != salt
+            && !shared_ref''', '''        } else if EXTERNAL.get().is_none()
+            && decoded.header.salt != salt
+            && !shared_ref''')
 open(path, 'w', encoding='utf-8').write(s)
 
 open(root + 'src/bin/mock-telegram.rs', 'w', encoding='utf-8').write('''//! mock-telegram <address of the datacenter> <address of api.py> [<address of a door> <its secret, hex>]...
