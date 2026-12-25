@@ -6,6 +6,7 @@ miniapp (how long a mini app takes to open where telegram.org, which has its scr
 newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
 firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the fifth and the ninth work),
 dnsmenu (the DNS row of the proxy screen, its menu, a server of the user's own, and one that is silent),
+reset (Telegram throws the list of chats away and begins anew, as after a long absence: how many are there then?),
 leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
@@ -510,6 +511,50 @@ def scenario_leaves(lc, engines, seconds):
             d.step('leaves', case=case, engine=e, ok=chats >= 400, left_after_s=left and round(left / 1000, 1), chats=chats, last_page_s=round(took / 1000, 1), log=said[:10], pages=pages[:6])
 
 
+def scenario_reset(lc, engines, seconds):
+    """After a long absence the server says differenceTooLong, and Telegram replaces the whole list by the first page. Its own debug page
+    (Settings, two taps on the version) does the same. The first page is a small one through a proxy: do the others follow?"""
+    w, h = d.SCREEN
+    for e in engines:
+        name = 'reset-' + e
+        proxy, prof = CASES['proxy']
+        d.netlab('/profile', prof)
+        d.netlab('/kill', {})
+        fresh(e, proxy, name)
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        end = time.time() + 90
+        while time.time() < end and sum(int(l.rsplit(' ', 1)[1]) for _, l in lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')) < 400:
+            time.sleep(2)
+        time.sleep(3)
+        r = {'before': stored()}
+        d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
+        time.sleep(2)
+        version = None
+        for _ in range(8):
+            version = next((n for n in d.ui_nodes() if re.search(r'v\d+\.\d+\.\d+ \(\d+\)', n['text'] or '')), None)
+            if version:
+                break
+            d.swipe_up()
+            time.sleep(1)
+        for _ in range(2):
+            if version:
+                d.tap_timed(version)
+                time.sleep(1.2)
+        tapped = d.tap_label('Reset Dialogs', attempts=3, name=name)
+        r['tapped'] = tapped is not None
+        after = []
+        end = time.time() + seconds
+        while tapped and time.time() < end:
+            after.append((round((d.device_ms() - tapped) / 1000, 1), stored().get('chats')))
+            time.sleep(1.5)
+        r['chats_after_s'] = after[:4] + after[-1:] if len(after) > 5 else after
+        r['fewest'] = min((n for _, n in after if n is not None), default=None)
+        r['pages'] = [int(l.rsplit(' ', 1)[1]) for _, l in lc.lines_since(tapped or 0, r'loaded folderId 0 loadType 0 count \d+')][:12] if tapped else None
+        d.screenshot(name)
+        d.step('reset', engine=e, ok=bool(after) and (after[-1][1] or 0) >= 100, **r)
+
+
 def scenario_firstlist(lc, engines):
     """A new user where Telegram is blocked: the app, just installed, the link of a list, the sheet's button, "Connect to the fastest"."""
     url = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/list.txt' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
@@ -598,6 +643,8 @@ def main():
             scenario_dnsmenu(lc, engines)
         if 'leaves' in d.SCENARIOS:
             scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
+        if 'reset' in d.SCENARIOS:
+            scenario_reset(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
         if 'firstlist' in d.SCENARIOS:
             scenario_firstlist(lc, engines)
         if 'newinstall' in d.SCENARIOS:
