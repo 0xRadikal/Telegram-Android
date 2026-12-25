@@ -665,7 +665,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     showAutoSwitchOptions(view);
                 }
             } else if (position == dnsRow) {
-                ProxyDnsMenu.show(this, view, () -> commonAdapter.notifyItemChanged(dnsRow));
+                ProxyDnsMenu.show(this, view, () -> {
+                    if (dnsRow != -1) { // a list's update may have taken the last proxy that needs it, while a dialog was open
+                        commonAdapter.notifyItemChanged(dnsRow);
+                    }
+                });
             }
         });
 
