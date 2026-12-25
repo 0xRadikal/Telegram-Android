@@ -37,6 +37,7 @@ public final class HostBook {
         long namedAt;
         final Map<Integer, Long> worked = new LinkedHashMap<>(); // network -> when
         final Map<Integer, Long> failed = new LinkedHashMap<>();
+        final Map<Integer, Long> vain = new LinkedHashMap<>();   // network -> how often it was asked when nobody answered
 
         Address(String ip) {
             this.ip = ip;
@@ -130,12 +131,16 @@ public final class HostBook {
         return worst;
     }
 
-    /** The addresses in the order to try them on this network; empty: none is known. */
+    /**
+     * The addresses in the order to try them on this network; empty: none is known. After the one that has worked, those that have been
+     * asked in vain least often come first. One name in three has five addresses or more; on a slow link a check is over after the
+     * fourth, and a proxy whose first four were blocked was "Unavailable" at every check.
+     */
     public List<String> order(String host, final int network, final long now) {
         final Host h = hosts.get(key(host));
         if (h == null) return new ArrayList<>();
         final List<Address> sorted = new ArrayList<>(h.addresses);
-        Collections.sort(sorted, new Comparator<Address>() { // stable: DNS's own order otherwise
+        final Comparator<Address> likely = new Comparator<Address>() { // stable: DNS's own order otherwise
             @Override
             public int compare(Address a, Address b) {
                 final int ra = rank(a, network, now), rb = rank(b, network, now);
@@ -143,6 +148,16 @@ public final class HostBook {
                 if (ra == 0) return Long.compare(at(b.worked, network), at(a.worked, network));     // the latest success here first
                 if (ra == 3) return Long.compare(at(a.failed, network), at(b.failed, network));     // the oldest failure first
                 return 0;
+            }
+        };
+        Collections.sort(sorted, likely);
+        final Address first = !sorted.isEmpty() && rank(sorted.get(0), network, now) == 0 ? sorted.get(0) : null;
+        Collections.sort(sorted, new Comparator<Address>() {
+            @Override
+            public int compare(Address a, Address b) {
+                if (a == first || b == first) return a == b ? 0 : a == first ? -1 : 1;
+                final boolean fa = rank(a, network, now) == 3, fb = rank(b, network, now) == 3;
+                return fa || fb ? Boolean.compare(fa, fb) : Long.compare(at(a.vain, network), at(b.vain, network));
             }
         });
         final List<String> out = new ArrayList<>(sorted.size());
@@ -175,7 +190,16 @@ public final class HostBook {
     public void worked(String host, String ip, int network, long now) {
         final Host h = hosts.get(key(host));
         final Address a = h == null ? null : find(h, ip);
-        if (a != null) a.worked.put(network, now);
+        if (a == null) return;
+        a.worked.put(network, now);
+        for (Address other : h.addresses) other.vain.remove(network);
+    }
+
+    /** No address of the host answered; this one was asked. That may be the network's fault: it only changes whose turn it is. */
+    public void inVain(String host, String ip, int network) {
+        final Host h = hosts.get(key(host));
+        final Address a = h == null ? null : find(h, ip);
+        if (a != null) a.vain.put(network, at(a.vain, network) + 1);
     }
 
     /** No proxy answered at this address, while another one did, or while the network was known to work. */

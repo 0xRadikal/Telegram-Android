@@ -93,6 +93,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
          * @param beganAt when the exchange that answered had begun (elapsed): before that, DNS and other addresses were waited for
          */
         void run(long time, long beganAt);
+
+        /** It had said -1, and now an address whose turn had come late has answered all the same. */
+        default void onLateAnswer(long time) {
+        }
     }
 
     private static volatile ProxyHosts instance;
@@ -355,7 +359,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         final List<String> refused = new ArrayList<>();
         final Runnable step = this::step;
         AddressRace race;
-        boolean over, askingAgain;
+        boolean over, lost, askingAgain;
 
         Check(int account, ProxySettings settings, CheckDelegate delegate) {
             this.account = account;
@@ -428,6 +432,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 goTo(host, ip);
             }
             if (over) {
+                if (time >= 0 && lost) {
+                    lost = false;
+                    delegate.onLateAnswer(time);
+                }
                 return;
             }
             if (time < 0) {
@@ -452,6 +460,14 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             over = true;
             checks.remove(this);
             AndroidUtilities.cancelRunOnUIThread(step);
+            if (time < 0) {
+                lost = true;
+                synchronized (book) {
+                    for (String ip : startedAt.keySet()) {
+                        book.inVain(host, ip, network); // the next check begins with the others
+                    }
+                }
+            }
             if (startedAt.size() > 1 || time < 0) {
                 FileLog.d("proxy names: " + tag(host) + (time < 0 ? " does not answer" : " answers") + ", " + startedAt.size() + " addresses asked");
             }

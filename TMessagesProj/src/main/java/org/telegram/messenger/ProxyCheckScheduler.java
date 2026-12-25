@@ -1190,8 +1190,17 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")" + (secondTries.contains(id) ? ", second try" : ""));
         final ProxySettings settings = infos.get(0).settings;
         if (ProxyHosts.hasName(settings)) {
-            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE,
-                    (time, beganAt) -> onResult(id, token, time, beganAt));
+            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, new ProxyHosts.CheckDelegate() {
+                @Override
+                public void run(long time, long beganAt) {
+                    onResult(id, token, time, beganAt);
+                }
+
+                @Override
+                public void onLateAnswer(long time) {
+                    ProxyCheckScheduler.this.onLateAnswer(id, time);
+                }
+            });
         } else {
             ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings,
                     time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time, 0)));
@@ -1311,6 +1320,27 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             }
         }
         dispatchRetries(); // the network works: second tries may go
+    }
+
+    /**
+     * The proxy has several addresses, and the one that works had its turn only when the check was nearly over (REVIEW R243: on a slow
+     * link the third starts after 8 s): its answer came after the failure, and the row said Unavailable all the same.
+     */
+    private void onLateAnswer(String id, long time) {
+        if (queue.isQueued(id) || queue.isRunning(id)) {
+            return; // it is asked again, and at this address first
+        }
+        final List<SharedConfig.ProxyInfo> infos = new ArrayList<>(1);
+        for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
+            final SharedConfig.ProxyInfo info = SharedConfig.proxyList.get(i);
+            if (id.equals(ProxyListsStore.identity(info.settings))) {
+                infos.add(info);
+            }
+        }
+        retries.remove(id);
+        appeals.remove(id);
+        maybeOutage.remove(id);
+        onAnswer(id, infos, time);
     }
 
     /**

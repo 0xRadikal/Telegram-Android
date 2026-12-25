@@ -31,6 +31,40 @@ public class HostBookTest {
         assertFalse(HostBook.isName(null));
     }
 
+    /** On a slow link the addresses start 4 s apart, and a check of 10.5 s is over before the turn of the last ones. */
+    @Test public void whoHadNoTurnYetIsNext() {
+        HostBook b = new HostBook();
+        b.named(H, l(B, A, C, D), true, T);
+        b.inVain(H, B, WIFI);
+        b.inVain(H, A, WIFI);
+        assertEquals(l(C, D, B, A), b.order(H, WIFI, T + 1));
+        assertEquals("another network has another order", l(B, A, C, D), b.order(H, MOBILE, T + 1));
+        b.inVain(H, C, WIFI);
+        b.inVain(H, D, WIFI);
+        assertEquals("each has had its turn: the likely one first again", l(B, A, C, D), b.order(H, WIFI, T + 2));
+        b.inVain(H, B, WIFI);
+        assertEquals("all of them are counted", l(A, C, D, B), b.order(H, WIFI, T + 2));
+        b.worked(H, C, WIFI, T + 3);
+        assertEquals("an answer: from the start", l(C, B, A, D), b.order(H, WIFI, T + 4));
+        b.inVain("nobody.example.org", A, WIFI);
+        b.inVain(H, "198.51.100.77", WIFI);
+        assertEquals(l(C, B, A, D), b.order(H, WIFI, T + 4));
+    }
+
+    /** The network may have been down: the one that has worked keeps its place, and the others take turns behind it. */
+    @Test public void whatWorkedStaysFirst() {
+        HostBook b = new HostBook();
+        b.named(H, l(B, A, C, D), true, T);
+        b.worked(H, A, WIFI, T + 1);
+        b.worked(H, D, WIFI, T + 2);
+        b.inVain(H, D, WIFI);
+        b.inVain(H, A, WIFI);
+        b.inVain(H, B, WIFI);
+        assertEquals(l(D, C, A, B), b.order(H, WIFI, T + 3));
+        b.failed(H, C, WIFI, T + 4);
+        assertEquals("one that was silent while another answered is last, however seldom it was asked", l(D, A, B, C), b.order(H, WIFI, T + 5));
+    }
+
     @Test public void theOrderOfDnsUntilSomethingIsKnown() {
         HostBook b = new HostBook();
         assertTrue(b.order(H, WIFI, T).isEmpty());
