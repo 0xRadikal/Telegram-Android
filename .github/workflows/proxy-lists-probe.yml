@@ -1,0 +1,79 @@
+# Real MTProxies: what the app's check says of each, and what happens when the app uses it (the engine's own Rust code, no Android).
+# Lives in the fork 0xRadikal/Telegram-Android on a temporary branch of its own, proxy-lists-probe, which ci/probe/push.sh makes.
+name: proxy-lists probe
+
+on:
+  push:
+    branches: [proxy-lists-probe]
+
+concurrency:
+  group: ${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The engine at the commit the app is built with
+        run: |
+          git init -q engine && cd engine
+          git remote add origin https://github.com/TelegramMessenger/mtproto-engine.git
+          git fetch -q --depth 1 origin 0ba93d87ea300178ad8d2c0f6acdf636163d0000 && git checkout -q FETCH_HEAD
+          cp ../ci/probe/*.rs crates/mtproto-engine/examples/
+          cargo build --release -p mtproto-engine --example proxy_probe --example cut_probe 2>&1 | tail -n 60
+          cp target/release/examples/proxy_probe target/release/examples/cut_probe ..
+      - run: |
+          curl -fsS https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/all/tg.txt | python3 -I ci/probe/list.py > list.txt
+          wc -l list.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: probe-bin
+          retention-days: 7
+          path: |
+            proxy_probe
+            cut_probe
+            list.txt
+
+  cut:
+    needs: build
+    if: contains(github.event.head_commit.message, '[cut]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        dc: [2, 4]
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { name: probe-bin }
+      - run: chmod +x cut_probe && ./cut_probe ${{ matrix.dc }} 6 out-dc${{ matrix.dc }}-cut.jsonl
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "probe-dc${{ matrix.dc }}-cut", path: "out-*.jsonl", retention-days: 7 }
+
+  probe:
+    needs: build
+    if: contains(github.event.head_commit.message, '[probe]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        dc: [2, 4]
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { name: probe-bin }
+      - run: |
+          chmod +x proxy_probe; ulimit -n 65536
+          # checks, 20 s of use, checks: 4 40 50 20 <out>          big answers: 4 40 20 60 <out> carry
+          ./proxy_probe list.txt ${{ matrix.dc }} ${{ matrix.part }} 4 40 20 60 out-dc${{ matrix.dc }}-${{ matrix.part }}.jsonl carry
+          wc -l out-*.jsonl
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "probe-dc${{ matrix.dc }}-${{ matrix.part }}", path: "out-*.jsonl", retention-days: 7 }
