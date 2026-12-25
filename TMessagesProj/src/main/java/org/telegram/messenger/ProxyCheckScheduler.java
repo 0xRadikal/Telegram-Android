@@ -3,6 +3,7 @@ package org.telegram.messenger;
 import android.os.SystemClock;
 
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.utils.proxy.ProxyHosts;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.CheckPace;
 import org.telegram.utils.proxy.lists.CheckQueue;
@@ -450,6 +451,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** The user is back in the app: what was "connecting" in the background proves nothing. */
     public void onAppResumed() {
         newAttempt(true);
+        ProxyHosts.getInstance().onAppResumed();
     }
 
     /** A proxy screen is in front of the user: it has opened, what covered it has closed, or the user is back in the app. */
@@ -1145,13 +1147,20 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             markChecking(info);
         }
         FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")" + (secondTries.contains(id) ? ", second try" : ""));
-        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(infos.get(0).settings,
-                time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time)));
+        final ProxySettings settings = infos.get(0).settings;
+        if (ProxyHosts.hasName(settings)) {
+            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE,
+                    (time, beganAt) -> onResult(id, token, time, beganAt));
+        } else {
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings,
+                    time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time, 0)));
+        }
         AndroidUtilities.runOnUIThread(() -> onWatchdog(id, token), WATCHDOG_MS);
         return true;
     }
 
-    private void onResult(String id, int token, long time) {
+    /** @param beganAt when the exchange that answered had begun, if that was after the check's start (it has a name: ProxyHosts), else 0 */
+    private void onResult(String id, int token, long time, long beganAt) {
         final Integer current = tokens.get(id);
         if (current == null || current != token) {
             return; // answered after the watchdog freed the slot
@@ -1159,6 +1168,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         tokens.remove(id);
         final long[] ran = runningSince.remove(id);
         final long end = SystemClock.elapsedRealtime();
+        if (time != -1 && ran != null && beganAt > ran[0]) {
+            ran[0] = beganAt; // DNS, or a blocked address of the same proxy, had taken the time before: that is not the link's
+            queue.beganAt(id, beganAt);
+        }
         if (time == -1 && ran != null && end - ran[0] >= NETWORK_PROOF_MS && (ran[1] == 0 || end - ran[1] < NETWORK_PROOF_MS)) {
             maybeOutage.add(id);
         } else {

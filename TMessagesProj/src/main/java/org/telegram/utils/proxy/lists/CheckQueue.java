@@ -334,6 +334,15 @@ public final class CheckQueue {
         runningPriority.remove(id);
     }
 
+    /**
+     * The exchange that has answered began only at this time ({@link AddressRace}): until then the check waited for DNS, or for
+     * another address of the same proxy, a blocked one. That says nothing about the link.
+     */
+    public void beganAt(String id, long at) {
+        final Long before = startedAt.get(id);
+        if (before != null && at > before) startedAt.put(id, at);
+    }
+
     /** The check ended with this result (the pace learns from it; WEB checks are slow by nature and teach nothing). */
     public void finished(String id, long now, boolean answered) {
         final Long at = startedAt.get(id);

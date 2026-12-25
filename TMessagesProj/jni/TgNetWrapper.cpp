@@ -242,6 +242,20 @@ void setProxySettings(JNIEnv *env, jclass c, jint instanceNum, jstring address, 
     }
 }
 
+void setProxyHostAddress(JNIEnv *env, jclass c, jint instanceNum, jstring host, jstring address) {
+    const char *hostStr = env->GetStringUTFChars(host, 0);
+    const char *addressStr = env->GetStringUTFChars(address, 0);
+
+    ConnectionsManager::getInstance(instanceNum).setProxyHostAddress(hostStr, addressStr);
+
+    if (hostStr != 0) {
+        env->ReleaseStringUTFChars(host, hostStr);
+    }
+    if (addressStr != 0) {
+        env->ReleaseStringUTFChars(address, addressStr);
+    }
+}
+
 jint getConnectionState(JNIEnv *env, jclass c, jint instanceNum) {
     return ConnectionsManager::getInstance(instanceNum).getConnectionState();
 }
@@ -538,6 +552,7 @@ static JNINativeMethod ConnectionsManagerMethods[] = {
         {"native_bindRequestToGuid", "(III)V", (void *) bindRequestToGuid},
         {"native_applyDatacenterAddress", "(IILjava/lang/String;I)V", (void *) applyDatacenterAddress},
         {"native_setProxySettings", "(ILjava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", (void *) setProxySettings},
+        {"native_setProxyHostAddress", "(ILjava/lang/String;Ljava/lang/String;)V", (void *) setProxyHostAddress},
         {"native_getConnectionState", "(I)I", (void *) getConnectionState},
         {"native_setUserId", "(IJ)V", (void *) setUserId},
         {"native_init", "(IIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IJZZZII)V", (void *) init},

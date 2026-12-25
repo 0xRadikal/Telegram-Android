@@ -49,6 +49,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.utils.proxy.WebProxyConnectionTester;
 import org.telegram.utils.proxy.WebProxyTransport;
+import org.telegram.utils.proxy.ProxyHosts;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.ui.Components.VideoPlayer;
 import org.telegram.ui.LoginActivity;
@@ -67,7 +68,6 @@ import java.net.URLConnection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.TimeZone;
@@ -135,7 +135,6 @@ public class ConnectionsManager extends BaseController {
 
     private static AsyncTask currentTask;
 
-    private static HashMap<String, ResolveHostByNameTask> resolvingHostnameTasks = new HashMap<>();
 
     public static final Executor DNS_THREAD_POOL_EXECUTOR;
     public static final int CPU_COUNT = Runtime.getRuntime().availableProcessors();
@@ -177,23 +176,6 @@ public class ConnectionsManager extends BaseController {
             native_failNotRunningRequest(currentAccount, requestToken);
         });
     }
-
-    private static class ResolvedDomain {
-
-        public ArrayList<String> addresses;
-        long ttl;
-
-        public ResolvedDomain(ArrayList<String> a, long t) {
-            addresses = a;
-            ttl = t;
-        }
-
-        public String getAddress() {
-            return addresses.get(Utilities.random.nextInt(addresses.size()));
-        }
-    }
-
-    private static HashMap<String, ResolvedDomain> dnsCache = new HashMap<>();
 
     private static int lastClassGuid = 1;
     
@@ -679,6 +661,9 @@ public class ConnectionsManager extends BaseController {
                 native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
                         proxySettings.getSecret());
             } else {
+                if (ProxyHosts.hasName(proxySettings)) {
+                    native_setProxyHostAddress(currentAccount, proxySettings.getAddress(), ProxyHosts.getInstance().use(proxySettings));
+                }
                 native_setProxySettings(currentAccount, proxySettings.getAddress(), proxySettings.getPort(),
                         proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
             }
@@ -790,7 +775,16 @@ public class ConnectionsManager extends BaseController {
             return 0;
         }
 
-        return native_checkProxy(currentAccount, settings.getAddress(), settings.getPort(), settings.getUser(), settings.getPassword(), settings.getSecret(), requestTimeDelegate);
+        if (ProxyHosts.hasName(settings)) {
+            AndroidUtilities.runOnUIThread(() -> ProxyHosts.getInstance().check(currentAccount, settings, false, (time, beganAt) -> requestTimeDelegate.run(time)));
+            return 0;
+        }
+        return checkProxyAt(settings, settings.getAddress(), requestTimeDelegate);
+    }
+
+    /** Checks a proxy at one address of its name (ProxyHosts). */
+    public long checkProxyAt(ProxySettings settings, String address, RequestTimeDelegate requestTimeDelegate) {
+        return native_checkProxy(currentAccount, address, settings.getPort(), settings.getUser(), settings.getPassword(), settings.getSecret(), requestTimeDelegate);
     }
 
     private void checkWebProxyInternal(ProxySettings settings, int port, RequestTimeDelegate requestTimeDelegate) {
@@ -944,26 +938,7 @@ public class ConnectionsManager extends BaseController {
     }
 
     public static void getHostByName(String hostName, long address) {
-        AndroidUtilities.runOnUIThread(() -> {
-            ResolvedDomain resolvedDomain = dnsCache.get(hostName);
-            if (resolvedDomain != null && SystemClock.elapsedRealtime() - resolvedDomain.ttl < 5 * 60 * 1000) {
-                native_onHostNameResolved(hostName, address, resolvedDomain.getAddress());
-            } else {
-                ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
-                if (task == null) {
-                    task = new ResolveHostByNameTask(hostName);
-                    try {
-                        task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
-                    } catch (Throwable e) {
-                        FileLog.e(e);
-                        native_onHostNameResolved(hostName, address, "");
-                        return;
-                    }
-                    resolvingHostnameTasks.put(hostName, task);
-                }
-                task.addAddress(address);
-            }
-        });
+        ProxyHosts.getInstance().addressOf(hostName, ip -> native_onHostNameResolved(hostName, address, ip));
     }
 
     public static void onBytesReceived(int amount, int networkType, final int currentAccount) {
@@ -989,6 +964,16 @@ public class ConnectionsManager extends BaseController {
 
     public static void onInternalPushReceived(final int currentAccount) {
         KeepAliveJob.startJob();
+    }
+
+    /**
+     * The address of a proxy that has a name, for the MTProto engine, which would ask only the phone's DNS; "": it does. tgnet's own
+     * connection asks for it by itself ({@link #getHostByName}). The name stays the proxy's address towards the server.
+     */
+    public static void setProxyHostAddress(String host, String address) {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            native_setProxyHostAddress(a, host, address);
+        }
     }
 
     public static void setProxySettings(boolean enabled, ProxySettings settings) {
@@ -1018,6 +1003,8 @@ public class ConnectionsManager extends BaseController {
             WebProxyTransport.stop();
         }
 
+        final boolean named = enabled && settings != null && settings.isValid() && ProxyHosts.hasName(settings);
+        setProxyHostAddress(named ? address : "", ProxyHosts.getInstance().use(named ? settings : null));
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             if (enabled && settings != null && settings.isValid()) {
                 native_setProxySettings(a, address, port, username, password, secret);
@@ -1055,6 +1042,7 @@ public class ConnectionsManager extends BaseController {
     public static native void native_setUserId(int currentAccount, long id);
     public static native void native_init(int currentAccount, int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, String installer, String packageId, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection, boolean hasNetwork, int networkType, int performanceClass);
     public static native void native_setProxySettings(int currentAccount, String address, int port, String username, String password, String secret);
+    public static native void native_setProxyHostAddress(int currentAccount, String host, String address);
     public static native void native_setLangCode(int currentAccount, String langCode);
     public static native void native_setRegId(int currentAccount, String regId);
     public static native void native_setSystemLangCode(int currentAccount, String langCode);
@@ -1179,111 +1167,6 @@ public class ConnectionsManager extends BaseController {
         }
 
         return USE_IPV4_ONLY;
-    }
-
-    private static class ResolveHostByNameTask extends AsyncTask<Void, Void, ResolvedDomain> {
-
-        private ArrayList<Long> addresses = new ArrayList<>();
-        private String currentHostName;
-
-        public ResolveHostByNameTask(String hostName) {
-            super();
-            currentHostName = hostName;
-        }
-
-        public void addAddress(long address) {
-            if (addresses.contains(address)) {
-                return;
-            }
-            addresses.add(address);
-        }
-
-        protected ResolvedDomain doInBackground(Void... voids) {
-            ByteArrayOutputStream outbuf = null;
-            InputStream httpConnectionStream = null;
-            boolean done = false;
-            try {
-                URL downloadUrl = new URL("https://www.google.com/resolve?name=" + currentHostName + "&type=A");
-                URLConnection httpConnection = downloadUrl.openConnection();
-                httpConnection.addRequestProperty("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0 like Mac OS X) AppleWebKit/602.1.38 (KHTML, like Gecko) Version/10.0 Mobile/14A5297c Safari/602.1");
-                httpConnection.addRequestProperty("Host", "dns.google.com");
-                httpConnection.setConnectTimeout(1000);
-                httpConnection.setReadTimeout(2000);
-                httpConnection.connect();
-                httpConnectionStream = httpConnection.getInputStream();
-
-                outbuf = new ByteArrayOutputStream();
-
-                byte[] data = new byte[1024 * 32];
-                while (true) {
-                    int read = httpConnectionStream.read(data);
-                    if (read > 0) {
-                        outbuf.write(data, 0, read);
-                    } else if (read == -1) {
-                        break;
-                    } else {
-                        break;
-                    }
-                }
-
-                JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
-                if (jsonObject.has("Answer")) {
-                    JSONArray array = jsonObject.getJSONArray("Answer");
-                    int len = array.length();
-                    if (len > 0) {
-                        ArrayList<String> addresses = new ArrayList<>(len);
-                        for (int a = 0; a < len; a++) {
-                            addresses.add(array.getJSONObject(a).getString("data"));
-                        }
-                        return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
-                    }
-                }
-                done = true;
-            } catch (Throwable e) {
-                FileLog.e(e, false);
-            } finally {
-                try {
-                    if (httpConnectionStream != null) {
-                        httpConnectionStream.close();
-                    }
-                } catch (Throwable e) {
-                    FileLog.e(e, false);
-                }
-                try {
-                    if (outbuf != null) {
-                        outbuf.close();
-                    }
-                } catch (Exception ignore) {
-
-                }
-            }
-            if (!done) {
-                try {
-                    InetAddress address = InetAddress.getByName(currentHostName);
-                    ArrayList<String> addresses = new ArrayList<>(1);
-                    addresses.add(address.getHostAddress());
-                    return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
-                } catch (Exception e) {
-                    FileLog.e(e, false);
-                }
-            }
-            return null;
-        }
-
-        @Override
-        protected void onPostExecute(final ResolvedDomain result) {
-            if (result != null) {
-                dnsCache.put(currentHostName, result);
-                for (int a = 0, N = addresses.size(); a < N; a++) {
-                    native_onHostNameResolved(currentHostName, addresses.get(a), result.getAddress());
-                }
-            } else {
-                for (int a = 0, N = addresses.size(); a < N; a++) {
-                    native_onHostNameResolved(currentHostName, addresses.get(a), "");
-                }
-            }
-            resolvingHostnameTasks.remove(currentHostName);
-        }
     }
 
     private static class GoogleDnsLoadTask extends AsyncTask<Void, Void, NativeByteBuffer> {

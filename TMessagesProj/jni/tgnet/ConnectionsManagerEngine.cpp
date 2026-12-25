@@ -255,6 +255,12 @@ static void engineFillProxy(MTProxy &proxy, const std::string &address, uint16_t
     }
 }
 
+// Where the engine connects to: the address found for the proxy's name, if there is one. Towards the server the proxy keeps its name
+// (engineFillEnvironment): that is what its owner has registered.
+const std::string &ConnectionsManager::engineProxyHost() {
+    return !namedProxyAddress.empty() && namedProxyHost == proxyAddress ? namedProxyAddress : proxyAddress;
+}
+
 void ConnectionsManager::engineFillEnvironment(MTEnvironment &environment, std::vector<std::string> &strings, NativeByteBuffer **params, bool cdn) {
     strings.clear();
     strings.reserve(12);
@@ -347,7 +353,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     setup.framing = MTFramingAbridged;
     setup.addresses = storage.addresses.data();
     setup.address_count = storage.addresses.size();
-    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+    engineFillProxy(setup.proxy, engineProxyHost(), proxyPort, proxyUser, proxyPassword, proxySecret, storage);
     ByteArray *authKey = datacenter->authKeyPerm;
     // A permanent key made a moment ago goes in after the session is made: only then does the engine give it its
     // immunity (session_pfs.rs PFS_PERMANENT_KEY_IMMUNITY, 60 s), in which refused binds are retried, not reported as
@@ -477,7 +483,7 @@ void ConnectionsManager::engineMakeAuthKey(Datacenter *datacenter) {
     setup.framing = MTFramingAbridged;
     setup.addresses = storage.addresses.data();
     setup.address_count = storage.addresses.size();
-    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+    engineFillProxy(setup.proxy, engineProxyHost(), proxyPort, proxyUser, proxyPassword, proxySecret, storage);
     setup.generate_key = 1;
     storage.publicKeys.push_back(storage.keep(publicKey));
     setup.public_keys_pem = storage.publicKeys.data();
@@ -659,7 +665,7 @@ void ConnectionsManager::engineApplyProxy() {
     for (auto &iter : engine->sessions) {
         EngineSetupStorage storage;
         MTProxy proxy;
-        engineFillProxy(proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+        engineFillProxy(proxy, engineProxyHost(), proxyPort, proxyUser, proxyPassword, proxySecret, storage);
         mt_session_set_proxy(EngineHost::getInstance()->engine(), iter.second.handle, &proxy);
     }
     // Static addresses go first through a proxy (engineCollectAddresses); what worked without it says nothing now.

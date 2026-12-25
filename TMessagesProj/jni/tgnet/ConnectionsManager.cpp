@@ -3957,6 +3957,21 @@ void ConnectionsManager::setProxySettings(std::string address, uint16_t port, st
     });
 }
 
+// tgnet's own connection asks Java for a name's address each time (getHostByName); the engine would ask the phone's DNS alone.
+void ConnectionsManager::setProxyHostAddress(std::string host, std::string address) {
+    scheduleTask([&, host, address] {
+        if (namedProxyHost == host && namedProxyAddress == address) {
+            return;
+        }
+        namedProxyHost = host;
+        namedProxyAddress = address;
+        if (engineMode && !host.empty() && proxyAddress == host) {
+            engineApplyProxy();
+            processRequestQueue(0, 0);
+        }
+    });
+}
+
 void ConnectionsManager::setLangCode(std::string langCode) {
     scheduleTask([&, langCode] {
         if (currentLangCode == langCode) {
