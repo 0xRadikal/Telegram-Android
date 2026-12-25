@@ -8,13 +8,17 @@ package org.telegram.utils.network;
  * the server sends it first over every new connection, and tgnet's engine tells it only once that nobody wants the answer any more,
  * over a connection that is dead by then. (Emulator runs 51753643765 and 51715287273: in 320 s no chat at all, and all 400 in 102 s.)
  * <p>
- * So a page is no larger than what has come through since a connection was last lost: 20, 20, 40, 80, 100. Whoever carried that carries
- * the next page as well, at the latest over a new connection. What was learned holds for the network and the proxy it was learned on,
- * the path. A page that does not come all the same is asked for again, smaller.
+ * So a page is no larger than what has come through since a connection was last lost: 10, 10, 20, 40, 80, 100. Whoever carried that
+ * carries the next page as well, at the latest over a new connection. It begins with ten, as chats with long messages weigh twice as
+ * much as others. (tools/rotation-sim/chats tries every limit from 6 to 80 KB.) What was learned holds for the network and the proxy it
+ * was learned on, the path. A page that does not come all the same is asked for again, smaller.
  */
 public final class PageSize {
-    /** A page may be late after so long. */
-    public static final long PATIENCE_MS = 15_000;
+    /**
+     * A page may be late after so long. One that fits may still take 20 s: the last connection falls silent in the middle of it, tgnet
+     * gives that up after 5 to 17 s, and it comes over the next.
+     */
+    public static final long PATIENCE_MS = 30_000;
     /** So much of it, or of anything, has arrived meanwhile: in an outage nothing does. */
     public static final long SOME_BYTES = 8 * 1024;
 

@@ -10,7 +10,7 @@ public class PageSizeTest {
     private static final String A = "1 proxy.example:443", B = "0 proxy.example:443";
 
     private static PageSize chats() {
-        return new PageSize(100, 20, 5);
+        return new PageSize(100, 10, 5);
     }
 
     /** Asks for a page and gets it. */
@@ -22,17 +22,17 @@ public class PageSizeTest {
 
     @Test public void asMuchAsHasCome() {
         PageSize p = chats();
-        final int[] sizes = {20, 20, 40, 80, 100, 100};
+        final int[] sizes = {10, 10, 20, 40, 80, 100, 100};
         for (int n : sizes) assertEquals(n, page(p));
         p.lost();
         assertEquals("it was carried once: that a connection is lost now and then changes nothing", 100, page(p));
-        assertEquals("a caller may want less", 10, p.of(10, A));
+        assertEquals("a caller may want less", 7, p.of(7, A));
         assertEquals("but not more", 100, p.of(500, A));
     }
 
     /** The rule must never ask for what a new connection cannot carry: whatever that is, and wherever the last one was cut. */
     @Test public void nothingThatCannotCome() {
-        for (int limit = 20; limit <= 300; limit++) {        // chats that one connection carries
+        for (int limit = 10; limit <= 300; limit++) {        // chats that one connection carries
             for (int before = 0; before <= limit; before += 5) { // it has carried other things before
                 PageSize p = chats();
                 int room = limit - before;
@@ -51,12 +51,10 @@ public class PageSizeTest {
         }
     }
 
-    /** 8 KB: not even twenty. */
+    /** 4 KB: not even ten. */
     @Test public void aPageThatDoesNotCome() {
         PageSize p = chats();
         p.late(p.of(100, A), A);
-        assertEquals(10, p.of(100, A));
-        p.late(10, A);
         assertEquals(5, p.of(100, A));
         p.late(5, A);
         assertEquals("the smallest is not given up", 5, p.of(100, A));
@@ -70,18 +68,18 @@ public class PageSizeTest {
 
     @Test public void aLargeOneThatDoesNotCome() {
         PageSize p = chats();
-        for (int i = 0; i < 4; i++) page(p);
+        for (int i = 0; i < 5; i++) page(p);
         assertEquals(100, p.of(100, A));
         p.late(100, A);
-        assertEquals("from the start: 20 had come", 20, page(p));
+        assertEquals("from the start: ten had come", 10, page(p));
+        assertEquals(10, page(p));
         assertEquals(20, page(p));
-        assertEquals(40, page(p));
     }
 
     @Test public void late() {
         PageSize p = chats();
-        assertTrue(p.isLate(20, 15_000, 8_192, 1));
-        assertFalse("it may still come", p.isLate(20, 14_999, 90_000, 3));
+        assertTrue(p.isLate(20, 30_000, 8_192, 1));
+        assertFalse("it may still come", p.isLate(20, 29_999, 90_000, 3));
         assertFalse("an outage: nothing arrives", p.isLate(20, 600_000, 8_191, 9));
         assertFalse("GPRS: the connection holds, and the page takes its time", p.isLate(100, 60_000, 300_000, 0));
         assertFalse("there is no smaller one", p.isLate(5, 600_000, 900_000, 9));
@@ -92,14 +90,14 @@ public class PageSizeTest {
     /** Another network, or another proxy: nothing learned holds, and what was asked for before says nothing. */
     @Test public void anotherPath() {
         PageSize p = chats();
-        for (int i = 0; i < 4; i++) page(p);
-        assertEquals(20, p.of(100, B));
-        p.arrived(100, A);
-        assertEquals(20, p.of(100, B));
-        p.late(20, A);
-        assertEquals(20, p.of(100, B));
-        p.late(20, B);
+        for (int i = 0; i < 5; i++) page(p);
         assertEquals(10, p.of(100, B));
-        assertEquals("back again: from the start", 20, p.of(100, A));
+        p.arrived(100, A);
+        assertEquals(10, p.of(100, B));
+        p.late(10, A);
+        assertEquals(10, p.of(100, B));
+        p.late(10, B);
+        assertEquals(5, p.of(100, B));
+        assertEquals("back again: from the start", 10, p.of(100, A));
     }
 }
