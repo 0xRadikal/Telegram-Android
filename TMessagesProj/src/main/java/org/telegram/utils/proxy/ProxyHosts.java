@@ -64,11 +64,25 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     /** The time a check has: a little more than tgnet's own 10 s, so that an answer in the last moment counts here as well. */
     private static final long CHECK_MS = 10_500;
     private static final int CONNECT_MS = 2_000, READ_MS = 2_500;
+    /**
+     * A question that has waited for so long may have been asked in an outage, and be lost: whoever comes now asks again. (A check that
+     * began right after an outage waited for the answer to a question from before its end, and a working proxy was stored as dead.)
+     */
+    private static final long ASK_AGAIN_MS = 2_000;
+    /** A check that has no address yet asks DNS again after so long: the network may have come back since the first time. */
+    private static final long NO_ADDRESS_MS = 3_000;
     /** Where no secure server answers though the network works, none is asked for so long; the phone's DNS is, all the same. */
     private static final long SECURE_AGAIN_MS = 3 * 60_000L;
+    /** A connection that has held for so long worked: when it is lost, something has changed. */
+    private static final long HELD_MS = 30_000;
     /** tgnet has been after the proxy in use for so long, at an address that had worked: is there another one? */
     private static final long LOOK_AFTER_MS = 4_000;
-    private static final long LOOK_AGAIN_MS = 10_000;
+    /** After another proxy has been chosen "connected" may be said of the last one for so long. */
+    private static final long SWITCH_MS = 5_000;
+    /** Or it has none, and asks the phone's DNS alone. A moment, for the check that begins when a proxy is chosen: the same one does. */
+    private static final long LOOK_FIRST_MS = 500;
+    /** And again after so long, then after twice as long each time, while nothing changes. */
+    private static final long LOOK_AGAIN_MS = 10_000, LOOK_SELDOM_MS = 2 * 60_000L;
     private static final long SAVE_DELAY_MS = 3_000;
     private static final int MAX_ANSWER = 16 * 1024;
     private static final long NEVER = Long.MIN_VALUE / 4;
@@ -119,15 +133,17 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
     /** Who answers. They take their time on threads of their own, and call back on the UI thread. */
     interface Dns {
-        /** @param done the addresses; null: no answer */
+        /** @param done the addresses; none: there is no such name, or no answer */
         void phone(String host, Utilities.Callback<List<String>> done);
 
-        /** The first of the servers that answers. */
+        /** The first of the servers that answers. An empty list: there is no such name; {@link #NOT_ASKED}: nobody was asked. */
         void secure(String host, String[] servers, Utilities.Callback<List<String>> done);
 
         /** Another network, or another choice of the user: which server answered last says nothing any more. */
         void forget();
     }
+
+    static final List<String> NOT_ASKED = new ArrayList<>(0);
 
     static Dns dns = new Resolver(); // tests put their own here
 
@@ -136,8 +152,14 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private String usedAddress = "";
     /** It has just been chosen: "connected" is still said of the one before. */
     private boolean switching;
-    private boolean looking;
-    private final Runnable look = this::lookForAddress;
+    private long chosenAt;
+    private long connectedAt = NEVER;
+    private boolean looking, lookScheduled;
+    private long lookWaitMs; // until the next look; 0: the first one since something changed
+    private final Runnable look = () -> {
+        lookScheduled = false;
+        lookForAddress();
+    };
 
     private ProxyHosts() {
         book = HostBook.load(preferences().getString("worked", null), now());
@@ -183,7 +205,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         ProxyHosts.dns.forget();
         unansweredAt = NEVER;
         if (usedHost != null && !connected()) {
-            scheduleLook(0);
+            lookAnew();
         }
     }
 
@@ -236,14 +258,17 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     }
 
     private interface Answered {
-        /** @param last nobody else will answer */
-        void run(boolean last);
+        /**
+         * @param last nobody else will answer
+         * @param none secure DNS says that there is no such name
+         */
+        void run(boolean last, boolean none);
     }
 
     /** Asks everybody the user's choice allows; everyone who wants to hear of it does so at each answer. On the UI thread. */
     private void ask(String host, Answered answered) {
         final Question asked = questions.get(host);
-        if (asked != null) {
+        if (asked != null && SystemClock.elapsedRealtime() - asked.askedAt < ASK_AGAIN_MS) {
             asked.waiting.add(answered);
             return;
         }
@@ -290,7 +315,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
             FileLog.d("proxy names: " + tag(host) + " has " + ips.size() + " addresses, says " + (secure ? "secure DNS" : "the network's DNS") + "; " + known + " known");
         }
-        if (secure) {
+        if (secure && ips != NOT_ASKED) {
             if (ips != null) {
                 unansweredAt = NEVER;
             } else {
@@ -299,11 +324,11 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
         }
         final boolean last = --q.left <= 0;
-        if (last) {
+        if (last && questions.get(host) == q) {
             questions.remove(host);
         }
         for (Answered a : new ArrayList<>(q.waiting)) {
-            a.run(last);
+            a.run(last, secure && ips != null && ips != NOT_ASKED && ips.isEmpty());
         }
     }
 
@@ -317,6 +342,9 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         new Check(account, settings, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
     }
 
+    /** Those that run. */
+    private final List<Check> checks = new ArrayList<>();
+
     private final class Check {
         final int account;
         final ProxySettings settings;
@@ -327,7 +355,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         final List<String> refused = new ArrayList<>();
         final Runnable step = this::step;
         AddressRace race;
-        boolean over;
+        boolean over, askingAgain;
 
         Check(int account, ProxySettings settings, CheckDelegate delegate) {
             this.account = account;
@@ -345,18 +373,36 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         void begin(long nextMs) {
             final boolean fresh = fresh(host);
             race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, SystemClock.elapsedRealtime());
+            checks.add(this);
             if (!fresh) {
-                ask(host, last -> {
-                    if (!over) {
-                        race.add(known());
-                        if (last) {
-                            race.noMore();
-                        }
-                        step();
-                    }
-                });
+                askDns();
             }
             step();
+        }
+
+        private void askDns() {
+            final long askedAt = SystemClock.elapsedRealtime();
+            ask(host, (last, none) -> {
+                if (over) {
+                    return;
+                }
+                final List<String> known = known();
+                race.add(known);
+                // That DNS is silent says nothing about the proxy, but that the network may be down: then the check takes its whole time,
+                // as one of a silent proxy does. By its end Telegram has noticed the outage, too (REVIEW R216).
+                if (none || last && !known.isEmpty()) {
+                    race.noMore();
+                } else if (known.isEmpty() && !askingAgain) {
+                    askingAgain = true;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        askingAgain = false;
+                        if (!over && known().isEmpty()) {
+                            askDns();
+                        }
+                    }, Math.max(0, askedAt + NO_ADDRESS_MS - SystemClock.elapsedRealtime()));
+                }
+                step();
+            });
         }
 
         void step() {
@@ -379,6 +425,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         void onAnswer(String ip, long time) {
             if (time >= 0) {
                 noteWorked(host, ip, network); // also when the check is over: the next one begins with it
+                goTo(host, ip);
             }
             if (over) {
                 return;
@@ -403,6 +450,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
         void end(long time, long began) {
             over = true;
+            checks.remove(this);
             AndroidUtilities.cancelRunOnUIThread(step);
             if (startedAt.size() > 1 || time < 0) {
                 FileLog.d("proxy names: " + tag(host) + (time < 0 ? " does not answer" : " answers") + ", " + startedAt.size() + " addresses asked");
@@ -444,10 +492,12 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         final String address = known.isEmpty() ? "" : known.get(0);
         AndroidUtilities.runOnUIThread(() -> {
             switching |= !TextUtils.equals(host, usedHost) || !address.equals(usedAddress); // each account calls it at the app's start
+            chosenAt = SystemClock.elapsedRealtime();
             usedHost = host;
             usedAddress = address;
             attempts = 0;
-            onConnectionState();
+            connectedAt = NEVER;
+            lookAnew();
         });
         return address;
     }
@@ -461,7 +511,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 return;
             }
             final boolean[] told = {false};
-            ask(host, last -> {
+            ask(host, (last, none) -> {
                 final List<String> named = ipv4(host);
                 if (!told[0] && (last || !named.isEmpty())) {
                     told[0] = true;
@@ -505,29 +555,58 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
     private void onConnectionState() {
         if (usedHost == null) {
-            AndroidUtilities.cancelRunOnUIThread(look);
+            cancelLook();
             return;
         }
+        final long now = SystemClock.elapsedRealtime();
         if (connected()) {
             if (switching) {
                 return;
             }
+            if (connectedAt == NEVER) {
+                connectedAt = now;
+            }
             attempts = 0;
-            AndroidUtilities.cancelRunOnUIThread(look);
+            cancelLook();
             if (!usedAddress.isEmpty()) {
                 noteWorked(usedHost, usedAddress, network());
             }
-        } else {
-            switching = false;
-            if (!looking) {
-                scheduleLook(usedAddress.isEmpty() ? 0 : LOOK_AFTER_MS);
-            }
+            return;
+        }
+        switching = false;
+        final boolean away = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() == ConnectionsManager.ConnectionStateWaitingForNetwork;
+        if (connectedAt != NEVER && now - connectedAt >= HELD_MS || away) {
+            lookWaitMs = 0;
+            cancelLook(); // the next one may be two minutes away
+        }
+        connectedAt = NEVER;
+        if (!looking && !lookScheduled) {
+            scheduleLook();
         }
     }
 
-    private void scheduleLook(long delay) {
+    /** Another proxy, another DNS, or the user is back: what was in vain before says nothing. */
+    private void lookAnew() {
+        lookWaitMs = 0;
+        cancelLook();
+        onConnectionState();
+    }
+
+    private void cancelLook() {
+        lookScheduled = false;
         AndroidUtilities.cancelRunOnUIThread(look);
-        AndroidUtilities.runOnUIThread(look, delay);
+    }
+
+    private void scheduleLook() {
+        cancelLook();
+        lookScheduled = true;
+        AndroidUtilities.runOnUIThread(look, lookWaitMs > 0 ? lookWaitMs : usedAddress.isEmpty() ? LOOK_FIRST_MS : LOOK_AFTER_MS);
+    }
+
+    /** In vain: after twice as long each time, while nothing changes. */
+    private void lookAgainLater() {
+        lookWaitMs = lookWaitMs == 0 ? LOOK_AGAIN_MS : Math.min(LOOK_SELDOM_MS, 2 * lookWaitMs);
+        scheduleLook();
     }
 
     /** tgnet does not get through to the proxy in use: does another one of its addresses answer? */
@@ -542,8 +621,14 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             noOther = !usedAddress.isEmpty() && fresh(host) && Collections.singletonList(usedAddress).equals(book.order(host, network(), now()));
         }
         if (noOther) {
-            scheduleLook(LOOK_AGAIN_MS); // tgnet is at the only address there is; DNS is asked again when its answer is old
+            lookAgainLater(); // tgnet is at the only address there is; DNS is asked again when its answer is old
             return;
+        }
+        for (Check c : checks) {
+            if (c.host.equals(host)) {
+                lookAgainLater(); // somebody asks it now, at all of its addresses: a second time would only take the link's room
+                return;
+            }
         }
         looking = true;
         check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, (time, beganAt) -> {
@@ -552,26 +637,25 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 onConnectionState();
                 return;
             }
-            if (time >= 0) {
-                final String best;
-                synchronized (book) {
-                    best = book.order(host, network(), now()).get(0);
-                }
-                if (!best.equals(usedAddress) && !connected()) {
-                    FileLog.d("proxy names: tgnet goes to another address of " + tag(host));
-                    usedAddress = best;
-                    ConnectionsManager.setProxyHostAddress(host, best);
-                }
-            }
             if (!connected()) {
-                scheduleLook(LOOK_AGAIN_MS);
+                lookAgainLater();
             }
         });
     }
 
+    /** The proxy has answered at this address, whoever asked: if it is the one in use, and tgnet does not get through to it, it goes there. */
+    private void goTo(String host, String ip) {
+        final boolean lasts = switching && SystemClock.elapsedRealtime() - chosenAt < SWITCH_MS;
+        if (host.equals(usedHost) && !ip.equals(usedAddress) && (lasts || !connected())) {
+            FileLog.d("proxy names: tgnet goes to another address of " + tag(host));
+            usedAddress = ip;
+            ConnectionsManager.setProxyHostAddress(host, ip);
+        }
+    }
+
     /** The user is back in the app. */
     public void onAppResumed() {
-        AndroidUtilities.runOnUIThread(this::onConnectionState);
+        AndroidUtilities.runOnUIThread(this::lookAnew);
     }
 
     /** For the debug log: no name, no address. */
@@ -583,7 +667,9 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private static final class Resolver implements Dns {
 
         /** The phone's DNS may hang for half a minute; that must not keep secure DNS waiting. */
-        private final Executor phone = threads(8), secure = threads(4);
+        private final Executor phone = threads(16), secure = threads(8);
+        /** After so long nobody waits for the answer any more: the questions behind it come first. */
+        private static final long LOST_MS = 10_000;
         private volatile String server; // the one that answered last
 
         private static Executor threads(int n) {
@@ -594,26 +680,28 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
         @Override
         public void phone(String host, Utilities.Callback<List<String>> done) {
+            final long lostAt = SystemClock.elapsedRealtime() + LOST_MS;
             phone.execute(() -> {
-                List<String> ips = null;
+                final List<String> ips = new ArrayList<>();
                 try {
-                    ips = new ArrayList<>();
-                    for (InetAddress a : InetAddress.getAllByName(host)) {
-                        final String ip = a.getHostAddress();
-                        ips.add(ip.indexOf('%') < 0 ? ip : ip.substring(0, ip.indexOf('%')));
+                    if (SystemClock.elapsedRealtime() < lostAt) {
+                        for (InetAddress a : InetAddress.getAllByName(host)) {
+                            final String ip = a.getHostAddress();
+                            ips.add(ip.indexOf('%') < 0 ? ip : ip.substring(0, ip.indexOf('%')));
+                        }
                     }
                 } catch (Throwable e) {
                     FileLog.d("proxy names: the network's DNS has no address for " + tag(host));
                 }
-                final List<String> said = ips;
-                AndroidUtilities.runOnUIThread(() -> done.run(said));
+                AndroidUtilities.runOnUIThread(() -> done.run(ips));
             });
         }
 
         @Override
         public void secure(String host, String[] servers, Utilities.Callback<List<String>> done) {
+            final long lostAt = SystemClock.elapsedRealtime() + LOST_MS;
             secure.execute(() -> {
-                final List<String> ips = firstAnswer(host, servers);
+                final List<String> ips = firstAnswer(host, servers, lostAt);
                 AndroidUtilities.runOnUIThread(() -> done.run(ips));
             });
         }
@@ -623,8 +711,14 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             server = null;
         }
 
-        /** The one that answered last is asked before the others. */
-        private List<String> firstAnswer(String host, String[] servers) {
+        /**
+         * The one that answered last is asked before the others.
+         * @return empty: DNS has no address; null: none answers
+         */
+        private List<String> firstAnswer(String host, String[] servers, long lostAt) {
+            if (SystemClock.elapsedRealtime() >= lostAt) {
+                return NOT_ASKED;
+            }
             final byte[] question = DnsMessage.question(host);
             if (question == null) {
                 return Collections.emptyList(); // DNS has no such names
@@ -636,6 +730,9 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 order.add(0, last);
             }
             for (String s : order) {
+                if (SystemClock.elapsedRealtime() >= lostAt) {
+                    break;
+                }
                 final List<String> ips = answer(s, question);
                 if (ips != null) {
                     server = s;
