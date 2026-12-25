@@ -23,6 +23,8 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.ProxyListCards;
 import org.telegram.messenger.ProxyListsController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.ShadowSectionCell;
@@ -131,6 +133,9 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
                     final BaseFragment fragment = getBaseFragment();
                     if (fragment instanceof ProxyListActivity) {
                         ((ProxyListActivity) fragment).selectList(list.id); // R125: its new tab
+                    } else if (fragment != null && !isConnected()) {
+                        // R240: added to get a connection, by a new user perhaps: "Connect to the fastest" is there
+                        fragment.presentFragment(new ProxyListActivity(list.id));
                     }
                 }
             });
@@ -147,6 +152,11 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
         } else {
             load(); // after a problem: Try Again
         }
+    }
+
+    private static boolean isConnected() {
+        final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+        return state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
     }
 
     /** The list or proxy limit: not a passing failure (R139). */
