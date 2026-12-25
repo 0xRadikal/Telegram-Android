@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What a lab run of account.py found. Usage: read.py <unpacked results> [<those of another build>...]
-The chats side by side: s from the app's start to the first chats / 100 / 400, for every repeat, from the app's own log (each case is a
-process of its own). Everything else one line per step. Standard library only."""
+The chats side by side: s to the first chats / 100 / 400, for every repeat, from the app's own log (each case is a process of its own).
+They count from the moment the app asks for the list: how long it takes to get there is the machine's matter (5.5 or 10 s, runs 51713830330
+and 51750543222, and two builds seemed to differ by that). Everything else one line per step. Standard library only."""
 import collections
 import json
 import os
@@ -20,9 +21,11 @@ def chats(d):
         m = re.match(r'\s*(\d{10}\.\d{3})\s+(\d+)\s', line)
         if not m or m.group(2) not in apps and 'tgnet' not in line and 'tmessages' not in line:
             continue
-        t, app = float(m.group(1)), apps.setdefault(m.group(2), {'t': float(m.group(1)), 'pages': []})
+        t, app = float(m.group(1)), apps.setdefault(m.group(2), {'t': None, 'pages': []})
+        if app['t'] is None and re.search(r'folderId = 0 load cacheOffset = \d+ count = \d+ cache = false', line):
+            app['t'] = t
         page = re.search(r'loaded folderId 0 loadType 0 count (\d+)', line)
-        if page:
+        if page and app['t'] is not None:
             app['pages'].append((t - app['t'], int(page.group(1))))
     out = collections.OrderedDict()
     for step, app in zip(steps, list(apps.values())[len(apps) - len(steps):]):     # the first process may be the installation's
