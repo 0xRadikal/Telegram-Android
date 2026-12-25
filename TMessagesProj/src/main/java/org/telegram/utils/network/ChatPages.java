@@ -16,16 +16,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Pages of the list of chats, through a proxy (REVIEW R236).
  * <p>
  * Where proxies are needed, connections to them may carry only so many kilobytes each. All small answers arrive there, the pinned chats
- * too, and a page of 100 chats never does. {@link PageSize} says how many to ask for, and a page that is late is asked for again, smaller.
- * Without a proxy nothing changes.
+ * too, and a page of 100 chats never does. Such a page is asked for again, smaller ({@link PageSize}). Where pages come, and without a
+ * proxy, nothing changes.
  */
 public final class ChatPages implements NotificationCenter.NotificationCenterDelegate {
     private static final long TICK_MS = 1_000;
-    /** A chat with its last message, its name and the small picture, packed. */
-    private static final int CHAT_BYTES = 500;
 
     private final int account;
-    private final PageSize size = new PageSize(100, 20, 5, CHAT_BYTES);
+    private final PageSize size = new PageSize(20, 5);
     private volatile int session; // another one after a log out
     private boolean observing, connected; // UI thread
     private int lost;                     // how often the connection was
@@ -48,7 +46,6 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
         req.limit = limit;
         final int token = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
             if (over.compareAndSet(false, true)) {
-                if (error == null) size.arrived(limit, path);
                 onComplete.run(response, error);
             }
         });
