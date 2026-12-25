@@ -318,7 +318,7 @@ def scenario_miniapp(lc, engines):
     cases = {
         'open': ([], []),
         'org-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}]),
-        'org-reset': ([{'id': 'sni', 'sni': [org], 'action': 'reset'}], []),
+        'org-reset': ([{'id': 'sni', 'sni': [org], 'action': 'refuse'}], []),
         'all-silent': ([], [{'name': org, 'action': 'poison', 'ip': LIE}, {'name': others, 'action': 'poison', 'ip': LIE}]),
     }
     for case, (rules, dns) in cases.items():
