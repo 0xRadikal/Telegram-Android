@@ -540,6 +540,23 @@ public class CheckQueueTest {
         assertEquals(7, pace.limit());
     }
 
+    /** REVIEW R234: a blocked address of the same proxy took 7 s; the one that answered took one. That is no slow link. */
+    @Test public void theTimeBeforeTheRightAddressIsNotTheLinks() {
+        for (boolean another : new boolean[] {true, false}) {
+            CheckPace pace = new CheckPace(8);
+            CheckQueue q = new CheckQueue(8, 0, pace);
+            ask(q, 0, 8);
+            q.dispatch(0);
+            q.beganAt("nobody", 5);
+            if (another) {
+                q.beganAt("p0", 7_000);
+                q.beganAt("p0", 1_000);       // it does not go back
+            }
+            q.finished("p0", 8_000, true);
+            assertEquals(another ? 8 : 4, pace.limit());
+        }
+    }
+
     @Test public void aProxyThatIsGoneIsDropped() { // REVIEW R222
         CheckQueue q = new CheckQueue(1);
         ask(q, 0, 3);

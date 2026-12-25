@@ -90,6 +90,16 @@ public class AddressRaceTest {
         assertTrue(s.isLost(2));
     }
 
+    /** The first is silent, the second refuses: the third need not wait for its turn. */
+    @Test public void aRefusalAmongSilentOnes() {
+        AddressRace r = new AddressRace(l("a", "b", "c"), false, N, LIMIT, 0);
+        r.start(0);
+        assertEquals(l("b"), r.start(N));
+        assertEquals(NONE, r.start(N + 100));
+        r.failed("b");
+        assertEquals(l("c"), r.start(N + 100));
+    }
+
     @Test public void nothingStartsAfterTheEnd() {
         AddressRace r = new AddressRace(l("a", "b"), false, N, 1_000, 0);
         r.start(0);
