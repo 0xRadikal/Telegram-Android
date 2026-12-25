@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class ChatPages implements NotificationCenter.NotificationCenterDelegate {
     private static final long TICK_MS = 500;
-    /** tgnet's engine says "connecting" for some milliseconds at times, and has lost nothing. */
+    /** tgnet's engine says "connecting" for some milliseconds at times, and has lost nothing: no reason to call a page late. */
     private static final long BLIP_MS = 100;
 
     private final int account;
@@ -100,11 +100,13 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
         if (!connected && !counted && now - since >= BLIP_MS) {
             counted = true;
             lost++;
-            size.lost(); // what comes next comes over another connection
         }
         if (up != connected) {
             connected = counted = up;
             since = now;
+            if (!up) {
+                size.lost(); // what comes next comes over another connection, however soon: tgnet's own is there again with the first answer
+            }
         }
     }
 
