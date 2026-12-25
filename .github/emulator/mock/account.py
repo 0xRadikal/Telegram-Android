@@ -153,7 +153,10 @@ def chats_case(lc, net, engine, seconds):
 
 def open_proxies():
     """Settings, Data and Storage, Proxy Settings. True if the screen is there."""
-    for label in ('Settings', 'Data and Storage', 'Proxy Settings'):
+    w, h = d.SCREEN
+    d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')      # the tab at the bottom: its text has no size in the dump
+    time.sleep(2)
+    for label in ('Data and Storage', 'Proxy Settings'):
         for _ in range(6):
             nodes = d.ui_nodes()
             n = d.find(nodes, label, exact=True) or d.find(nodes, label)
