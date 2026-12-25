@@ -204,7 +204,7 @@ void ConnectionsManager::checkPendingTasks() {
 
 void ConnectionsManager::select() {
     checkPendingTasks();
-    if (engineMode && !engine->proxyChecks.empty()) {
+    if (engine != nullptr && !engine->proxyChecks.empty()) {
         engineCheckProxyTimeouts();
     }
     int eventsCount = epoll_wait(epolFd, epollEvents, 128, callEvents(getCurrentTimeMonotonicMillis()));
@@ -4142,7 +4142,7 @@ void ConnectionsManager::scheduleCheckProxyInternal(ProxyCheckInfo *proxyCheckIn
 }
 
 void ConnectionsManager::checkProxyInternal(ProxyCheckInfo *proxyCheckInfo) {
-    if (engineMode) {
+    if (engineMode || engineChecksProxies()) {
         engineCheckProxy(proxyCheckInfo);
         return;
     }

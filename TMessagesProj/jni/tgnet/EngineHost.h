@@ -107,6 +107,7 @@ struct EngineProxyCheck {
     std::unique_ptr<ProxyCheckInfo> info;
     uint64_t requestId = 0;
     int64_t startTime = 0;
+    uint32_t datacenterId = 0;
     // Connections the proxy refused, or answered as something else than an MTProxy with its secret
     int32_t refusals = 0;
 };
@@ -133,6 +134,11 @@ struct EngineState {
     std::vector<uint64_t> retryingChained;
     // session handle -> proxy check
     std::map<uint64_t, EngineProxyCheck> proxyChecks;
+    // With tgnet's own connections: the permanent key that proxies are checked with before there is one (its datacenter, the
+    // time difference its exchange measured)
+    std::string checksKey;
+    uint32_t checksKeyDatacenterId = 0;
+    double checksTimeDifference = 0;
     // CDN datacenter id -> its RSA key (help.getCdnConfig), for its permanent key's exchange
     std::map<int32_t, std::string> cdnKeys;
     bool loadingCdnKeys = false;

@@ -177,6 +177,8 @@ private:
     void engineNetworkChanged(bool available, int32_t type);
     void engineFillEnvironment(MTEnvironment &environment, std::vector<std::string> &strings, NativeByteBuffer **params, bool cdn);
     void engineCheckProxy(ProxyCheckInfo *proxyCheckInfo);
+    bool engineChecksProxies();
+    void engineKeepPermanentKey(Datacenter *datacenter, EngineEvent &event);
     void engineLoadTemporaryKeys();
     void engineSaveTemporaryKeys();
     void engineShareTemporaryKey(EngineSession &session, int64_t keyId, int32_t expiresAt, int64_t boundTo);

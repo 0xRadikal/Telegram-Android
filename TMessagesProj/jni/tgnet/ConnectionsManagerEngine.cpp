@@ -907,10 +907,23 @@ static const int64_t ENGINE_PROXY_CHECK_TIMEOUT = 10000;
 // time (the callers ask a second time). One refusal may be the network's, which had just changed.
 static const int32_t ENGINE_PROXY_CHECK_REFUSALS = 2;
 
+// Without the engine, too, it checks the proxies before the first key: tgnet's own connections check nothing then
+// (Datacenter::getProxyConnection), and where Telegram is blocked, a new installation gets no key without a proxy that works.
+bool ConnectionsManager::engineChecksProxies() {
+    Datacenter *datacenter = getDatacenterWithId(DEFAULT_DATACENTER_ID);
+    if (datacenter == nullptr || datacenter->hasPermanentAuthKey() || EngineHost::getInstance() == nullptr) {
+        return false;
+    }
+    if (engine == nullptr) {
+        engine = new EngineState();
+    }
+    return true;
+}
+
 void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     std::unique_ptr<ProxyCheckInfo> info(proxyCheckInfo);
     Datacenter *datacenter = getDatacenterWithId(DEFAULT_DATACENTER_ID);
-    if (datacenter == nullptr || !datacenter->hasPermanentAuthKey()) {
+    if (datacenter == nullptr) {
         info->onRequestTime(-1);
         return;
     }
@@ -929,8 +942,19 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     setup.addresses = storage.addresses.data();
     setup.address_count = storage.addresses.size();
     engineFillProxy(setup.proxy, info->address, info->port, info->username, info->password, info->secret, storage);
-    ByteArray *authKey = datacenter->authKeyPerm;
-    setup.auth_key = MTBytes{authKey->bytes, authKey->length};
+    if (datacenter->hasPermanentAuthKey()) {
+        ByteArray *authKey = datacenter->authKeyPerm;
+        setup.auth_key = MTBytes{authKey->bytes, authKey->length};
+        setup.time_difference = timeDifference;
+    } else if (!engine->checksKey.empty() && engine->checksKeyDatacenterId == datacenterId) {
+        setup.auth_key = MTBytes{(const uint8_t *) engine->checksKey.data(), engine->checksKey.size()};
+        setup.time_difference = engine->checksTimeDifference;
+    } else {
+        // A new installation has no key, and where Telegram is blocked it gets none before a proxy works. Every check failed
+        // there, of every proxy. So the check makes the key, through its proxy (engineKeepPermanentKey).
+        setup.pfs_make_permanent_key = 1;
+        setup.time_difference = timeDifference;
+    }
     storage.publicKeys.push_back(storage.keep(testBackend ? ENGINE_TEST_KEY : ENGINE_PRODUCTION_KEY));
     setup.public_keys_pem = storage.publicKeys.data();
     setup.public_key_count = storage.publicKeys.size();
@@ -953,7 +977,6 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     }
     engineFillEnvironment(storage.environment, storage.environmentStrings, &storage.params, false);
     setup.environment = &storage.environment;
-    setup.time_difference = timeDifference;
     setup.online = 1;
     setup.keep_connected = 1;
     setup.request_timeout = 5;
@@ -976,7 +999,8 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     check.info = std::move(info);
     check.requestId = value.id;
     check.startTime = getCurrentTimeMonotonicMillis();
-    if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " on session %" PRIu64 "%s", instanceNum, check.info->pingId, handle, setup.pfs_temporary_key != nullptr ? " (bound key)" : " (own key)");
+    check.datacenterId = datacenterId;
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " on session %" PRIu64 "%s", instanceNum, check.info->pingId, handle, setup.pfs_temporary_key != nullptr ? " (bound key)" : setup.pfs_make_permanent_key ? " (no key yet)" : " (own key)");
 }
 
 void ConnectionsManager::engineCheckProxyTimeouts() {
@@ -1309,8 +1333,24 @@ void ConnectionsManager::processRequestQueueEngine() {
     }
 }
 
+// The permanent key that a key maker has made, or the check of a proxy where there was none.
+void ConnectionsManager::engineKeepPermanentKey(Datacenter *datacenter, EngineEvent &event) {
+    uint32_t datacenterId = datacenter->getDatacenterId();
+    uint8_t hash[SHA_DIGEST_LENGTH];
+    SHA1(event.payloadData(), 256, hash);
+    datacenter->authKeyPerm = new ByteArray((uint8_t *) event.payloadData(), 256);
+    datacenter->authKeyPermId = *((int64_t *) (hash + 12));
+    engine->permanentKeysMadeAt[datacenterId] = getCurrentTimeMonotonicMillis();
+    if (datacenterId == currentDatacenterId || engine->sessions.empty()) {
+        timeDifference = (int32_t) lround(event.value1);
+    }
+    saveConfig();
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine made the permanent key 0x%" PRIx64 " of dc%u", instanceNum, datacenter->authKeyPermId, datacenterId);
+    processRequestQueue(AllConnectionTypes, datacenterId);
+}
+
 void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
-    if (!engineMode) {
+    if (engine == nullptr) {
         return;
     }
     auto checkIter = engine->proxyChecks.find(handle);
@@ -1330,6 +1370,23 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             check.info->onRequestTime(-1);
             EngineHost::getInstance()->destroySession(handle);
             engine->proxyChecks.erase(checkIter);
+        } else if (event.kind == MTEventKindAuthKeyCreated && (event.flags & MTAuthKeyCreatedPermanent) != 0 && event.payloadLength() == 256) {
+            Datacenter *datacenter = getDatacenterWithId(check.datacenterId);
+            if (!engineMode) {
+                // tgnet's connections make their own; this one spares the next checks the exchange.
+                engine->checksKey.assign((const char *) event.payloadData(), event.payloadLength());
+                engine->checksKeyDatacenterId = check.datacenterId;
+                engine->checksTimeDifference = event.value1;
+            } else if (datacenter != nullptr && !datacenter->hasPermanentAuthKey()) {
+                auto maker = engine->sessions.find(engineSessionKey(check.datacenterId, ENGINE_KEY_MAKER_TYPE));
+                if (maker != engine->sessions.end()) {
+                    uint64_t makerHandle = maker->second.handle;
+                    engine->keysByHandle.erase(makerHandle);
+                    engine->sessions.erase(maker);
+                    EngineHost::getInstance()->destroySession(makerHandle);
+                }
+                engineKeepPermanentKey(datacenter, event);
+            }
         }
         return;
     }
@@ -1454,17 +1511,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (datacenter == nullptr || datacenter->hasPermanentAuthKey()) {
                 break;
             }
-            uint8_t hash[SHA_DIGEST_LENGTH];
-            SHA1(event.payloadData(), 256, hash);
-            datacenter->authKeyPerm = new ByteArray((uint8_t *) event.payloadData(), 256);
-            datacenter->authKeyPermId = *((int64_t *) (hash + 12));
-            engine->permanentKeysMadeAt[datacenterId] = getCurrentTimeMonotonicMillis();
-            if (datacenterId == currentDatacenterId || engine->sessions.empty()) {
-                timeDifference = (int32_t) lround(event.value1);
-            }
-            saveConfig();
-            if (LOGS_ENABLED) DEBUG_D("account%d: engine made the permanent key 0x%" PRIx64 " of dc%u", instanceNum, datacenter->authKeyPermId, datacenterId);
-            processRequestQueue(AllConnectionTypes, datacenterId);
+            engineKeepPermanentKey(datacenter, event);
             break;
         }
         case MTEventKindAddressResult: {
