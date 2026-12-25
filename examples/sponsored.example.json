@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "title": "Raydikalx Fast",
+  "channel": "Raydikalx",
+  "update_interval": 1,
+  "tested_from": "US",
+  "support_url": "https://t.me/ConfigExBot",
+  "report_bot": "ConfigExBot",
+  "proxies": [
+    {
+      "server": "203.0.113.10",
+      "port": 443,
+      "secret": "dd11111111111111111111111111111111",
+      "type": "classic",
+      "name": "🇩🇪 Example DE",
+      "country": "DE",
+      "placement": {
+        "rank": 1,
+        "from": 1796515200,
+        "until": 1797120000,
+        "sponsor": "ExampleOperator"
+      }
+    },
+    {
+      "server": "melli.sincevidaokthen.co.uk",
+      "port": 8443,
+      "secret": "838619267a919dacbdef5e65f34a1043",
+      "type": "classic",
+      "name": "🇳🇱 NL · Classic #1",
+      "country": "NL",
+      "uptime": 0.8987,
+      "checks": 79,
+      "rtt_ms": 95
+    },
+    {
+      "server": "66.63.162.192",
+      "port": 9443,
+      "secret": "eeaf476670f9161514e051899e390297aa7777772e636c6f7564666c6172652e636f6d",
+      "type": "faketls",
+      "name": "🇺🇸 US · FakeTLS #2",
+      "country": "US",
+      "uptime": 1.0,
+      "checks": 67,
+      "rtt_ms": 96
+    },
+    {
+      "server": "91.234.147.35",
+      "port": 2020,
+      "secret": "00000000000000000000000000000000",
+      "type": "classic",
+      "name": "🇮🇷 IR · Classic #3",
+      "country": "IR",
+      "uptime": 1.0,
+      "checks": 96,
+      "rtt_ms": 96
+    },
+    {
+      "server": "91.234.147.19",
+      "port": 443,
+      "secret": "00000000000000000000000000000000",
+      "type": "classic",
+      "name": "🇮🇷 IR · Classic #4",
+      "country": "IR",
+      "uptime": 1.0,
+      "checks": 96,
+      "rtt_ms": 97
+    },
+    {
+      "server": "ams2.tlgfast.com",
+      "port": 443,
+      "secret": "ee2a4905e52c0b5fa1b009ec835de0e9b6616d73322e746c67666173742e636f6d",
+      "type": "faketls",
+      "name": "🇳🇱 NL · FakeTLS #5",
+      "country": "NL",
+      "uptime": 1.0,
+      "checks": 96,
+      "rtt_ms": 98
+    }
+  ],
+  "audience": {
+    "users": 1240,
+    "active7d": 830,
+    "as_of": 1796515200
+  },
+  "promote_bot": "ConfigExBot"
+}

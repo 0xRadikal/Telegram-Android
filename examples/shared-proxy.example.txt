@@ -1,0 +1,1 @@
+tg://proxy?server=melli.sincevidaokthen.co.uk&port=8443&secret=838619267a919dacbdef5e65f34a1043&list=https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Fsubscription%2Ffast.txt&name=%F0%9F%87%B3%F0%9F%87%B1%20NL%20%C2%B7%20Classic%20%231&channel=Raydikalx

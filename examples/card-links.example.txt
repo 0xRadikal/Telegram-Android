@@ -1,0 +1,8 @@
+# Proxy List post links (SPEC v2.6 §3, §12): Telegram's own proxy link, starting with the list. A link is shared as https only when it also carries one of the list's proxies, which clients without lists open (R177). Tier A: a client renders each as a card. The proxy and the invite hash are FAKE.
+https://t.me/proxy?list=https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt&join=Raydikalx&name=Raydikalx%20Top%20100&server=example-proxy.invalid&port=443&secret=dd00000000000000000000000000000001
+tg://proxy?list=https%3A%2F%2Ft.me%2FRaydikalx&name=Raydikalx%20channel%20proxies
+tg://proxy?list=https%3A%2F%2Ft.me%2F%2BAAAAExampleFakeHash0&name=Raydikalx%20Premium
+# the v2.5 form, without a server: still read, never made (clients without lists open it as the username "proxy", R177):
+https://t.me/proxy?list=https%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt&name=Raydikalx%20Top%20100
+# invalid on purpose (the list's address is http, not https):
+tg://proxy?list=http%3A%2F%2Fraw.githubusercontent.com%2F0xRadikal%2FFree-Telegram-Proxy%2Fmain%2Ftop100.txt

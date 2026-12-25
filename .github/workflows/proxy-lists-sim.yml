@@ -1,0 +1,110 @@
+# The heavy tests that need no device: the simulator's scenarios, every deliberate bug, and random runs by the hundred thousand.
+# On GitHub's runners, because they take hours of CPU and gigabytes of memory: on 2026-12-24 they froze the server they ran on.
+# Lives in the fork 0xRadikal/Telegram-Android on a branch of its own, proxy-lists-sim, which ci/sim/push.sh makes and pushes;
+# a push runs it. The branch holds only this file and a copy of tools, core, android, examples and the fork's
+# ProxyRotationController.java, and is deleted when a round is over.
+name: proxy-lists sim
+
+on:
+  push:
+    branches: [proxy-lists-sim]
+
+concurrency:
+  group: ${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PRC: ${{ github.workspace }}/ProxyRotationController.java
+
+jobs:
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 17 }
+      - run: mkdir out && bash tools/rotation-sim/run.sh "$PRC" 2>&1 | tee out/scenarios.txt
+      - run: (cd core && ./run-tests.sh) 2>&1 | tail -n 20 | tee out/unit-tests.txt
+      - name: The list of chats where connections are cut, light and heavy ones, and deliberate bugs in it
+        run: |
+          (bash tools/rotation-sim/chats.sh 400; bash tools/rotation-sim/chats.sh 400 960; python3 -I -u tools/rotation-sim/chats/mutate.py) 2>&1 | tee out/chats.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: sim-scenarios, path: out, retention-days: 7 }
+
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 17 }
+      - name: Three parts at once, of thirty
+        run: |
+          mkdir out
+          for k in 0 1 2; do
+            n=$(( ${{ matrix.part }} * 3 + k ))
+            SHARD=$n/30 python3 -I -u tools/rotation-sim/mutate.py "$PRC" > out/mutants-$n.txt 2>&1 &
+          done
+          wait
+          grep -h "BASELINE\|SURVIVED\|NOT FOUND\|COMPILE\|killed" out/*.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "sim-mutants-${{ matrix.part }}", path: out, retention-days: 7 }
+
+  core-mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 17 }
+      - run: |
+          mkdir out
+          (cd core && ./run-tests.sh) > /dev/null 2>&1    # fetches the jars once
+          for k in 0 1 2; do
+            n=$(( ${{ matrix.part }} * 3 + k ))
+            SHARD=$n/9 python3 -I -u core/tools/mutate.py > out/core-$n.txt 2>&1 &
+          done
+          wait
+          grep -h "BASELINE\|SURVIVED\|NOT APPLIED\|killed" out/*.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "sim-core-${{ matrix.part }}", path: out, retention-days: 7 }
+
+  random:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # The checks and auto-switch alone; from 1,000,000 on with two lists, their sources and what the user does to them, from
+        # 1,500,000 on also edits; from
+        # 2,000,000 on with one thin line for all checks.
+        from: [300001, 340001, 1020001, 1060001, 1540001, 1580001, 2300001, 2340001]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 17 }
+      - name: Forty thousand runs, four at once
+        env:
+          JAVA_MEM: -Xmx1200m -XX:MaxMetaspaceSize=1200m
+        run: |
+          mkdir out
+          seq 0 15 | xargs -P 4 -I{} bash -c 'a=$(( ${{ matrix.from }} + {} * 2500 )); bash tools/rotation-sim/fuzz.sh "$PRC" $a $(( a + 2499 )) > out/random-$a.txt 2>&1 || true'
+          grep -h "runs,\|thin line" out/*.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "sim-random-${{ matrix.from }}", path: out, retention-days: 7 }
