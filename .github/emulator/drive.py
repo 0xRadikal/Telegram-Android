@@ -4235,6 +4235,100 @@ def scenario_r24(lc_holder):
     step('r24', **out)
 
 
+# ---------------------------------------------------------------- round 21: a proxy chosen while the first key is being made
+
+RELAY = '203.0.113.21'  # TEST-NET-3: the lab leads it to the SOCKS5 proxy below
+
+
+def socks_relay(port):
+    """A SOCKS5 proxy on the runner. What the app reaches through it are Telegram's own servers, not a mock."""
+    import asyncio
+    import socket
+    import threading
+
+    async def pipe(r, w):
+        try:
+            while True:
+                b = await r.read(65536)
+                if not b:
+                    break
+                w.write(b)
+                await w.drain()
+        except OSError:
+            pass
+        finally:
+            w.close()
+
+    async def serve(r, w):
+        try:
+            n = (await r.readexactly(2))[1]
+            await r.readexactly(n)
+            w.write(b'\x05\x00')
+            kind = (await r.readexactly(4))[3]
+            if kind == 1:
+                host = socket.inet_ntop(socket.AF_INET, await r.readexactly(4))
+            elif kind == 4:
+                host = socket.inet_ntop(socket.AF_INET6, await r.readexactly(16))
+            else:
+                host = (await r.readexactly((await r.readexactly(1))[0])).decode()
+            up_r, up_w = await asyncio.wait_for(asyncio.open_connection(host, int.from_bytes(await r.readexactly(2), 'big')), 10)
+            w.write(b'\x05\x00\x00\x01' + bytes(6))
+            await asyncio.gather(pipe(r, up_w), pipe(up_r, w))
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            w.close()
+
+    async def run():
+        async with await asyncio.start_server(serve, '127.0.0.1', port) as srv:
+            await srv.serve_forever()
+
+    threading.Thread(target=lambda: asyncio.run(run()), daemon=True).start()
+
+
+def scenario_handshake(lc_holder):
+    """A new user where Telegram is blocked; the proxy works. `link`: they open its link while the app is still trying to reach Telegram
+    directly. `start`: the same proxy, set before the app starts (as after a restart). Any build, also an unmodified one."""
+    device_ms()
+    m = re.search(r'(\d+)x(\d+)', shell('wm size'))
+    if m:
+        SCREEN[0], SCREEN[1] = int(m.group(1)), int(m.group(2))
+    apk = sorted(glob.glob(os.path.join(APK_DIR, '**', '*.apk'), recursive=True))[0]
+    r = adb('install', '-r', '-g', apk, timeout=300)
+    step('install', output=(r.stdout + r.stderr).decode('utf-8', 'replace').strip()[-200:])
+    lc = Logcat()
+    lc_holder.append(lc)
+    socks_relay(7301)
+    seconds = int(os.environ.get('SECONDS_EACH') or 60)
+    for engine in (os.environ.get('ENGINES') or 'classic,rust').split(','):
+        for case in ('link', 'start') * int(os.environ.get('TIMES') or 1):
+            name = 'handshake-%s-%s' % (case, engine)
+            netlab('/profile', {'name': name, 'default': {'action': 'refuse'}, 'dns': [{'name': '.*', 'action': 'nxdomain'}], 'rules': [
+                {'id': 'relay', 'hosts': [RELAY], 'action': 'direct', 'to': ['127.0.0.1', 7301]},
+                {'id': 'tg-dc', 'cidr': ['telegram'], 'action': 'hang', 'hang_s': HANG_S}]})
+            netlab('/kill', {})
+            shell(f'am force-stop {PKG}')
+            time.sleep(1)
+            shell(f"run-as {PKG} sh -c 'rm -rf files databases shared_prefs cache no_backup; mkdir -p files shared_prefs'")
+            prefs = ['<boolean name="android_mtproto_engine" value="%s" />' % ('false' if engine == 'classic' else 'true')]
+            if case == 'start':
+                prefs += ['<string name="proxy_ip">%s</string>' % RELAY, '<int name="proxy_port" value="1080" />', '<boolean name="proxy_enabled" value="true" />']
+            push_prefs('mainconfig', ("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n%s\n</map>\n" % '\n'.join(prefs)).encode())
+            t0 = device_ms()
+            shell(f'am start -W -n {PKG}/{ACTIVITY}', timeout=90)
+            if case == 'link':
+                time.sleep(9)
+                t0 = connect_link(f'tg://socks?server={RELAY}&port=1080', name + '-sheet') or device_ms()
+            done = None
+            end = time.time() + seconds
+            while time.time() < end and not done:
+                time.sleep(1.5)
+                done = lc.lines_since(t0, r'account0 dc\d+ handshake: completed.*type = 0|account0: engine made the permanent key|account0: .*connection state \d -> 3')
+            since = lambda rx: len(lc.lines_since(t0, r'account0 dc\d+ handshake: ' + rx))
+            time.sleep(2)
+            screenshot(name + '-end')
+            step('handshake', case=case, engine=engine, ok=bool(done), key_after_s=done and round((done[0][0] - t0) / 1000, 1) or None,
+                 watched_s=seconds, begun=since('begin'), wrong_nonce=since('invalid client nonce'), completed=since('completed'))
+
+
 def summary():
     lines = ['# Proxy Lists emulator run', '', 'Started ' + RESULTS['started'], '']
     for s in RESULTS['steps']:
@@ -6623,6 +6717,9 @@ def main():
             shell('svc wifi disable')
             time.sleep(4)
             RESULTS['netlab_network'] = shell('dumpsys connectivity | grep -m3 -E "Active default network|NetworkAgentInfo"')[:400]
+        if SCENARIOS == ['handshake']:
+            scenario_handshake(lc_holder)
+            return
         lc = setup(lc_holder)
         state = add_list()
         if state is None:
