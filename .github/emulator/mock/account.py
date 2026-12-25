@@ -4,7 +4,8 @@ SCENARIOS: chats (the list of chats on every network, with both engines), state 
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
 miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
 newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
-firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the last two work).
+firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the last two work),
+leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -211,10 +212,10 @@ def scenario_state(lc, engines):
                connected_ms=up, of_ms=end, times_connected=sum(1 for _, s in states if s == '3'))
 
 
-DOH = ['1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '94.140.14.14', '185.222.222.222']
+DOH = ['162.159.36.1', '45.11.45.11', '1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4']
 LIE = '10.10.34.35'
 BLOCKED = ['192.0.2.1', '192.0.2.2', '192.0.2.3']
-KNOWN = 'a.203.0.113.11.nip.io'           # a public service: the name has the address that it contains, for every DNS
+KNOWN = 'x.203.0.113.11.nip.io'           # a public service: the name has the address that it contains, for every DNS
 
 
 def scenario_names(lc, engines, seconds):
@@ -233,9 +234,13 @@ def scenario_names(lc, engines, seconds):
     for case, (host, prof) in cases.items():
         for e in engines:
             name = f'{case}-{e}'
+            if host == KNOWN:                    # a name of its own: Android keeps the last case's lie for a minute (run 51711426796)
+                host_now = f'{case}-{e}-{int(time.time())}' + KNOWN[1:]
+            else:
+                host_now = host
             d.netlab('/profile', {'name': name, 'default': refuse, **prof})
             d.netlab('/kill', {})
-            fresh(e, (host, GOOD[1], GOOD[2]), name)
+            fresh(e, (host_now, GOOD[1], GOOD[2]), name)
             since = d.netlab('/log?since=0')['next'] - 1
             t0 = d.device_ms()
             d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
@@ -291,7 +296,9 @@ def open_mini_app(name, limit=170):
     d.shell(f'input tap {int(w * 0.925)} {int(h * 0.2415)}')      # OPEN, in the first row
     page = done = ok = None
     asked = False
-    while time.time() - t0 < limit and done is None:
+    tapped = t0
+    began = t0
+    while time.time() - began < limit and done is None:
         time.sleep(0.5)
         for t, path in list(Site.hits):
             if path.startswith('/app.html') and page is None:
@@ -307,10 +314,13 @@ def open_mini_app(name, limit=170):
                 if n:
                     d.tap_timed(n)
                     break
+        if page is None and time.time() - tapped > 7:            # a busy app loses the first tap after its start
+            tapped = t0 = time.time()
+            d.shell(f'input tap {int(w * 0.925)} {int(h * 0.2415)}')
     time.sleep(2)
     d.screenshot(name)
-    d.shell('input keyevent 4')
-    time.sleep(1.5)
+    d.shell(f'input tap {int(w * 0.07)} {int(h * 0.095)}')        # its cross: "back" is the page's
+    time.sleep(2.5)
     return page and round(page, 1), done and round(done, 1), ok
 
 
@@ -398,6 +408,42 @@ def scenario_newinstall(lc, engines, seconds):
                checks_answered=sum(' ms' in x for x in keys), engine_log=keys[:14], log=said[:24])
 
 
+def scenario_leaves(lc, engines, seconds):
+    bad = {'cut16k': {'delay_ms': 40, 'stop_down': {'bytes': 16000, 'how': 'silent'}}, 'drops': {'delay_ms': 40, 'die_after_s': [3, 8]}}
+    for case, spec in bad.items():
+        for e in engines:
+            name = f'leaves-{case}-{e}'
+            rules = profile(name, {'delay_ms': 250})['rules']
+            rules[0] = {'id': 'proxy ' + GOOD[0], 'hosts': [GOOD[0]], 'action': 'direct', 'to': DOORS[GOOD[0]], **spec}
+            d.netlab('/profile', {'name': name, 'default': {'action': 'refuse'}, 'rules': rules})
+            d.netlab('/kill', {})
+            fresh(e, GOOD, name)
+            head = ["<?xml version='1.0' encoding='utf-8' standalone='yes' ?>", '<map>']
+            d.push_prefs('mainconfig', ('\n'.join(head + [
+                '<boolean name="android_mtproto_engine" value="%s" />' % ('true' if e == 'rust' else 'false'),
+                '<string name="proxy_ip">%s</string>' % GOOD[0], '<int name="proxy_port" value="443" />', '<string name="proxy_secret">%s</string>' % GOOD[2],
+                '<int name="proxy_type" value="1" />', '<boolean name="proxy_enabled" value="true" />',
+                '<string name="proxy_list">%s</string>' % proxy_list([GOOD, TLS]), '</map>']) + '\n').encode())
+            user = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'api.py'), 'prefs'], capture_output=True).stdout.decode()
+            d.push_prefs('userconfing', user.replace('</map>', '<boolean name="proxyRotationEnabled" value="true" />\n<int name="proxyRotationTimeout" value="0" />\n</map>').encode())
+            t0 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            left = None
+            end = time.time() + seconds
+            chats = 0
+            while time.time() < end and chats < 400:
+                time.sleep(2)
+                got = lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')
+                chats = sum(int(l.rsplit(' ', 1)[1]) for _, l in got)
+                sw = lc.lines_since(t0, r'auto-switch round ended: switching to')
+                left = sw[0][0] - t0 if sw else None
+            took = (lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+') or [(t0, '')])[-1][0] - t0
+            d.screenshot(name)
+            said = [l.split('proxy lists: ', 1)[1][:110] for _, l in lc.lines_since(t0, r'proxy lists: (auto-switch round|.*keeps dropping)')]
+            pages = [l.split('chat pages: ', 1)[1][:80] for _, l in lc.lines_since(t0, r'chat pages: ')]
+            d.step('leaves', case=case, engine=e, ok=chats >= 400, left_after_s=left and round(left / 1000, 1), chats=chats, last_page_s=round(took / 1000, 1), log=said[:10], pages=pages[:6])
+
+
 def scenario_firstlist(lc, engines):
     """A new user where Telegram is blocked: the app, just installed, the link of a list, the sheet's button, "Connect to the fastest"."""
     url = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/list.txt' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
@@ -477,6 +523,8 @@ def main():
             scenario_state(lc, engines)
         if 'names' in d.SCENARIOS:
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
+        if 'leaves' in d.SCENARIOS:
+            scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
         if 'firstlist' in d.SCENARIOS:
             scenario_firstlist(lc, engines)
         if 'newinstall' in d.SCENARIOS:
