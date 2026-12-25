@@ -14,7 +14,8 @@ connection is matched against the current profile, which decides what the app se
 
 and, on a path that carries data: delay_ms/jitter_ms per chunk (order kept), bps (both directions), stall_after (bytes
 from the client: after them nothing more passes either way, the sockets stay open), reset_after (then both sides are
-reset), trickle (after `after_down` bytes from the server, `bytes` every `every_s` seconds), die_after_s.
+reset), stop_down {bytes, how} (so many bytes from the server, then silent or reset: a filter that lets a connection carry
+only so much), to [host, port] (the connection goes there instead: a mock server), trickle (after `after_down` bytes from the server, `bytes` every `every_s` seconds), die_after_s.
 
 Rules can match the destination at CONNECT time (cidr, ports, hosts) or its first bytes (sni, proto: tls/opaque/http),
 which needs the connection accepted first, as a DPI box sees it. A catch-all rule can spread destinations over several
@@ -341,6 +342,8 @@ class Lab:
             await self._drain_until_eof(reader, rec, 'blackhole_eof')
             return
         target_host = '127.0.0.1' if host == '10.0.2.2' else host
+        if spec.get('to'):
+            target_host, port = spec['to'][0], int(spec['to'][1])
         delay = float(spec.get('connect_delay_ms', 0)) / 1000
         if delay:
             await asyncio.sleep(delay)
@@ -422,6 +425,7 @@ class Lab:
         stall_after = spec.get('stall_after')
         reset_after = spec.get('reset_after')
         trickle = spec.get('trickle') if not upward else None
+        stop = spec.get('stop_down') if not upward else None
         link = spec.get('_shared_up' if upward else '_shared_down')
         last_due = 0.0
         key = 'up' if upward else 'down'
@@ -463,6 +467,18 @@ class Lab:
                         state['stalled'] = True
                         rec['end'] = 'stalled'
                         continue
+                if stop and rec['down'] + len(data) >= int(stop['bytes']):
+                    data = data[:max(0, int(stop['bytes']) - rec['down'])]
+                    writer.write(data)
+                    await writer.drain()
+                    rec['down'] += len(data)
+                    rec['end'] = 'stop_down'
+                    if stop.get('how') == 'reset':
+                        for t in transports:
+                            self._reset(t)
+                        return
+                    state['stalled'] = True
+                    continue
                 if delay or jitter:
                     due = time.monotonic() + delay + (random.uniform(-jitter, jitter) if jitter else 0)
                     due = max(due, last_due)

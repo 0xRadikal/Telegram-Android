@@ -1,0 +1,122 @@
+"""Turns the engine's own test server (crate mtproto-testserver, TelegramMessenger/mtproto-engine at the commit the app is built with)
+into the protocol half of a mock Telegram: any API call goes to a program on a socket (api.py), and the server opens more doors to the
+same state, with a secret each, as MTProxies would. Usage: patch_server.py <engine directory>"""
+import sys
+
+root = sys.argv[1] + '/crates/mtproto-testserver/'
+path = root + 'src/lib.rs'
+s = open(path, encoding='utf-8').read()
+
+
+def one(a, b):
+    global s
+    assert s.count(a) == 1, (s.count(a), a[:120])
+    s = s.replace(a, b)
+
+
+one('''    pub fn start(keys: Vec<AuthKey>, options: ServerOptions) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+''', '''    pub fn start(keys: Vec<AuthKey>, options: ServerOptions) -> Self {
+        Self::start_at("127.0.0.1:0", keys, options, None)
+    }
+
+    /// Lab: on an address of choice.
+    pub fn start_on(address: &str, options: ServerOptions) -> Self {
+        Self::start_at(address, Vec::new(), options, None)
+    }
+
+    /// Lab: another door to the same server, as an MTProxy with this secret is one to a datacenter.
+    pub fn door(&self, address: &str, options: ServerOptions) -> Self {
+        Self::start_at(address, Vec::new(), options, Some(self.shared.clone()))
+    }
+
+    fn start_at(address: &str, keys: Vec<AuthKey>, options: ServerOptions, shared: Option<Arc<Mutex<Shared>>>) -> Self {
+        let listener = TcpListener::bind(address).expect("bind");
+''')
+one('''        let shared = Arc::new(Mutex::new(Shared {
+            keys: keys.into_iter().map(|key| (key.id(), key)).collect(),''', '''        let shared = shared.unwrap_or_else(|| Arc::new(Mutex::new(Shared {
+            keys: keys.into_iter().map(|key| (key.id(), key)).collect(),''')
+one('''            help_test: HelpTestReply::Answer,
+            hide_permanent_keys: false,
+        }));''', '''            help_test: HelpTestReply::Answer,
+            hide_permanent_keys: false,
+        })));''')
+one('''                                        None => api::ApiReply::Error(400, "METHOD_INVALID".into()),
+''', '''                                        None => match external_call(options.datacenter_id, permanent, constructor, &body) {
+                                            Some(Some(reply)) => reply,
+                                            Some(None) => continue,
+                                            None => api::ApiReply::Error(400, "METHOD_INVALID".into()),
+                                        },
+''')
+one('''            _ => return (None, flags),
+        }
+    }
+}
+
+/// Skips the JSONValue''', '''            constructor if EXTERNAL.get().is_some() => {
+                return (Some(Inner::Api(constructor, reader.rest().to_vec())), flags);
+            }
+            _ => return (None, flags),
+        }
+    }
+}
+
+/// Lab: the program that answers API calls (api.py).
+pub static EXTERNAL: std::sync::OnceLock<Mutex<TcpStream>> = std::sync::OnceLock::new();
+
+/// One call: length, datacenter, key, constructor, body; the answer: length, kind (0 a result, 1 an error, 2 none at all), body.
+fn external_call(dc: i32, key: u64, constructor: u32, body: &[u8]) -> Option<Option<api::ApiReply>> {
+    let mut stream = EXTERNAL.get()?.lock().unwrap();
+    let mut frame = Vec::with_capacity(body.len() + 20);
+    frame.extend_from_slice(&((body.len() + 16) as u32).to_le_bytes());
+    frame.extend_from_slice(&dc.to_le_bytes());
+    frame.extend_from_slice(&key.to_le_bytes());
+    frame.extend_from_slice(&constructor.to_le_bytes());
+    frame.extend_from_slice(body);
+    stream.write_all(&frame).ok()?;
+    let mut head = [0u8; 5];
+    stream.read_exact(&mut head).ok()?;
+    let mut answer = vec![0u8; u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize];
+    stream.read_exact(&mut answer).ok()?;
+    Some(match head[4] {
+        0 => Some(api::ApiReply::Result(answer)),
+        1 => Some(api::ApiReply::Error(
+            i32::from_le_bytes([answer[0], answer[1], answer[2], answer[3]]),
+            String::from_utf8_lossy(&answer[4..]).into_owned(),
+        )),
+        _ => None,
+    })
+}
+
+/// Skips the JSONValue''')
+open(path, 'w', encoding='utf-8').write(s)
+
+open(root + 'src/bin/mock-telegram.rs', 'w', encoding='utf-8').write('''//! mock-telegram <address of the datacenter> <address of api.py> [<address of a door> <its secret, hex>]...
+use std::net::TcpStream;
+use std::sync::Mutex;
+
+use mtproto_testserver::{EXTERNAL, ServerOptions, TestServer};
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let api = TcpStream::connect(&a[2]).expect("api.py");
+    api.set_nodelay(true).expect("nodelay");
+    assert!(EXTERNAL.set(Mutex::new(api)).is_ok());
+    let mut options = ServerOptions { datacenter_id: 2, ..ServerOptions::default() };
+    options.handshake.live_time = true;
+    let server = TestServer::start_on(&a[1], options.clone());
+    let doors: Vec<TestServer> = a[3..]
+        .chunks(2)
+        .map(|d| {
+            let secret = (0..d[1].len()).step_by(2).map(|i| u8::from_str_radix(&d[1][i..i + 2], 16).expect("hex")).collect();
+            server.door(&d[0], ServerOptions { secret: Some(secret), ..options.clone() })
+        })
+        .collect();
+    println!("ready, {} doors", doors.len());
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        println!("{}", server.with_stats(|s| format!("connections {} handshakes {} binds {} pings {} redelivered {}", s.connections, s.handshakes, s.binds, s.pings, s.redelivered_answers)));
+    }
+}
+''')
+print('patched')

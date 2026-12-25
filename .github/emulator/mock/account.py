@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
+SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a silent proxy).
+CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import traceback
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import drive as d  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+API = 'http://127.0.0.1:9501'
+MOCK = ['127.0.0.1', 9443]
+# Addresses of TEST-NET-3: the lab leads them to the mock's doors.
+GOOD = ('203.0.113.11', 443, 'dd000102030405060708090a0b0c0d0e0f')
+TLS = ('203.0.113.12', 443, 'ee000102030405060708090a0b0c0d0e0f7777772e6d6963726f736f66742e636f6d')
+DOORS = {GOOD[0]: ['127.0.0.1', 7101], TLS[0]: ['127.0.0.1', 7102]}
+
+
+def api(path):
+    with urllib.request.urlopen(API + path, timeout=20) as r:
+        return json.load(r)
+
+
+def profile(name, proxy_spec=None, direct_spec=None, shared=None, flap=None):
+    """Telegram's addresses lead to the mock (as `direct_spec` says), the proxies' to its doors (as `proxy_spec` says); nothing else goes out."""
+    rules = [{'id': 'proxy ' + h, 'hosts': [h], 'action': 'direct', 'to': to, **(proxy_spec or {})} for h, to in DOORS.items()]
+    rules.append({'id': 'telegram', 'cidr': ['telegram'], 'action': 'direct', 'to': MOCK, **(direct_spec or {})})
+    p = {'name': name, 'rules': rules, 'default': {'action': 'refuse'}}
+    if shared:
+        p['shared'] = shared
+    if flap:
+        p['flap'] = flap
+    return p
+
+
+# The networks. bytes per second; EDGE and GPRS as in the lab's other scenarios. A page of 100 chats weighs about 48 KB, a chat's picture 8 KB.
+GPRS = {'down_bps': 5000, 'up_bps': 2500}
+EDGE = {'down_bps': 15000, 'up_bps': 7500}
+CASES = {
+    'direct': (None, profile('direct')),
+    'proxy': (GOOD, profile('proxy', {'delay_ms': 60})),
+    'faketls': (TLS, profile('faketls', {'delay_ms': 60})),
+    'far': (GOOD, profile('far', {'delay_ms': 400, 'jitter_ms': 150})),
+    'edge': (GOOD, profile('edge', {'delay_ms': 250}, shared=EDGE)),
+    'gprs': (GOOD, profile('gprs', {'delay_ms': 400}, shared=GPRS)),
+    'dies': (GOOD, profile('dies', {'delay_ms': 100, 'die_after_s': [4, 12]})),
+    'edge_dies': (GOOD, profile('edge_dies', {'delay_ms': 250, 'die_after_s': [5, 15]}, shared=EDGE)),
+    'cut40k': (GOOD, profile('cut40k', {'delay_ms': 80, 'stop_down': {'bytes': 40000, 'how': 'silent'}})),
+    'cut16k': (GOOD, profile('cut16k', {'delay_ms': 80, 'stop_down': {'bytes': 16000, 'how': 'silent'}})),
+    'flap': (GOOD, profile('flap', {'delay_ms': 80}, flap={'up_s': 12, 'down_s': 6})),
+    'silent': (GOOD, profile('silent', {'action': 'blackhole'})),
+}
+
+
+def fresh(engine, proxy, name):
+    """The app as after a new installation that is logged in already: no chats stored, no keys."""
+    d.shell(f'am force-stop {d.PKG}')
+    time.sleep(1)
+    d.shell(f"run-as {d.PKG} sh -c 'rm -rf files databases shared_prefs cache no_backup; mkdir -p files shared_prefs'")
+    user = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'api.py'), 'prefs'], capture_output=True).stdout
+    d.push_prefs('userconfing', user)
+    main = ["<?xml version='1.0' encoding='utf-8' standalone='yes' ?>", '<map>', '<boolean name="android_mtproto_engine" value="%s" />' % ('true' if engine == 'rust' else 'false')]
+    if proxy:
+        main += ['<string name="proxy_ip">%s</string>' % proxy[0], '<int name="proxy_port" value="%d" />' % proxy[1], '<string name="proxy_secret">%s</string>' % proxy[2],
+                 '<int name="proxy_type" value="1" />', '<boolean name="proxy_enabled" value="true" />']
+    d.push_prefs('mainconfig', ('\n'.join(main + ['</map>']) + '\n').encode())
+    listed = d.shell(f"run-as {d.PKG} ls -la shared_prefs").strip()
+    d.log(name, 'prefs:', listed.replace('\n', ' | ')[:300])
+
+
+def stored():
+    """What the app has in its database: chats, those pinned, and whether it knows that there are no more."""
+    path = os.path.join(d.OUT, 'cache4.db')
+    for part in ('', '-wal', '-shm'):
+        b = d.adb('exec-out', f'run-as {d.PKG} cat files/cache4.db{part}', timeout=60).stdout
+        with open(path + part, 'wb') as f:
+            f.write(b)
+    try:
+        c = sqlite3.connect(path)
+        n = c.execute('select count(*) from dialogs').fetchone()[0]
+        p = c.execute('select count(*) from dialogs where pinned > 0').fetchone()[0]
+        c.close()
+        return {'chats': n, 'pinned': p}
+    except sqlite3.Error as e:
+        return {'error': str(e)}
+    finally:
+        for part in ('', '-wal', '-shm'):
+            if os.path.exists(path + part):
+                os.remove(path + part)
+
+
+def title():
+    t = d.ui_texts(d.ui_nodes())
+    return [x for x in t if re.search(r'Connecting|Updating|Waiting|Telegram|Chats', x)][:4], t[:14]
+
+
+def chats_case(lc, net, engine, seconds):
+    name = f'{net}-{engine}'
+    proxy, prof = CASES[net]
+    d.netlab('/profile', prof)
+    d.netlab('/kill', {})
+    fresh(engine, proxy, name)
+    n0 = api('/health')['calls']
+    since = d.netlab('/log?since=0')['next'] - 1
+    t0 = d.device_ms()
+    d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+    said, pages, shot = [], [], False
+    end = time.time() + seconds
+    while time.time() < end:
+        time.sleep(2)
+        pages = [(t - t0, int(re.search(r'count (\d+)', l).group(1))) for t, l in lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')]
+        if not said or time.time() - said[-1][0] > 15:
+            said.append((time.time(), title()[0]))
+        if not shot and sum(n for _, n in pages) >= 100:
+            d.screenshot(f'{name}-first')
+            shot = True
+        if sum(n for _, n in pages) >= 400:
+            break
+    time.sleep(3)
+    d.screenshot(f'{name}-end')
+    calls = [c for c in api('/calls?since=%d' % n0)]
+    asked = [(c['t'], c.get('offset_id'), c.get('rows')) for c in calls if c['call'] == 'TL_messages_getDialogs' and c.get('folder') != 1]
+    fails = [l[-150:] for _, l in lc.lines_since(t0, r'account0: engine request \d+ token \d+ - \S+ failed') if 'MOCK' not in l]
+    states = [(t - t0, re.search(r'state (\d) -> (\d)', l).group(2)) for t, l in lc.lines_since(t0, r'account0: .*connection state \d -> \d')]
+    conns, _ = d.lab_since(since)
+    via = [c for c in conns if c.get('host') in DOORS or d.in_telegram(c.get('host'))]
+    ended = {}
+    for c in via:
+        ended[c.get('end')] = ended.get(c.get('end'), 0) + 1
+    db = stored()
+    total, first, four = 0, None, None
+    for t, n in pages:
+        total += n
+        first = first if first is not None or total < 100 else t
+        four = four if four is not None or total < 400 else t
+    ran = d.adb('shell', f'pidof {d.PKG}').stdout.strip() != b''
+    d.step('chats', net=net, engine=engine, ok=total >= 400, first100_s=first and round(first / 1000, 1), all400_s=four and round(four / 1000, 1), chats=total,
+           pages=len(pages), asked=len(asked), stored=db, connections=len(via), ended=ended, engine_failures=fails[:4], titles=[x[1] for x in said][:8],
+           states=states[:14], alive=ran)
+    d.RESULTS.setdefault('calls', {})[name] = sorted({c['call'] + (' ' + c['error'][:4] if c.get('error') else '') for c in calls})
+    d.save_results()
+    return total
+
+
+def main():
+    lc = None
+    code = 0
+    try:
+        d.device_ms()
+        d.shell('svc wifi disable')
+        time.sleep(4)
+        import glob
+        apk = sorted(glob.glob(os.path.join(d.APK_DIR, '**', '*.apk'), recursive=True))[0]
+        r = d.adb('install', '-r', '-g', apk, timeout=300)
+        out = (r.stdout + r.stderr).decode('utf-8', 'replace').strip()
+        d.step('install', output=out[-200:], health=api('/health'))
+        if 'Success' not in out:
+            raise RuntimeError('install failed: ' + out[-300:])
+        d.APK_PATH[0] = apk
+        lc = d.Logcat()
+        cases = [x for x in os.environ.get('CASES', '').split(',') if x] or list(CASES)
+        engines = [x for x in os.environ.get('ENGINES', 'rust,classic').split(',') if x]
+        if 'chats' in d.SCENARIOS:
+            for net in cases:
+                for e in engines:
+                    chats_case(lc, net, e, int(os.environ.get('SECONDS_EACH', '150')))
+    except Exception as e:  # noqa: BLE001
+        code = 1
+        d.RESULTS['error'] = repr(e)
+        d.log('ERROR', traceback.format_exc())
+        d.screenshot('99-error')
+    finally:
+        try:
+            d.collect_anr('end of run')
+        except Exception as e:  # noqa: BLE001
+            d.log('ANR collection failed:', repr(e))
+        d.RESULTS['app_anr'] = d.APP_ANRS
+        if lc:
+            lc.close()
+            import gzip
+            with open(lc.path, 'rb') as a, gzip.open(lc.path + '.gz', 'wb') as b:
+                b.write(a.read())
+            with open(lc.path, 'rb') as a, open(lc.path[:-4] + '-app.txt', 'wb') as b:
+                for raw in a:
+                    if re.search(rb'tmessages|tgnet|engine|proxy|AndroidRuntime|FATAL', raw):
+                        b.write(raw)
+            os.remove(lc.path)
+        d.RESULTS['finished'] = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())
+        d.save_results()
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    main()

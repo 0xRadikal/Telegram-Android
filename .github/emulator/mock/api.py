@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""The API half of the mock Telegram: an account with many chats, for the app on the emulator (no real account, no real server).
+
+mock-telegram (patch_server.py: the engine's own test server) speaks MTProto and asks this program for every API answer. Formats are
+those of the app's layer 236 (TLRPC.java, ApiScheme.cpp). What is not known here is answered with 400 MOCK, which the app takes.
+Control and record, JSON over HTTP on 127.0.0.1:9501: GET /calls?since=N, GET /health.
+Usage: api.py <out directory> [<number of chats>]        Standard library only."""
+import base64
+import gzip
+import http.server
+import json
+import os
+import random
+import socket
+import struct
+import sys
+import threading
+import time
+import urllib.parse
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else 'out'
+CHATS = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
+HERE = os.path.dirname(os.path.abspath(__file__))
+NAMES = json.load(open(os.path.join(HERE, 'names.json')))
+SELF_ID = 5000000001
+PINNED = [2, 57, 163, 412, 871]          # places by date: only messages.getPinnedDialogs brings them all early
+BOT = 7                                  # this chat is a bot with a main mini app
+START = int(time.time())
+# A real page of chats does not pack well: thumbs, hashes, texts of all kinds. This one weighs what they weigh (about 55 KB packed).
+JPEG = base64.b64decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=')
+WORDS = ('the train leaves at nine and I will be there with the papers you asked for , see you tomorrow at the usual place '
+         'thanks for the photos they are lovely can you call me when you are home').split()
+
+I = lambda n: struct.pack('<i', n - (1 << 32) if n >= 1 << 31 else n)
+L = lambda n: struct.pack('<q', n)
+C = lambda c: struct.pack('<I', c)
+TRUE, FALSE = C(0x997275b5), C(0xbc799737)
+
+
+def S(x):
+    b = x if isinstance(x, bytes) else x.encode()
+    h = bytes([len(b)]) if len(b) < 254 else b'\xfe' + struct.pack('<I', len(b))[:3]
+    r = h + b
+    return r + b'\0' * (-len(r) % 4)
+
+
+def V(items):
+    return C(0x1cb5c415) + I(len(items)) + b''.join(items)
+
+
+# ------------------------------------------------------------------ the account
+
+def user(uid, first, last='', me=False, bot=False, phone=None, photo=None):
+    flags, flags2 = 1 | 2 | (4 if last else 0) | (16 if phone else 0) | (0 if bot else 64) | (32 if photo else 0), 0
+    if me:
+        flags |= 1 << 10
+    if bot:
+        flags |= 1 << 14
+        flags2 |= 1 << 13                # bot_has_main_app
+    r = C(0xB1B8CC83) + I(flags) + I(flags2) + L(uid) + L(uid * 7919 % (1 << 62)) + S(first)
+    if last:
+        r += S(last)
+    if phone:
+        r += S(phone)
+    if photo:
+        r += C(0x82d1f706) + I(2) + L(uid) + S(photo) + I(2)     # userProfilePhoto with its stripped thumb, as real ones have
+    if not bot:
+        r += C(0x7b197dc8) + I(0)        # userStatusRecently
+    if bot:
+        r += I(1)                        # bot_info_version
+    return r
+
+
+PEER = lambda uid: C(0x59511722) + L(uid)
+rnd = random.Random(236)
+chats = []
+for i in range(CHATS):
+    chats.append({'i': i, 'uid': 6000000000 + i, 'name': 'Chat %04d' % i, 'date': START - 60 - i * 1800, 'msg': 2000000 - i * 3, 'pinned': i in PINNED,
+                  'text': ' '.join(rnd.choice(WORDS) for _ in range(rnd.randint(3, 25))) + ' ' + base64.b64encode(rnd.randbytes(rnd.randint(20, 260))).decode(),
+                  'thumb': rnd.randbytes(rnd.randint(180, 320)), 'unread': rnd.choice([0, 0, 0, 1, 4])})
+
+
+def a_user(c):
+    return user(c['uid'], 'Mini App Bot' if c['i'] == BOT else c['name'], bot=c['i'] == BOT, photo=c['thumb'])
+
+
+def message(c):
+    return C(0x7600b9d3) + I(1 << 8) + I(0) + I(c['msg']) + PEER(c['uid']) + PEER(c['uid']) + I(c['date']) + S(c['text'])
+
+
+def dialog(c):
+    return (C(0xFC89F7F3) + I(4 if c['pinned'] else 0) + PEER(c['uid']) + I(c['msg']) + I(c['msg'] - c['unread']) + I(c['msg']) + I(c['unread'])
+            + I(0) + I(0) + I(0) + C(0x99622c0c) + I(0))
+
+
+def state():
+    return C(0xa56c2a3e) + I(100) + I(0) + I(int(time.time())) + I(1) + I(sum(c['unread'] for c in chats))
+
+
+def dialogs(offset_date, offset_id, limit, exclude_pinned):
+    rows = [c for c in chats if not (exclude_pinned and c['pinned'])]
+    if offset_date or offset_id:
+        rows = [c for c in rows if (c['date'], c['msg']) < (offset_date or 1 << 31, offset_id or 1 << 31)]
+    page = rows[:min(limit, 100)]
+    body = V([dialog(c) for c in page]) + V([message(c) for c in page]) + V([]) + V([a_user(c) for c in page])
+    if len(rows) > len(page) or offset_date:
+        return C(0xd1747044) + I(0) + I(CHATS) + body, len(page)
+    return C(0x2dfdd993) + I(0) + body, len(page)
+
+
+def config():
+    now = int(time.time())
+    option = lambda dc, ip, flags=0: C(0x18b7a10d) + I(flags) + I(dc) + S(ip) + I(443)
+    options = [option(1, '149.154.175.53'), option(2, '149.154.167.51'), option(2, '149.154.167.151', 2), option(3, '149.154.175.100'),
+               option(4, '149.154.167.91'), option(4, '149.154.165.111', 2), option(5, '91.108.56.130')]
+    return (C(0xcc1a241e) + I(0) + I(now) + I(now + 3600) + FALSE + I(2) + V(options) + S('apv3.stel.com')
+            + b''.join(I(n) for n in (200, 200000, 100, 210000, 5000, 30000, 300000, 30000, 1500, 60000, 2, 172800, 172800, 172800, 2419200, 200, 604800))
+            + b''.join(I(n) for n in (20000, 90000, 30000, 10000)) + S('https://t.me/') + I(1024) + I(4096) + I(4))
+
+
+class Mock(Exception):
+    pass
+
+
+def answer(name, body):
+    """(the answer or None for an error, what to note)"""
+    p = [0]
+
+    def i32():
+        p[0] += 4
+        return struct.unpack('<i', body[p[0] - 4:p[0]])[0]
+    if name == 'TL_help_getConfig':
+        return config(), None
+    if name == 'TL_help_getAppConfig':
+        return C(0x7cde641d), None
+    if name == 'TL_messages_getDialogs':
+        flags = i32()
+        folder = i32() if flags & 2 else 0
+        offset_date, offset_id = i32(), i32()
+        peer = struct.unpack('<I', body[p[0]:p[0] + 4])[0]
+        p[0] += {0x7f3b18ea: 4, 0x7da07ec9: 4, 0x35a95cb9: 12, 0xdde8a54c: 20, 0x27bcbbfc: 20}.get(peer, 4)
+        limit = i32()
+        if folder == 1:
+            return C(0x2dfdd993) + I(0) + V([]) + V([]) + V([]) + V([]), {'folder': 1}
+        r, n = dialogs(offset_date, offset_id, limit, bool(flags & 1))
+        return r, {'offset_date': offset_date, 'offset_id': offset_id, 'limit': limit, 'rows': n}
+    if name == 'TL_messages_getPinnedDialogs':
+        rows = [c for c in chats if c['pinned']] if i32() == 0 else []
+        return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(),
+                {'rows': len(rows)})
+    if name == 'TL_messages_getDialogFilters':
+        return C(0x2ad93719) + I(0) + V([]), None
+    if name == 'TL_upload_getFile':      # an avatar, 8 KB
+        return C(0x096a18d5) + C(0x7efe0e) + I(START) + S(JPEG + random.randbytes(8192 - len(JPEG))), None
+    if name == 'TL_updates_getState':
+        return state(), None
+    if name == 'TL_updates_getDifference':
+        return C(0x5d75a138) + I(int(time.time())) + I(1), None
+    if name == 'TL_contacts_getContacts':
+        return C(0xeae87e42) + V([]) + I(0) + V([]), None
+    if name in ('TL_account.updateStatus', 'TL_account.registerDevice', 'TL_messages_readHistory'):
+        return TRUE, None
+    if name in ('TL_messages_requestMainWebView', 'TL_messages_requestWebView', 'TL_messages_requestAppWebView'):
+        url = os.environ.get('MINI_APP_URL', 'https://example.com/')
+        return C(0x4d22ff98) + I(0) + S(url + '#tgWebAppData=user%3D%257B%257D&tgWebAppVersion=9.5&tgWebAppPlatform=android&tgWebAppThemeParams=%7B%7D'), {'url': url}
+    raise Mock()
+
+
+# ------------------------------------------------------------------ the wire to mock-telegram, the record, the control
+
+calls = []
+lock = threading.Lock()
+
+
+def note(d):
+    with lock:
+        d['n'] = len(calls)
+        calls.append(d)
+        with open(os.path.join(OUT, 'calls.jsonl'), 'a') as f:
+            f.write(json.dumps(d) + '\n')
+
+
+def exactly(s, n):
+    b = b''
+    while len(b) < n:
+        x = s.recv(n - len(b))
+        if not x:
+            raise EOFError
+        b += x
+    return b
+
+
+def serve(s):
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    while True:
+        size = struct.unpack('<I', exactly(s, 4))[0]
+        f = exactly(s, size)
+        dc, key, constructor = struct.unpack('<iQI', f[:16])
+        name = NAMES.get('%08x' % constructor, '%08x' % constructor)
+        rec = {'t': int(time.time() * 1000), 'call': name, 'key': '%016x' % key}
+        try:
+            r, extra = answer(name, f[16:])
+            kind = 0
+            if len(r) > 512:
+                z = gzip.compress(r, 6)
+                r = C(0x3072cfa1) + S(z)
+            rec['bytes'] = len(r)
+            if extra:
+                rec.update(extra)
+        except Mock:
+            r, kind = I(400) + b'MOCK', 1
+            rec['error'] = 'MOCK'
+        except Exception as e:  # noqa: BLE001 - the server must go on
+            r, kind = I(500) + b'MOCK_FAILED', 1
+            rec['error'] = type(e).__name__ + ': ' + str(e)[:120]
+        note(rec)
+        s.sendall(struct.pack('<IB', len(r), kind) + r)
+
+
+class Control(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        u = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        with lock:
+            body = calls[int(q.get('since', ['0'])[0]):] if u.path == '/calls' else {'ok': True, 'chats': CHATS, 'calls': len(calls)}
+        b = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def log_message(self, *a):
+        pass
+
+
+def self_prefs():
+    """shared_prefs/userconfing.xml of an app that is logged in to this account."""
+    me = base64.b64encode(user(SELF_ID, 'Lab', 'Account', me=True, phone='99900000001')).decode()
+    return ('<?xml version=\'1.0\' encoding=\'utf-8\' standalone=\'yes\' ?>\n<map>\n    <string name="user">%s</string>\n'
+            '    <int name="selectedAccount" value="0" />\n    <int name="loginTime" value="%d" />\n    <boolean name="syncContacts" value="false" />\n'
+            '    <int name="6migrateOffsetId" value="-1" />\n    <boolean name="hasValidDialogLoadIds" value="true" />\n</map>\n') % (me, START)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == 'prefs':
+        print(self_prefs(), end='')
+        sys.exit(0)
+    os.makedirs(OUT, exist_ok=True)
+    threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', 9501), Control).serve_forever, daemon=True).start()
+    l = socket.create_server(('127.0.0.1', 9500))
+    print('api: %d chats' % CHATS, flush=True)
+    while True:
+        c, _ = l.accept()
+        try:
+            serve(c)
+        except (EOFError, OSError) as e:
+            print('api: mock-telegram went:', e, flush=True)
