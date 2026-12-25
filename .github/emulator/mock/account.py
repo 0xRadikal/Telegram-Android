@@ -2,13 +2,16 @@
 """The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
 SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
-miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not).
+miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
+newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
+import base64
 import http.server
 import json
 import os
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -338,6 +341,58 @@ def scenario_miniapp(lc, engines):
         d.step('miniapp', case=case, ok=bool(first[2]), first=first, second=second, log=said[:8])
 
 
+def proxy_list(proxies):
+    """The app's own format (SharedConfig.saveProxyList, schema 3): the last proxy first."""
+    def text(x):
+        b = x.encode()
+        h = bytes([len(b)]) if len(b) < 254 else b'\xfe' + struct.pack('<I', len(b))[:3]
+        return h + b + b'\0' * (-len(h + b) % 4)
+    r = struct.pack('<i', -1) + b'\x03' + struct.pack('<i', len(proxies))
+    for host, port, secret in reversed(proxies):
+        r += text(host) + struct.pack('<i', port) + text('') + text('') + text(secret) + struct.pack('<qqi', 0, 0, 1)
+    return base64.b64encode(r).decode()
+
+
+def scenario_newinstall(lc, engines, seconds):
+    dead = [('203.0.113.%d' % (100 + i), 443, GOOD[2]) for i in range(1, 5)]
+    proxies = dead + [GOOD, TLS]
+    good = [r for r in profile('x', {'delay_ms': 60})['rules'] if r['id'] != 'telegram']
+    rules = [{'id': 'dead', 'hosts': [p[0] for p in dead], 'action': 'hang'}, {'id': 'telegram', 'cidr': ['telegram'], 'action': 'hang'}] + good
+    for e in engines:
+        name = 'newinstall-' + e
+        d.netlab('/profile', {'name': name, 'default': {'action': 'refuse'}, 'rules': rules, 'dns': [{'name': '.*', 'action': 'nxdomain'}]})
+        d.netlab('/kill', {})
+        d.shell(f'am force-stop {d.PKG}')
+        time.sleep(1)
+        d.shell(f"run-as {d.PKG} sh -c 'rm -rf files databases shared_prefs cache no_backup; mkdir -p files shared_prefs'")
+        head = ["<?xml version='1.0' encoding='utf-8' standalone='yes' ?>", '<map>']
+        d.push_prefs('userconfing', ('\n'.join(head + ['<boolean name="proxyRotationEnabled" value="true" />', '<int name="proxyRotationTimeout" value="0" />', '</map>']) + '\n').encode())
+        d.push_prefs('mainconfig', ('\n'.join(head + [
+            '<boolean name="android_mtproto_engine" value="%s" />' % ('true' if e == 'rust' else 'false'),
+            '<string name="proxy_ip">%s</string>' % dead[0][0], '<int name="proxy_port" value="443" />', '<string name="proxy_secret">%s</string>' % dead[0][2],
+            '<int name="proxy_type" value="1" />', '<boolean name="proxy_enabled" value="true" />', '<string name="proxy_list">%s</string>' % proxy_list(proxies), '</map>']) + '\n').encode())
+        since = d.netlab('/log?since=0')['next'] - 1
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        first = None
+        end = time.time() + seconds
+        while time.time() < end and first is None:
+            time.sleep(1.5)
+            got = lc.lines_since(t0, r'account0: .*connection state \d -> 3')
+            first = got[0][0] - t0 if got else None
+        time.sleep(3)
+        d.screenshot(name)
+        conns, _ = d.lab_since(since)
+        tried = {}
+        for c in conns:
+            if c.get('host') in [p[0] for p in proxies]:
+                tried[c['host']] = tried.get(c['host'], 0) + 1
+        said = [l.split('proxy lists: ', 1)[1][:90] for _, l in lc.lines_since(t0, r'proxy lists: ')]
+        keys = [l.split('account0: ', 1)[1][:90] for _, l in lc.lines_since(t0, r'account0: engine (proxy check|made the permanent key)')]
+        d.step('newinstall', engine=e, ok=first is not None, connected_s=first and round(first / 1000, 1), tried=tried,
+               checks_answered=sum(' ms' in x for x in keys), engine_log=keys[:14], log=said[:24])
+
+
 def main():
     lc = None
     code = 0
@@ -365,6 +420,8 @@ def main():
             scenario_state(lc, engines)
         if 'names' in d.SCENARIOS:
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
+        if 'newinstall' in d.SCENARIOS:
+            scenario_newinstall(lc, engines, int(os.environ.get('SECONDS_EACH', '150')))
         if 'miniapp' in d.SCENARIOS:
             scenario_miniapp(lc, engines)
     except Exception as e:  # noqa: BLE001
