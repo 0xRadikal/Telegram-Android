@@ -5464,7 +5464,8 @@ public class MessagesStorage extends BaseController {
                 putDialogsInternal(dialogsRes, 0);
                 saveDiffParamsInternal(seq, newPts, date, qts);
 
-                int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(0);
+                // Through a proxy these are ten, not a hundred (ChatPages): the others have to follow, until there are 400 again.
+                int totalDialogsLoadCount = SharedConfig.isProxyEnabled() ? 0 : getUserConfig().getTotalDialogsCount(0);
                 int dialogsLoadOffsetId;
                 int dialogsLoadOffsetDate;
                 long dialogsLoadOffsetChannelId = 0;
