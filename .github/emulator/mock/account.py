@@ -343,6 +343,9 @@ def scenario_miniapp(lc, engines):
         d.step('miniapp', case=case, ok=bool(first[2]), first=first, second=second, log=said[:8])
 
 
+UP = r'account0: .*connection state \d -> 3|account0, dc\d+, type 1\) received (message|object)'
+
+
 def proxy_list(proxies):
     """The app's own format (SharedConfig.saveProxyList, schema 3): the last proxy first."""
     def text(x):
@@ -380,7 +383,7 @@ def scenario_newinstall(lc, engines, seconds):
         end = time.time() + seconds
         while time.time() < end and first is None:
             time.sleep(1.5)
-            got = lc.lines_since(t0, r'account0: .*connection state \d -> 3')
+            got = lc.lines_since(t0, UP)
             first = got[0][0] - t0 if got else None
         time.sleep(3)
         d.screenshot(name)
@@ -437,9 +440,9 @@ def scenario_firstlist(lc, engines):
         tapped = d.tap_label('Connect to the fastest', attempts=2)
         if tapped:
             end = time.time() + 45
-            while time.time() < end and not lc.lines_since(tapped, r'account0: .*connection state \d -> 3'):
+            while time.time() < end and not lc.lines_since(tapped, UP):
                 time.sleep(1)
-            got = lc.lines_since(tapped, r'account0: .*connection state \d -> 3')
+            got = lc.lines_since(tapped, UP)
             r['connected_after_tap_s'] = got and round((got[0][0] - tapped) / 1000, 1) or None
         time.sleep(4)
         d.screenshot(name + '-3-end')
