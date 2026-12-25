@@ -328,7 +328,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
         }
         final boolean last = --q.left <= 0;
-        if (last && questions.get(host) == q) {
+        if (last) {
             questions.remove(host);
         }
         for (Answered a : new ArrayList<>(q.waiting)) {

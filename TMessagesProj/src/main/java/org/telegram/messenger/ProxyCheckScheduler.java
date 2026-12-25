@@ -66,10 +66,15 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private static final long UNCONFIRMED_MS = 20_000;
     /** The gap between two looks for the network ({@link #lookForTheNetwork}): this, then twice, then three times as long. */
     private static final long LOOK_GAP_MS = 20_000;
+    /** So long until Telegram has noticed that nothing comes any more: only then "connected" says that a proxy failed by itself (R244). */
+    private static final long NOTICE_MS = 10_000;
     /** The question whether the network works is not asked twice within the engine's time for a check (R216). */
     private static final long SIGN_MS = 10_000;
-    /** The time of an answer is the request's own. Before it the connection was made: that takes as long again, or up to this. */
-    private static final long SETUP_MS = 2_000;
+    /**
+     * An answer says that the network works, and that it did so long before the check that was answered began. (Its time is that of the
+     * whole check: 98 % in the median of 1,875, the connection included.)
+     */
+    private static final long JUST_BEFORE_MS = 2_000;
     /**
      * An answer that took this long, a third of the time a check has (without the engine that is half of this): the link is
      * slow, or the network was away for a part of it. And so near to it a failure may be a mistake (R227): that is longer than a
@@ -152,6 +157,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final List<SharedConfig.ProxyInfo> infos;
         boolean shown; // its rows show the failure, and no longer say Checking (R192)
         boolean last;  // it was the last try: the failure stands, if the network turns out to have worked (R216); an appeal's last turn (R227)
+        boolean connected; // Telegram was, all the while: then it stands if that connection holds for a little longer (R244)
         int looks;      // how often it has been asked whether the network works (R192)
         boolean asked;  // once more, by itself (R227)
         boolean doubtful; // an answer took long about when it failed, or others were silent as well and nobody answered (R227)
@@ -231,13 +237,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private long doubtedBefore;
     /**
      * The proxy Telegram tries (on a tap the screen draws its rows before proxySettingsChanged tells of the new one), and
-     * since when, or, if it has answered a check meanwhile, when it last did; and whether a connection through it has
-     * dropped before it had held.
+     * since when, or, if it has answered a check meanwhile, when it last did.
      */
     private String tried;
     private long attemptSince;
     private boolean inUseAnswered;
-    private boolean flaps;
     /** The proxy in use that was asked because of that, the last one. */
     private String askedInUse;
     /** Whether Telegram was connected through the proxy in use at the last change, and since when (elapsed). */
@@ -427,8 +431,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             troubleSince = 0; // no network, or no proxy: that says nothing about the proxy in use
         } else if (troubleSince == 0 || wasUp && now - upSince >= ProxyRotationController.HELD_MS) {
             newAttempt(true);
-        } else if (wasUp) {
-            flaps = true; // the trouble goes on: with the engine a dead proxy is "connected" for seconds, again and again (R112)
         }
     }
 
@@ -440,7 +442,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         tried = SharedConfig.currentProxy != null ? ProxyListsStore.identity(SharedConfig.currentProxy.settings) : null;
         attemptSince = SystemClock.elapsedRealtime();
         inUseAnswered = false;
-        flaps = false;
         if (newTrouble) {
             troubleSince = connectingToProxy() ? attemptSince : 0;
             doubt = Doubt.NOBODYS;
@@ -575,7 +576,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             }
             final boolean inUse = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
             final boolean drops = isDropping(info);
-            if (inUse && !drops && connectionUp() && (connectionHolds() || !flaps && !hasFailedOnce(info))) {
+            if (inUse && !drops && connectionUp() && (connectionHolds() || !hasFailedOnce(info))) {
                 connected = info; // it works, whatever becomes of its check
                 continue;
             }
@@ -943,7 +944,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         // Second tries that never got their chance: nothing is stored, the rows show what they showed before.
         answerWaiters.keySet().removeAll(retries.keySet());
         checkNowPending.removeAll(retries.keySet());
-        for (Retry r : retries.values()) {
+        for (Map.Entry<String, Retry> e : retries.entrySet()) {
+            final Retry r = e.getValue();
+            if (r.connected && connectionUp()) {
+                stands(e.getKey(), r.infos, r.failedAt); // nobody will ask again: as far as anybody knows, it is dead
+            }
             for (SharedConfig.ProxyInfo info : r.infos) {
                 info.checking = false;
             }
@@ -1238,8 +1243,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (time == -1) {
             failedInARow++;
         }
-        // The network worked: another proxy answered a moment ago, or Telegram has been connected all the while.
-        final boolean worked = end - lastAnswerAt <= SETUP_MS || up && connectionUp() && ran != null && upSince <= ran[0];
+        final boolean worked = end - lastAnswerAt <= JUST_BEFORE_MS; // another proxy answered a moment ago
+        final boolean connected = up && connectionUp() && ran != null && upSince <= ran[0]; // Telegram has been, all the while
         final long attempt = attemptSince;
         final boolean answeredBefore = inUseAnswered && isInUse(id);
         final boolean inUseFailed = time == -1 && id.equals(askedInUse) && (answeredBefore || doubt == Doubt.NOBODYS && (isInUse(id) || !connectionUp()));
@@ -1273,13 +1278,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             // The proxy screen shows it, too, whether it has asked or not (REVIEW R215: auto-switch had gone through a list in an
             // outage, and long after it the open screen said Unavailable for every one of them).
             if (others != null || screen != null) {
-                judge(id, others != null ? others : CheckQueue.Priority.SWEEP, infos, knownToFail(id), worked);
+                judge(id, others != null ? others : CheckQueue.Priority.SWEEP, infos, knownToFail(id), worked, connected);
             }
             show(id, infos, -1);
         } else {
             FileLog.d("proxy lists: check " + tag(id) + " failed" + (secondTry ? " again" : ""));
             failedUnstored(id);
-            judge(id, priority, infos, true, worked);
+            judge(id, priority, infos, true, worked, connected);
             show(id, infos, -1);
         }
         pump();
@@ -1348,9 +1353,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * (the second, or the only one of a proxy known to fail) is a verdict if the network worked. Otherwise the proxy may have
      * met another outage, as a phone does that comes from one tunnel into the next (REVIEW R216). Then the proxy that answered
      * last is asked at once, by itself: if the network turns out to have worked ({@link #workedFrom}), the failure stands after
-     * all, and if not, the proxy has one more try once it does.
+     * all, and if not, the proxy has one more try once it does. Nobody is asked while Telegram is connected: time will tell.
      */
-    private void judge(String id, CheckQueue.Priority priority, List<SharedConfig.ProxyInfo> infos, boolean last, boolean worked) {
+    private void judge(String id, CheckQueue.Priority priority, List<SharedConfig.ProxyInfo> infos, boolean last, boolean worked, boolean connected) {
         if (last && worked) {
             stands(id, infos, SystemClock.elapsedRealtime());
             return;
@@ -1358,9 +1363,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final Retry r = new Retry(SystemClock.elapsedRealtime(), priority, infos);
         r.shown = true;
         r.last = last && ApplicationLoader.isNetworkOnline(); // a failure that ends without a network says nothing, whoever answers later
+        r.connected = r.last && connected;
         retries.put(id, r);
-        scheduleRetryPoll(RETRY_DELAY_MS);
-        final ProxySettings settings = r.last && r.failedAt >= signAskedAt + SIGN_MS ? knownToWork() : null;
+        scheduleRetryPoll(r.connected ? NOTICE_MS : RETRY_DELAY_MS);
+        final ProxySettings settings = r.last && !r.connected && r.failedAt >= signAskedAt + SIGN_MS ? knownToWork() : null;
         if (settings != null) {
             signAskedAt = r.failedAt;
             FileLog.d("proxy lists: an outage? asking " + tag(ProxyListsStore.identity(settings)));
@@ -1566,16 +1572,18 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             final String id = e.getKey();
             final Retry r = e.getValue();
             if (r.last) {
-                final boolean answered = lastAnswerAt >= r.failedAt;
-                if (oneMoreTry.contains(id) ? answered || connected : answered && workedFrom <= r.failedAt) {
+                r.connected &= connected && upSince < r.failedAt; // else it had not noticed the outage yet
+                final boolean answered = lastAnswerAt >= r.failedAt, holds = r.connected && now >= r.failedAt + NOTICE_MS;
+                if (holds || (oneMoreTry.contains(id) ? answered || connected : answered && workedFrom <= r.failedAt)) {
                     it.remove();
                     stands(id, r.infos, r.failedAt);
                     standing.addAll(r.infos);
                     continue;
                 }
             }
-            if (now < r.failedAt + RETRY_DELAY_MS) {
-                next = Math.min(next, r.failedAt + RETRY_DELAY_MS);
+            final long due = r.failedAt + (r.connected ? NOTICE_MS : RETRY_DELAY_MS);
+            if (now < due) {
+                next = Math.min(next, due);
                 continue;
             }
             if (!connected && lastAnswerAt <= r.failedAt) {
@@ -1639,7 +1647,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** A check was answered: second tries may go. */
     private void networkWorks(long time) {
         lastAnswerAt = SystemClock.elapsedRealtime();
-        workedFrom = lastAnswerAt - time - Math.max(SETUP_MS, time);
+        workedFrom = lastAnswerAt - time - JUST_BEFORE_MS;
         failedInARow = 0;
         for (long[] check : runningSince.values()) {
             if (check[1] == 0) {
