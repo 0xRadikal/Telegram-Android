@@ -513,7 +513,8 @@ def scenario_leaves(lc, engines, seconds):
 
 def scenario_reset(lc, engines, seconds):
     """After a long absence the server says differenceTooLong, and Telegram replaces the whole list by the first page. Its own debug page
-    (Settings, two taps on the version) does the same. The first page is a small one through a proxy: do the others follow?"""
+    (Settings, two taps on the version) does the same. The first page is a small one through a proxy: do the others follow? It comes when
+    the app has just started and knows nothing about the connection yet, so it is started again before (run 51791470074 was not, and saw 100)."""
     w, h = d.SCREEN
     for e in engines:
         name = 'reset-' + e
@@ -528,20 +529,28 @@ def scenario_reset(lc, engines, seconds):
             time.sleep(2)
         time.sleep(3)
         r = {'before': stored()}
-        d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
-        time.sleep(2)
-        version = None
-        for _ in range(8):
-            version = next((n for n in d.ui_nodes() if re.search(r'v\d+\.\d+\.\d+ \(\d+\)', n['text'] or '')), None)
-            if version:
-                break
-            d.swipe_up()
+        tapped = None
+        for _ in range(3):
+            d.shell(f'am force-stop {d.PKG}')
             time.sleep(1)
-        for _ in range(2):
-            if version:
-                d.tap_timed(version)
-                time.sleep(1.2)
-        tapped = d.tap_label('Reset Dialogs', attempts=3, name=name)
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            time.sleep(6)
+            d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
+            time.sleep(2)
+            version = None
+            for _ in range(9):
+                version = next((n for n in d.ui_nodes() if re.search(r'v\d+\.\d+\.\d+ \(\d+\)', n['text'] or '')), None)
+                if version:
+                    break
+                d.swipe_up()
+                time.sleep(1)
+            for _ in range(2):
+                if version:
+                    d.tap_timed(version)
+                    time.sleep(1.2)
+            tapped = d.tap_label('Reset Dialogs', attempts=3, name=name)
+            if tapped:
+                break
         r['tapped'] = tapped is not None
         after = []
         end = time.time() + seconds
