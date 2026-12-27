@@ -1799,7 +1799,13 @@ def scenario_listedit(state, lc):
     manual_form = os.environ.get('API_LEVEL', '30') != '33'
     if not manual_form:
         r['manual_form'] = 'skipped on API 33 (the emulator dies as the form opens)'
-    if manual_form and tap_label('Add Proxy', attempts=2, exact=True) is not None and tap_label('Enter Manually', attempts=2, exact=True) is not None:
+    add = None
+    for _ in range(3 if manual_form else 0):  # with the DNS row (R235) it is behind the navigation bar here (run 52185929643)
+        add = tap_label('Add Proxy', attempts=1, exact=True)
+        if add is not None:
+            break
+        swipe_up_small()
+    if add is not None and tap_label('Enter Manually', attempts=2, exact=True) is not None:
         time.sleep(2)
         fields = [n for n in ui_nodes() if n['cls'].endswith('EditText')]
         r['manual_form_fields'] = len(fields)
@@ -1824,6 +1830,7 @@ def scenario_listedit(state, lc):
         r['manual_members'] = hosts(mine)
         r['manual_joined'] = 'mine3.invalid' in r['manual_members'] and 'mine3.invalid' not in hosts(my)
         r['connection_restored'] = restore_connection(before, '92b-restore-connection')
+        page_to_top()
         screenshot('92c-mine-three')
     # R140: a link turns it into a subscription; the two added by hand move to My Proxies.
     if tap_label('Edit', attempts=2, exact=True) is not None:
