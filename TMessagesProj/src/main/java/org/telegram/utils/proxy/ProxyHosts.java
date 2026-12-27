@@ -119,6 +119,13 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         return settings != null && settings.getType() != ProxySettings.Type.WEB && HostBook.isName(settings.getAddress());
     }
 
+    /** Whether the proxy has a name, and nobody has said yet what its address is: then nobody can have asked it anything. */
+    public boolean isUnknown(ProxySettings settings) {
+        synchronized (book) {
+            return hasName(settings) && book.order(settings.getAddress(), network(), now()).isEmpty();
+        }
+    }
+
     /** The book is saved, so its times are wall-clock ones; while the app runs, they follow the clock that nobody sets. */
     private final long wallAtBoot = System.currentTimeMillis() - SystemClock.elapsedRealtime();
     // Guarded by itself.
