@@ -1,7 +1,5 @@
 package org.telegram.utils.network;
 
-import android.os.SystemClock;
-
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
@@ -23,15 +21,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class ChatPages implements NotificationCenter.NotificationCenterDelegate {
     private static final long TICK_MS = 500;
-    /** tgnet's engine says "connecting" for some milliseconds at times, and has lost nothing: no reason to call a page late. */
-    private static final long BLIP_MS = 100;
 
     private final int account;
     private final PageSize size = new PageSize(100, 10, 5);
     private volatile int session; // another one after a log out
-    // UI thread: the connection, since when it is up or down, and how often it was lost.
-    private boolean observing, connected, counted = true;
-    private long since;
+    // UI thread: the connection, and how often it was lost.
+    private boolean observing, connected;
     private int lost;
 
     public ChatPages(int account) {
@@ -54,10 +49,7 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
             if (over.compareAndSet(false, true)) {
                 if (response instanceof TLRPC.messages_Dialogs) {
                     final int rows = ((TLRPC.messages_Dialogs) response).dialogs.size();
-                    AndroidUtilities.runOnUIThread(() -> {
-                        look(); // first: it may have come over a new connection
-                        size.arrived(rows, path);
-                    });
+                    AndroidUtilities.runOnUIThread(() -> size.arrived(rows, path)); // after what the connection has gone through until then
                 }
                 onComplete.run(response, error);
             }
@@ -96,18 +88,11 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
         }
         final int state = ConnectionsManager.getInstance(account).getConnectionState();
         final boolean up = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
-        final long now = SystemClock.elapsedRealtime();
-        if (!connected && !counted && now - since >= BLIP_MS) {
-            counted = true;
+        if (connected && !up) { // however short: tgnet's own connection is there again with the first answer
             lost++;
+            size.lost();
         }
-        if (up != connected) {
-            connected = counted = up;
-            since = now;
-            if (!up) {
-                size.lost(); // what comes next comes over another connection, however soon: tgnet's own is there again with the first answer
-            }
-        }
+        connected = up;
     }
 
     @Override
