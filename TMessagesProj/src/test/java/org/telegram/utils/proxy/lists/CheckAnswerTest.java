@@ -66,6 +66,6 @@ public class CheckAnswerTest {
     @Test
     public void theLongCheckAsksMoreThanAnyCutConnectionCarried() {
         assertTrue(CheckAnswer.QUESTIONS > 3 && CheckAnswer.QUESTIONS < 16); // dead after 1 to 3; cut after 16 to 21
-        assertTrue(CheckAnswer.HOLD_QUESTIONS > 45 && CheckAnswer.HOLD_QUESTIONS <= 0xff);
+        assertTrue(CheckAnswer.HOLD_QUESTIONS >= 45 * 4 / 3 && CheckAnswer.HOLD_QUESTIONS <= 0xff);
     }
 }

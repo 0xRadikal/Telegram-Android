@@ -4108,7 +4108,7 @@ void ConnectionsManager::setIpStrategy(uint8_t value) {
     });
 }
 
-int64_t ConnectionsManager::checkProxy(std::string address, uint16_t port, std::string username, std::string password, std::string secret, int32_t questions, int32_t timeout, onRequestTimeFunc requestTimeFunc, jobject ptr1) {
+int64_t ConnectionsManager::checkProxy(std::string address, uint16_t port, std::string username, std::string password, std::string secret, int32_t questions, int32_t timeout, int32_t watch, onRequestTimeFunc requestTimeFunc, jobject ptr1) {
     auto proxyCheckInfo = new ProxyCheckInfo();
     proxyCheckInfo->address = address;
     proxyCheckInfo->port = port;
@@ -4117,6 +4117,7 @@ int64_t ConnectionsManager::checkProxy(std::string address, uint16_t port, std::
     proxyCheckInfo->secret = decodeSecret(secret);
     proxyCheckInfo->questions = questions;
     proxyCheckInfo->timeout = timeout;
+    proxyCheckInfo->watch = watch;
     proxyCheckInfo->onRequestTime = requestTimeFunc;
     proxyCheckInfo->pingId = ++lastPingProxyId;
     proxyCheckInfo->instanceNum = instanceNum;
@@ -4182,6 +4183,8 @@ static const uint32_t PROXY_QUESTION_GAP = 30;
 static const int32_t PROXY_QUESTIONS_WAITING = 16;
 // On a slow link they do not go on for ever: after this long (ms) no more are asked, and the check ends with the last answer.
 static const int64_t PROXY_QUESTIONS_TIME = 4000;
+// While a connection is watched, once all have been answered (ms)
+static const int64_t PROXY_WATCH_GAP = 3000;
 // The connection has fallen silent when no answer comes for four times as long as the first one took, but at least and at most (ms):
 static const int64_t PROXY_SILENCE_MIN = 2000;
 static const int64_t PROXY_SILENCE_MAX = 10000;
@@ -4198,7 +4201,7 @@ bool ConnectionsManager::onProxyCheckAnswer(ProxyCheckInfo *proxyCheckInfo, int6
     if (proxyCheckInfo->waitingSince - proxyCheckInfo->firstAnswerAt >= PROXY_QUESTIONS_TIME) {
         proxyCheckInfo->questions = proxyCheckInfo->asked;
     }
-    if (proxyCheckInfo->answered >= proxyCheckInfo->questions) {
+    if (proxyCheckInfo->answered >= proxyCheckInfo->questions && proxyCheckInfo->waitingSince - proxyCheckInfo->firstAnswerAt >= proxyCheckInfo->watch) {
         return true;
     }
     if (proxyCheckTimer == nullptr) {
@@ -4217,7 +4220,11 @@ bool ConnectionsManager::proxyFellSilent(ProxyCheckInfo *proxyCheckInfo, int64_t
 }
 
 bool ConnectionsManager::nextProxyQuestion(ProxyCheckInfo *proxyCheckInfo, int64_t now) {
-    if (proxyCheckInfo->asked >= proxyCheckInfo->questions || proxyCheckInfo->asked - proxyCheckInfo->answered >= PROXY_QUESTIONS_WAITING) {
+    if (proxyCheckInfo->asked >= proxyCheckInfo->questions) {
+        if (proxyCheckInfo->asked > proxyCheckInfo->answered || now - proxyCheckInfo->waitingSince < PROXY_WATCH_GAP) {
+            return false; // it is only watched now
+        }
+    } else if (proxyCheckInfo->asked - proxyCheckInfo->answered >= PROXY_QUESTIONS_WAITING) {
         return false;
     }
     if (proxyCheckInfo->asked++ == proxyCheckInfo->answered) {

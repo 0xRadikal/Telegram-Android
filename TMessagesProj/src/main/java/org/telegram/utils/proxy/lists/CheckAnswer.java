@@ -14,8 +14,8 @@ package org.telegram.utils.proxy.lists;
 public final class CheckAnswer {
     /** The smallest number that no proxy of the 33 reached, and some to spare. */
     public static final int QUESTIONS = 5;
-    /** More than any connection of the others carried (16 to 21 questions, or 45 packets with all that belongs to them). */
-    public static final int HOLD_QUESTIONS = 48;
+    /** More than any connection of the others carried: 16 to 45 questions in 108 such checks through that filter, 30 in the median. */
+    public static final int HOLD_QUESTIONS = 64;
 
     private CheckAnswer() {}
 
