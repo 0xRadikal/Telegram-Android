@@ -165,7 +165,10 @@ def chats_case(lc, net, engine, seconds):
         first = first if first is not None or total < 100 else t
         four = four if four is not None or total < 400 else t
     ran = d.adb('shell', f'pidof {d.PKG}').stdout.strip() != b''
-    d.step('chats', net=net, engine=engine, ok=total >= 400, first100_s=first and round(first / 1000, 1), all400_s=four and round(four / 1000, 1), chats=total,
+    # With heavy chats and 16 KB a connection, 400 take more than the time there is. They must not stand still, that is what counts.
+    last = pages[-1][0] if pages else None
+    moving = last is not None and d.device_ms() - t0 - last <= 60_000
+    d.step('chats', net=net, engine=engine, ok=total >= 400 or (net.startswith('cut') and moving), last_page_s=last and round(last / 1000, 1), first100_s=first and round(first / 1000, 1), all400_s=four and round(four / 1000, 1), chats=total,
            pages=len(pages), asked=len(asked), stored=db, connections=len(via), ended=ended, engine_failures=fails[:4], titles=[x[1] for x in said][:8],
            states=states[:14], alive=ran)
     d.RESULTS.setdefault('calls', {})[name] = sorted({c['call'] + (' ' + c['error'][:4] if c.get('error') else '') for c in calls})
@@ -173,11 +176,20 @@ def chats_case(lc, net, engine, seconds):
     return total
 
 
+def open_settings():
+    """The tab at the bottom: its text has no size in the dump. The launcher's "isn't responding" would swallow the tap (run 52385589932)."""
+    for _ in range(5):
+        if not d.dismiss_foreign_anr(d.ui_nodes()):
+            break
+        time.sleep(2)
+    w, h = d.SCREEN
+    d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
+    time.sleep(2)
+
+
 def open_proxies():
     """Settings, Data and Storage, Proxy Settings. True if the screen is there."""
-    w, h = d.SCREEN
-    d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')      # the tab at the bottom: its text has no size in the dump
-    time.sleep(2)
+    open_settings()
     for label in ('Data and Storage', 'Proxy Settings'):
         for _ in range(6):
             nodes = d.ui_nodes()
@@ -529,12 +541,11 @@ def reset_dialogs(name):
         time.sleep(1)
         d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
         time.sleep(6)
-        d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
-        time.sleep(2)
+        open_settings()
         version = None
         for _ in range(9):
             version = next((n for n in d.ui_nodes() if re.search(r'v\d+\.\d+\.\d+ \(\d+\)', n['text'] or '')), None)
-            if version:
+            if version and d.center(version)[1] < h * 0.84:     # not behind the tabs at the bottom (run 52385589932)
                 break
             d.swipe_up()
             time.sleep(1)

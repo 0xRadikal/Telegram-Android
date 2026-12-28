@@ -1402,7 +1402,8 @@ def scenario_manual(state, lc):
             break
         swipe_up()
         nodes = ui_nodes()
-        row = first_list_proxy_row(nodes)
+        # The first two may have names (run 52385880534), and then "Connect to the fastest" is out of sight by now.
+        row = first_list_proxy_row(nodes) or next((n for n in nodes if ADDR_RX.match((n['text'] or '').strip()) and SCREEN[1] * 0.25 < n['b'][1] < SCREEN[1] * 0.85), None)
     r['menu_row'] = row['text'] if row else None
     if row is not None:
         long_press(row)
