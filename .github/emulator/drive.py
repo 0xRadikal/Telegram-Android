@@ -4804,7 +4804,10 @@ def scenario_iranlike(state, lc):
     r['anr'] = len(APP_ANRS)
     ok = (r['list_added'] and not r['false_available'] and r['fastest_connected_ms'] is not None
           and r['unchecked'] == 0 and r['card_still_checking'] is None and r['switch_s'] is not None and r['recovered_ms'] is not None)
-    step('iranlike', ok=bool(ok), **r)
+    # Run 52188672532: the list had been updated two minutes before, and GitHub keeps copies for five: the lab's rules
+    # came from one version and the app's proxies from the other. 35 of 100 were in no rule, so nothing was blocked for them.
+    r['list_changed'] = sum(n for k, n in table.items() if k.startswith('unseen/')) > 5
+    step('iranlike', ok=None if r['list_changed'] else bool(ok), **r)
     netlab('/profile', {'name': 'pass'})
     return dump_state(read_prefs()[1], 'iranlike-end')
 

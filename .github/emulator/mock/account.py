@@ -7,7 +7,8 @@ newinstall (the first start after the installation, where Telegram is blocked: n
 firstlist (the same, and the user opens the link of a list, list.txt: twelve proxies, the fifth and the ninth work),
 dnsmenu (the DNS row of the proxy screen, its menu, a server of the user's own, and one that is silent),
 reset (Telegram throws the list of chats away and begins anew, as after a long absence: how many are there then?),
-leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds).
+leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds),
+update (this version is installed over an older one, BASELINE_RUN_ID, in which none or a part of the chats had arrived).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -564,6 +565,109 @@ def scenario_reset(lc, engines, seconds):
         d.step('reset', engine=e, ok=bool(after) and (after[-1][1] or 0) >= 100, **r)
 
 
+def add_by_link(link, shot):
+    """Opens the link of a list and presses the sheet's button; False if there was no sheet."""
+    d.view(link)
+    for _ in range(20):
+        time.sleep(1.5)
+        nodes = d.ui_nodes()
+        if any('proxies' in x and 'from' in x for x in d.ui_texts(nodes)):
+            b = d.sheet_button(nodes)
+            d.screenshot(shot)
+            if b is not None:
+                d.tap_timed(b)
+                return True
+    return False
+
+
+def what_is_kept(tag):
+    """Everything of the user's that an update must not touch: the proxies and lists, the proxy in use, the settings, the chats."""
+    xml = d.read_prefs()[1]
+    state = d.dump_state(xml, tag)
+    lists = [{'title': x.get('title'), 'source': x.get('sourceType'), 'proxies': sorted(str(m['id']) for m in x.get('members', []))}
+             for x in state.get('lists', [])]
+    main = {k: (re.search(r'name="%s"(?: value="([^"]*)"\s*/>|>([^<]*)<)' % k, xml) or [None] * 3) for k in ('proxy_ip', 'proxy_port', 'proxy_enabled', 'android_mtproto_engine')}
+    return {'lists': lists, 'settings': {k: (m[1] or m[2]) if m[0] else None for k, m in main.items()}}
+
+
+def scenario_update(lc, engines, seconds):
+    """This version over the one the user has. There the list of chats had come only in part, or not at all, and connections carry 16 KB.
+    Do the account, the lists, the proxy in use and the chats stay, and do the other chats come now? Telegram goes on by itself with a list
+    whose end is on the screen, or whose last page came in this start (DialogsActivity.checkListLoad); a longer one has to be scrolled."""
+    import glob
+    old = sorted(glob.glob(os.path.join(os.environ.get('BASELINE_APK_DIR', 'apk-baseline'), '**', '*.apk'), recursive=True))
+    if not old:
+        d.step('update', ok=False, error='no older APK (BASELINE_RUN_ID)')
+        return
+    new = d.APK_PATH[0]
+    url = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/list.txt' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
+    link = 'tg://proxy?list=' + urllib.parse.quote(url, safe='') + '&name=Lab'
+    out = {'action': 'direct'}                                   # the list is on GitHub
+    for case in [x for x in os.environ.get('CASES', '').split(',') if x] or ['none', 'part']:
+        for e in engines:
+            name = f'update-{case}-{e}'
+            r = {'case': case, 'engine': e}
+            d.adb('uninstall', d.PKG, timeout=120)
+            i = d.adb('install', '-r', '-g', old[0], timeout=300)
+            r['old_installed'] = 'Success' in (i.stdout + i.stderr).decode('utf-8', 'replace')
+            cut = {**CASES['cut16k'][1], 'default': out}
+            d.netlab('/profile', cut if case == 'none' else {**CASES['edge'][1], 'default': out})
+            d.netlab('/kill', {})
+            fresh(e, GOOD, name)
+            t0 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            end = time.time() + 60
+            while time.time() < end:
+                if case == 'part' and lc.lines_since(t0, r'loaded folderId 0 loadType 0 count [1-9]'):
+                    break
+                time.sleep(0.7)
+            d.netlab('/profile', cut)
+            d.netlab('/kill', {})
+            r['list_added'] = add_by_link(link, name + '-1-sheet')
+            time.sleep(25)
+            d.screenshot(name + '-2-old')
+            r['before'] = {**what_is_kept(name + '-before'), 'chats': stored()}
+            i = d.adb('install', '-r', '-g', new, timeout=300)      # over the running app, as a user does
+            said = (i.stdout + i.stderr).decode('utf-8', 'replace')
+            r['updated'] = 'Success' in said or said[-200:]
+            t1 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            time.sleep(6)
+            d.screenshot(name + '-3-new')
+            r['first_screen'] = title()[1]
+            r['right_after'] = {**what_is_kept(name + '-after'), 'chats': stored()}
+            pages = []
+
+            def look():
+                pages[:] = [(round((t - t1) / 1000, 1), int(l.rsplit(' ', 1)[1])) for t, l in lc.lines_since(t1, r'loaded folderId 0 loadType 0 count \d+')]
+                return sum(n for _, n in pages)
+            end = time.time() + 60
+            while time.time() < end:
+                time.sleep(3)
+                look()
+            r['came_untouched'] = look()
+            had = (r['before']['chats'].get('chats') or 0)
+            swipes = 0
+            end = time.time() + seconds
+            while time.time() < end and had + look() < 400:
+                if look() == 0 and swipes < 60:                     # to the end of what is there
+                    d.shell('input swipe %d %d %d %d 120' % (d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.8), d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.2)))
+                    swipes += 1
+                    time.sleep(1.5)
+                else:
+                    time.sleep(3)
+            r['swipes'] = swipes
+            r['pages'] = pages[:30]
+            r['chats_at_the_end'] = stored()
+            d.screenshot(name + '-4-end')
+            r['kept'] = all(r['before'][k] == r['right_after'][k] for k in ('lists', 'settings')) and bool(r['before']['lists'])
+            for k in ('before', 'right_after'):                     # the lists themselves are in the state files
+                r[k]['lists'] = [(x['title'], x['source'], len(x['proxies'])) for x in r[k]['lists']]
+            r['alive'] = d.adb('shell', f'pidof {d.PKG}').stdout.strip() != b''
+            d.step('update', ok=r['updated'] is True and r['kept'] and (r['right_after']['chats'].get('chats') or 0) >= had
+                   and (r['chats_at_the_end'].get('chats') or 0) >= 400 and r['alive'], **r)
+
+
 def scenario_firstlist(lc, engines):
     """A new user where Telegram is blocked: the app, just installed, the link of a list, the sheet's button, "Connect to the fastest"."""
     url = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/list.txt' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
@@ -654,6 +758,8 @@ def main():
             scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
         if 'reset' in d.SCENARIOS:
             scenario_reset(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
+        if 'update' in d.SCENARIOS:
+            scenario_update(lc, engines, int(os.environ.get('SECONDS_EACH') or 420))
         if 'firstlist' in d.SCENARIOS:
             scenario_firstlist(lc, engines)
         if 'newinstall' in d.SCENARIOS:

@@ -50,7 +50,7 @@ jobs:
           path: apk
           merge-multiple: true
 
-      - name: Download the baseline APK (unmodified Telegram, for the R24 scenario)
+      - name: Download the baseline APK (unmodified Telegram for the R24 scenario, or an older version for the mock's `update`)
         if: env.BASELINE_RUN_ID != ''
         uses: actions/download-artifact@v8
         with:
@@ -119,12 +119,16 @@ jobs:
           git -C engine checkout -q FETCH_HEAD
           python3 -I .github/emulator/mock/patch_server.py engine
           (cd engine && cargo build --release -p mtproto-testserver --bin mock-telegram 2>&1 | tail -n 40)
-          A="$(find apk -name '*.apk' | head -1)"; B="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          python3 -I .github/emulator/mock/lab_apk.py engine "$A" lab.apk
-          "$B/zipalign" -p -f 4 lab.apk lab-aligned.apk
+          B="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           keytool -genkeypair -keystore lab.jks -storepass labpass -keypass labpass -alias lab -keyalg RSA -keysize 2048 -validity 30 -dname CN=lab
-          "$B/apksigner" sign --ks lab.jks --ks-pass pass:labpass --out "$A" lab-aligned.apk
-          rm -f lab.apk lab-aligned.apk lab.jks
+          find apk apk-baseline -name '*.apk' 2>/dev/null > apks.txt || true   # both with one key: one can be installed over the other
+          while read -r A; do
+            python3 -I .github/emulator/mock/lab_apk.py engine "$A" lab.apk
+            "$B/zipalign" -p -f 4 lab.apk lab-aligned.apk
+            "$B/apksigner" sign --ks lab.jks --ks-pass pass:labpass --out "$A" lab-aligned.apk
+            rm -f lab.apk lab-aligned.apk
+          done < apks.txt
+          rm -f lab.jks
           mkdir -p out/mock
           nohup python3 -I -u .github/emulator/mock/api.py out/mock "${MOCK_CHATS:-1000}" > out/mock/api.log 2>&1 &
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:9501/health && break; sleep 1; done
