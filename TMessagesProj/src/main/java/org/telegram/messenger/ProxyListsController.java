@@ -1019,8 +1019,8 @@ public final class ProxyListsController {
         final List<String> order = new ArrayList<>(), others = new ArrayList<>(), dropping = new ArrayList<>();
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
         for (String id : FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused)) {
-            final SharedConfig.ProxyInfo info = byId.get(id);
-            (scheduler.isDropping(info) ? dropping : scheduler.lasts(info) ? order : others).add(id); // those that last first (REVIEW R250)
+            final int standing = scheduler.standing(byId.get(id));
+            (standing > 0 ? dropping : standing < 0 ? order : others).add(id); // those that last first (REVIEW R250)
         }
         order.addAll(others);
         order.addAll(dropping); // they answer, and the connection does not hold (REVIEW R239)

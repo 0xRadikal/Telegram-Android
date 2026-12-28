@@ -593,12 +593,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 continue;
             }
             final boolean inUse = info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled();
-            final boolean drops = isDropping(info);
-            if (inUse && !drops && connectionUp() && (connectionHolds() || !hasFailedOnce(info))) {
+            final int standing = standing(info);
+            if (inUse && standing <= 0 && connectionUp() && (connectionHolds() || !hasFailedOnce(info))) {
                 connected = info; // it works, whatever becomes of its check
                 continue;
             }
-            final int itsDoubt = drops ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse || lasts(info) ? -1 : 0; // the one in use has its 10 s
+            final int itsDoubt = standing > 0 ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse ? bestStanding() : standing; // the one in use has its 10 s
             if ((best == null || itsDoubt < bestDoubt || itsDoubt == bestDoubt && info.ping < best.ping) && !hasFailedOnce(info)) {
                 best = info;
                 bestDoubt = itsDoubt;
@@ -618,6 +618,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** When a long check has ended without that, though not all its questions may have had their turn. */
     private final Map<String, Long> unbroken = new HashMap<>();
     private int droppingOn = -1;
+    /** The last time a long check's connection broke off. */
+    private long brokeOffAt = NEVER;
     private static final long DROPPING_MS = 30 * 60_000L;
     /** The checks that run and ask until the connection would show that it does not last, and those that shall when they start. */
     private final Set<String> longChecks = new HashSet<>(), askedAtLength = new HashSet<>();
@@ -646,6 +648,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             lasting.clear();
             watched.clear();
             unbroken.clear();
+            brokeOffAt = NEVER;
         }
     }
 
@@ -665,6 +668,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (!lasts) {
             watched.remove(id);
             unbroken.remove(id);
+            brokeOffAt = now;
             FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + CheckAnswer.answered(answer) + " answers");
         }
     }
@@ -681,6 +685,18 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** It answers, but its connection does not last: Telegram's own kept dropping lately, or a long check's broke off. */
     public boolean isDropping(SharedConfig.ProxyInfo info) {
         return isKnown(dropping, info, DROPPING_MS) || isKnown(breaking, info, DROPPING_MS);
+    }
+
+    /**
+     * Where that puts it among those that answer: 1 after the others; -1 before them, if its connection is known to last while others'
+     * break off on this network. Where nobody's does, the ping alone counts.
+     */
+    public int standing(SharedConfig.ProxyInfo info) {
+        return isDropping(info) ? 1 : lasts(info) ? bestStanding() : 0;
+    }
+
+    private int bestStanding() {
+        return SystemClock.elapsedRealtime() - brokeOffAt < DROPPING_MS ? -1 : 0;
     }
 
     /** Its connection does not last, says a long check (REVIEW R250): not what became of Telegram's own. */
@@ -1406,17 +1422,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final Integer within = firstAnswerWithin.remove(id);
         final int timeout = within != null ? within : !worked && pace != null && pace.isQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
         if (ProxyHosts.hasName(settings)) {
-            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout, 0, new ProxyHosts.CheckDelegate() {
-                @Override
-                public void run(long time, long beganAt) {
-                    onResult(id, token, time, beganAt);
-                }
-
-                @Override
-                public void onLateAnswer(long answer) {
-                    ProxyCheckScheduler.this.onLateAnswer(id, CheckAnswer.ping(answer));
-                }
-            });
+            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout, 0,
+                    (answer, beganAt) -> onResult(id, token, answer, beganAt));
         } else {
             ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, questions, timeout, 0,
                     time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time, 0)));
@@ -1557,27 +1564,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             }
         }
         dispatchRetries(); // the network works: second tries may go
-    }
-
-    /**
-     * The proxy has several addresses, and the one that works had its turn only when the check was nearly over (REVIEW R243: on a slow
-     * link the third starts after 8 s): its answer came after the failure, and the row said Unavailable all the same.
-     */
-    private void onLateAnswer(String id, long time) {
-        if (queue.isQueued(id) || queue.isRunning(id)) {
-            return; // it is asked again, and at this address first
-        }
-        final List<SharedConfig.ProxyInfo> infos = new ArrayList<>(1);
-        for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
-            final SharedConfig.ProxyInfo info = SharedConfig.proxyList.get(i);
-            if (id.equals(ProxyListsStore.identity(info.settings))) {
-                infos.add(info);
-            }
-        }
-        retries.remove(id);
-        appeals.remove(id);
-        maybeOutage.remove(id);
-        onAnswer(id, infos, time);
     }
 
     /**
