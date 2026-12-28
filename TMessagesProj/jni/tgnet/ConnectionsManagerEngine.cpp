@@ -721,11 +721,14 @@ void ConnectionsManager::engineSetOnline(bool online) {
 // then nothing. Two things then went on for ever, in Telegram without this change as well: nine connections a minute, a megabyte a minute.
 //
 // 1. An answer longer than what a connection carries never arrives, and the server sends it over every new connection again, before anything else
-// (messages.getAvailableEffects has 195 KB, a language pack 222). So when two connections have ended in the middle of one that is longer than what
-// any of the last ones carried, the request is held back: for a minute, then for two, and so on up to ten, or until the proxy or the network is
-// another one. While the list of chats is loading, all but what a screen waits for makes way sooner: after the first time, and if it is longer than
-// what the connections carried on average. The pages of chats themselves are asked for again, smaller (ChatPages.java). A connection that had received
-// next to nothing when it ended says nothing.
+// (messages.getAvailableEffects has 195 KB, a language pack 222). So when connections end in the middle of one, the request is held back: after the
+// second time if it is longer than what any of the last connections carried, after the third in any case (the contacts, 95 KB, had not arrived after 28
+// connections of up to 105). For a minute, then for two, and so on up to ten, or until the proxy or the network is another one. While the list of chats
+// is loading, one that is longer than what the connections carried on average makes way at once. Not what a screen waits for, or what the app has
+// missed: that is asked for again after ten seconds, then twenty. A connection that had received next to nothing when it ended says nothing.
+//
+// Two kinds are asked for again in another size instead: the pages of chats (ChatPages.java), and pieces of files. Those of a story, of a video that is
+// being played or of a large file have 128 KB, and did not arrive at all. The app has a way to ask for 32 KB, for when a server refuses the size.
 static const int32_t ENGINE_HOLD_BACK_MAX = 600;
 static const size_t ENGINE_CONNECTIONS_REMEMBERED = 8;
 static const int64_t ENGINE_NEXT_TO_NOTHING = 8 * 1024;
@@ -744,6 +747,13 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     if (proxyAddress.empty()) {
         return;
     }
+    auto cutOff = id == 0 ? runningRequests.end() : std::find_if(runningRequests.begin(), runningRequests.end(), [id](const std::unique_ptr<Request> &request) {
+        return request->engineRequestId == id;
+    });
+    if (cutOff != runningRequests.end() && !engine->smallPieces && ((*cutOff)->requestFlags & RequestFlagInSmallerPieces) != 0 && ++(*cutOff)->answersCutOff == 2) {
+        if (LOGS_ENABLED) DEBUG_D("account%d: engine pieces of files with %" PRId64 " KB do not arrive through this proxy: smaller ones", instanceNum, session.arrivingBytes / 1024);
+        engine->smallPieces = true;
+    }
     std::deque<int64_t> &carried = engine->carried;
     if (received >= ENGINE_NEXT_TO_NOTHING) {
         carried.push_back(received);
@@ -751,35 +761,47 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
             carried.pop_front();
         }
     }
-    if (id == 0 || !engine->sparing || carried.empty()) {
+    if (cutOff == runningRequests.end() || !engine->sparing || carried.empty()) {
+        return;
+    }
+    Request *request = cutOff->get();
+    uint32_t baseType = request->connectionType & 0x0000ffff;
+    if (request->cancelled || (request->requestFlags & (RequestFlagInvokeAfter | RequestFlagNotHeldBack)) != 0 || baseType == ConnectionTypeDownload || baseType == ConnectionTypeUpload) {
         return;
     }
     bool loadsChats = std::any_of(runningRequests.begin(), runningRequests.end(), [](const std::unique_ptr<Request> &request) {
         return request->engineRequestId != 0 && !request->cancelled && (request->requestFlags & RequestFlagNotHeldBack) != 0;
     });
+    bool waitedFor = (request->requestFlags & RequestFlagWaitedFor) != 0 || guidsByRequests.find(request->requestToken) != guidsByRequests.end();
+    bool makesWay = loadsChats && !waitedFor;
     int64_t average = std::accumulate(carried.begin(), carried.end(), (int64_t) 0) / (int64_t) carried.size();
     int64_t most = *std::max_element(carried.begin(), carried.end());
-    for (auto &runningRequest : runningRequests) {
-        Request *request = runningRequest.get();
-        if (request->engineRequestId != id) {
-            continue;
-        }
-        uint32_t baseType = request->connectionType & 0x0000ffff;
-        bool makesWay = loadsChats && guidsByRequests.find(request->requestToken) == guidsByRequests.end();
-        if (LOGS_ENABLED) DEBUG_D("account%d: engine connection ended after %" PRId64 " KB, in the middle of %" PRId64 " KB (token %d); on average they carried %" PRId64 " KB, at most %" PRId64 "%s", instanceNum, received / 1024, session.arrivingBytes / 1024, request->requestToken, average / 1024, most / 1024, loadsChats ? "; chats are loading" : "");
-        if (request->cancelled || (request->requestFlags & (RequestFlagInvokeAfter | RequestFlagNotHeldBack)) != 0 || baseType == ConnectionTypeDownload || baseType == ConnectionTypeUpload ||
-            session.arrivingBytes <= (makesWay ? average : most) || ++request->answersCutOff < (makesWay || request->timesHeldBack > 0 ? 1 : 2)) {
-            return;
-        }
-        int32_t seconds = std::min(ENGINE_HOLD_BACK_MAX, 60 << std::min(request->timesHeldBack, 4));
-        if (LOGS_ENABLED) DEBUG_D("account%d: engine answer of %" PRId64 " KB to %s (token %d) does not fit into a connection: held back for %d s", instanceNum, session.arrivingBytes / 1024, typeid(*request->rawRequest).name(), request->requestToken, seconds);
-        engineCancelRequest(request);
-        request->answersCutOff = 0;
-        request->timesHeldBack++;
-        request->heldBack = true;
-        request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000) + seconds;
+    int32_t times = request->timesHeldBack > 0 ? 1 : session.arrivingBytes <= (makesWay ? average : most) ? 3 : makesWay ? 1 : 2;
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine connection ended after %" PRId64 " KB, in the middle of %" PRId64 " KB (token %d); on average they carried %" PRId64 " KB, at most %" PRId64 "%s%s", instanceNum, received / 1024, session.arrivingBytes / 1024, request->requestToken, average / 1024, most / 1024, loadsChats ? "; chats are loading" : "", waitedFor ? "; waited for" : "");
+    if (++request->answersCutOff < times) {
         return;
     }
+    int32_t seconds = std::min(ENGINE_HOLD_BACK_MAX, (waitedFor ? 10 : 60) << std::min(request->timesHeldBack, 6));
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine answer of %" PRId64 " KB to %s (token %d) does not fit into a connection: held back for %d s", instanceNum, session.arrivingBytes / 1024, typeid(*request->rawRequest).name(), request->requestToken, seconds);
+    engineCancelRequest(request);
+    request->answersCutOff = 0;
+    request->timesHeldBack++;
+    request->heldBack = true;
+    request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000) + seconds;
+}
+
+// A large piece of a file ends as if the server had refused its size (FileLoadOperation.processRequestResult): the app asks for smaller ones.
+bool ConnectionsManager::engineRefusePiece(Request *request) {
+    if (!engine->smallPieces || (request->requestFlags & RequestFlagInSmallerPieces) == 0) {
+        return false;
+    }
+    engineCancelRequest(request);
+    TL_error error;
+    error.code = 400;
+    error.text = "LIMIT_INVALID";
+    int32_t dcId = request->datacenterId != DEFAULT_DATACENTER_ID ? request->datacenterId : currentDatacenterId;
+    request->onComplete(nullptr, &error, currentNetworkType, 0, 0, dcId);
+    return true;
 }
 
 // 2. The engine asks an online main session's connection every two seconds whether it is alive: that alone uses it up within a minute. So after two
@@ -821,6 +843,7 @@ void ConnectionsManager::engineForgetSilences() {
     engine->silences.clear();
     engine->carried.clear();
     engine->sparing = false;
+    engine->smallPieces = false;
     engineTellOnline();
     for (auto &request : runningRequests) {
         request->answersCutOff = 0;
@@ -1312,6 +1335,10 @@ void ConnectionsManager::processRequestQueueEngine() {
             }
             continue;
         }
+        if (engineRefusePiece(request)) {
+            iter = runningRequests.erase(iter);
+            continue;
+        }
         uint32_t datacenterId = request->datacenterId;
         if (datacenterId == DEFAULT_DATACENTER_ID) {
             if (movingToDatacenterId != DEFAULT_DATACENTER_ID) {
@@ -1392,7 +1419,7 @@ void ConnectionsManager::processRequestQueueEngine() {
 
     for (auto iter = requestsQueue.begin(); iter != requestsQueue.end();) {
         Request *request = iter->get();
-        if (request->cancelled) {
+        if (request->cancelled || engineRefusePiece(request)) {
             iter = requestsQueue.erase(iter);
             continue;
         }

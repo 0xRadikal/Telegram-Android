@@ -182,6 +182,7 @@ private:
     void engineCheckProxy(ProxyCheckInfo *proxyCheckInfo);
     bool engineProceedProxyChecks(int64_t now);
     void engineAnswerCutOff(EngineSession &session);
+    bool engineRefusePiece(Request *request);
     void engineNoteSilence();
     void engineForgetSilences();
     void engineTellOnline();

@@ -174,6 +174,8 @@ struct EngineState {
     bool sparing = false;
     // What each of the last connections through this proxy had received when it ended (engineAnswerCutOff)
     std::deque<int64_t> carried;
+    // Pieces of files that are larger than need be do not arrive (engineAnswerCutOff)
+    bool smallPieces = false;
     int64_t lastSignOfLife = 0;
 };
 
