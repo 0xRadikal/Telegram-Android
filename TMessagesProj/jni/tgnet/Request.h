@@ -57,8 +57,8 @@ public:
     int32_t answersCutOff = 0;
     int32_t timesHeldBack = 0;
     bool heldBack = false;
-    // With tgnet's own connections, of a page that may be asked for again, smaller: the message ids it had before. The server keeps an answer for each.
-    std::vector<int64_t> earlierMessageIds;
+    // With tgnet's own connections, of a page that may be asked for again, smaller: every message id it was sent with. The server keeps an answer for each.
+    std::vector<int64_t> messageIds;
     int32_t lastResendTime = 0;
     bool isResending = false;
     int32_t instanceNum = 0;
