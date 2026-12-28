@@ -4560,7 +4560,15 @@ def list_proxy_hosts(url, state=None):
     state, also those its list has from before: the source changes every quarter of an hour, and in run 51052148642 the
     proxy in use was no longer in it, so that it was the only one the lab had not blocked."""
     import socket as _s
-    text = urllib.request.urlopen(url, timeout=60).read().decode('utf-8', 'replace')
+    for attempt in range(6):
+        try:
+            text = urllib.request.urlopen(url, timeout=60).read().decode('utf-8', 'replace')
+            break
+        except OSError as e:   # GitHub was busy for a moment (503, run 52409107840)
+            log('the list again:', e)
+            if attempt == 5:
+                raise
+            time.sleep(10)
     servers = []
     for line in text.splitlines():
         line = line.strip()

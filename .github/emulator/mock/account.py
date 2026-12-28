@@ -550,7 +550,10 @@ def reset_dialogs(name):
             d.swipe_up()
             time.sleep(1)
         for _ in range(2):
-            if version:
+            if version and version['b'][1] < h * 0.94 < version['b'][3]:   # at the end of the list it lies behind the tabs: there is a gap below them (run 52408814531)
+                d.shell(f'input tap {d.center(version)[0]} {int(h * 0.94)}')
+                time.sleep(1.2)
+            elif version:
                 d.tap_timed(version)
                 time.sleep(1.2)
         tapped = d.tap_label('Reset Dialogs', attempts=3, name=name)
