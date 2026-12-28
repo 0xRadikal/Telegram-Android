@@ -578,14 +578,15 @@ def scenario_reset(lc, engines, seconds):
 
 
 def scenario_closed(lc, engines, seconds):
-    """The user closes the app while the first chats arrive, and opens it again. Nobody touches the screen then. More than 20 of them are there:
-    with fewer the end of the list is on the screen, and Telegram goes on by itself (run 52194281674)."""
+    """The user closes the app while the first chats arrive, and opens it again. Nobody touches the screen then. More than 100 of them are
+    there: with fewer Telegram goes on by itself (runs 52194281674, 52196479665), as it loads a second page of the stored ones at its start,
+    and where that is empty it asks the server."""
     def pages(since):
         return [(t, int(l.rsplit(' ', 1)[1])) for t, l in lc.lines_since(since, r'loaded folderId 0 loadType 0 count \d+')]
     for case in [x for x in os.environ.get('CASES', '').split(',') if x] or ['login', 'reset', 'direct']:
         for e in engines:
             name = f'closed-{case}-{e}'
-            proxy, prof = CASES['direct' if case == 'direct' else 'cut16k' if case == 'login' else 'edge']
+            proxy, prof = CASES['direct' if case == 'direct' else 'edge']
             slow = {**profile(name, direct_spec={'delay_ms': 250}, shared=EDGE)} if case == 'direct' else prof
             d.netlab('/profile', CASES['proxy'][1] if case == 'reset' else slow)
             d.netlab('/kill', {})
@@ -610,11 +611,11 @@ def scenario_closed(lc, engines, seconds):
                 while time.time() < end:
                     n = stored().get('chats') or 0
                     fell = fell or n < 200
-                    if fell and n >= 45:
+                    if fell and n >= 105:
                         break
             else:
                 end = time.time() + 90
-                while time.time() < end and sum(n for _, n in pages(t0)) < 40:
+                while time.time() < end and sum(n for _, n in pages(t0)) < 100:
                     time.sleep(0.4)
                 time.sleep(1)
             d.shell(f'am force-stop {d.PKG}')
