@@ -618,8 +618,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** When a long check has ended without that, though not all its questions may have had their turn. */
     private final Map<String, Long> unbroken = new HashMap<>();
     private int droppingOn = -1;
-    /** The last time a long check's connection broke off. */
+    /** The last time a long check's connection broke off, and whether as many do as last: else it was that proxy's own doing. */
     private long brokeOffAt = NEVER;
+    private boolean theyBreakOffHere;
     private static final long DROPPING_MS = 30 * 60_000L;
     /** The checks that run and ask until the connection would show that it does not last, and those that shall when they start. */
     private final Set<String> longChecks = new HashSet<>(), askedAtLength = new HashSet<>();
@@ -669,6 +670,17 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             brokeOffAt = now;
             FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + CheckAnswer.answered(answer) + " answers");
         }
+        theyBreakOffHere = known(breaking, now) >= known(lasting, now);
+    }
+
+    private static int known(Map<String, Long> when, long now) {
+        int n = 0;
+        for (long at : when.values()) {
+            if (now - at < DROPPING_MS) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** The user has chosen it all the same. */
@@ -687,14 +699,15 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
 
     /**
      * Where that puts it among those that answer: 1 after the others; -1 before them, if its connection is known to last while others'
-     * break off on this network. Where nobody's does, the ping alone counts.
+     * break off on this network. Where hardly anybody's does, the ping alone counts: one public proxy in fifty hangs up by itself, and
+     * with that the sixteenth in speed was "the fastest" (REVIEW R255).
      */
     public int standing(SharedConfig.ProxyInfo info) {
         return isDropping(info) ? 1 : lasts(info) ? bestStanding() : 0;
     }
 
     private int bestStanding() {
-        return SystemClock.elapsedRealtime() - brokeOffAt < DROPPING_MS ? -1 : 0;
+        return theyBreakOffHere && SystemClock.elapsedRealtime() - brokeOffAt < DROPPING_MS ? -1 : 0;
     }
 
     /** Its connection does not last, says a long check (REVIEW R250): not what became of Telegram's own. */

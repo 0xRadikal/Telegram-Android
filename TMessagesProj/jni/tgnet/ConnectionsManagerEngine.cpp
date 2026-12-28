@@ -733,6 +733,10 @@ static const int32_t ENGINE_HOLD_BACK_MAX = 600;
 static const size_t ENGINE_CONNECTIONS_REMEMBERED = 8;
 static const int64_t ENGINE_NEXT_TO_NOTHING = 8 * 1024;
 
+static int64_t averageOf(const std::deque<int64_t> &carried) {
+    return carried.empty() ? 0 : std::accumulate(carried.begin(), carried.end(), (int64_t) 0) / (int64_t) carried.size();
+}
+
 void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     uint64_t id = session.arriving;
     int64_t received = session.received;
@@ -774,7 +778,7 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     });
     bool waitedFor = (request->requestFlags & RequestFlagWaitedFor) != 0 || guidsByRequests.find(request->requestToken) != guidsByRequests.end();
     bool makesWay = loadsChats && !waitedFor;
-    int64_t average = std::accumulate(carried.begin(), carried.end(), (int64_t) 0) / (int64_t) carried.size();
+    int64_t average = averageOf(carried);
     int64_t most = *std::max_element(carried.begin(), carried.end());
     int32_t times = request->timesHeldBack > 0 ? 1 : session.arrivingBytes <= (makesWay ? average : most) ? 3 : makesWay ? 1 : 2;
     if (LOGS_ENABLED) DEBUG_D("account%d: engine connection ended after %" PRId64 " KB, in the middle of %" PRId64 " KB (token %d); on average they carried %" PRId64 " KB, at most %" PRId64 "%s%s", instanceNum, received / 1024, session.arrivingBytes / 1024, request->requestToken, average / 1024, most / 1024, loadsChats ? "; chats are loading" : "", waitedFor ? "; waited for" : "");
@@ -807,11 +811,14 @@ bool ConnectionsManager::engineRefusePiece(Request *request) {
 // 2. The engine asks an online main session's connection every two seconds whether it is alive: that alone uses it up within a minute. So after two
 // silent ends in three minutes the sessions are offline ones to the engine, which it asks once a minute, and the main session is asked from here when
 // it has heard nothing for 19 s, as tgnet does it. But not while answers are waited for: an online session's dead connection is given up after 5 s,
-// an offline one's after 7, and where every connection ends like that, all that is loading takes so much longer.
+// an offline one's after 7, and where every connection ends like that, all that is loading takes so much longer. That is not for connections that carry
+// little: the receipts of what has come go with those questions, are lost in the silence, and the server sends the same again. Where that alone fills a
+// connection nothing else ever comes (24 KB, in the lab). An offline session keeps them for the first packet of the next connection.
 static const int64_t ENGINE_SILENCES_WITHIN = 180000;
 static const size_t ENGINE_SILENCES = 2;
 static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
 static const int64_t ENGINE_WAITS = 2000;
+static const int64_t ENGINE_CARRIES_ENOUGH = 48 * 1024;
 
 void ConnectionsManager::engineTellOnline() {
     for (auto &iter : engine->sessions) {
@@ -865,7 +872,7 @@ void ConnectionsManager::engineSpare(int64_t now) {
         return request->engineRequestId != 0 && request->engineSession == session.handle;
     });
     session.waitsSince = !waits ? 0 : session.waitsSince == 0 ? now : session.waitsSince;
-    session.waits = waits && now - session.waitsSince >= ENGINE_WAITS;
+    session.waits = waits && now - session.waitsSince >= ENGINE_WAITS && averageOf(engine->carried) >= ENGINE_CARRIES_ENOUGH;
     engineTellOnline();
     if (waits || !engine->online || engine->paused || connectionState != ConnectionStateConnected || now - engine->lastSignOfLife < ENGINE_SIGN_OF_LIFE) {
         return;
