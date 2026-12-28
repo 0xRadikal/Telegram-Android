@@ -4584,6 +4584,18 @@ def list_proxy_hosts(url, state=None):
         if host != (addrs[0] if addrs else None):
             names[host] = addrs
         ips.update(addrs)
+    # A name may lead the app elsewhere than this machine (a CDN, and secure DNS asks others): in run 52237374724 one proxy was not blocked
+    # with all the others for that, and the app rightly went to it. What the app has connected to on a named proxy's port is that proxy's.
+    if NETLAB:
+        by_port = {}
+        for host, port in servers:
+            if host in names:
+                by_port.setdefault(port, []).append(host)
+        for c in lab_since(0)[0]:
+            if c.get('port') in by_port and re.match(r'\d+\.\d+\.\d+\.\d+$', str(c.get('host'))) and c['host'] not in ips and not in_telegram(c['host']):
+                ips.add(c['host'])
+                for host in by_port[c['port']] if len(by_port[c['port']]) == 1 else ():
+                    names[host] = names[host] + [c['host']]
     return sorted(ips), servers, names
 
 
