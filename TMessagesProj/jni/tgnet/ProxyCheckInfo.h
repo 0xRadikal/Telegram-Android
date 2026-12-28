@@ -55,6 +55,15 @@ public:
     int64_t failed(int64_t now) {
         return answered == 0 ? -1 : -1 - passed(now);
     }
+
+    // It has not fallen silent, the proxy has closed the connection, as some do by themselves (REVIEW R255: 8 in 2,100 checks within the first
+    // five answers). It works, then: this counts as five answers (CheckAnswer.QUESTIONS), and the connection as one that does not last.
+    int64_t closed(int64_t now) {
+        if (answered > 0) {
+            answered = std::max(answered, 5);
+        }
+        return failed(now);
+    }
     int32_t instanceNum = 0;
 
 #ifdef ANDROID
