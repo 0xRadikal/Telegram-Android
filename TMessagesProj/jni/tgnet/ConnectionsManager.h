@@ -184,7 +184,8 @@ private:
     void engineAnswerCutOff(EngineSession &session);
     void engineNoteSilence();
     void engineForgetSilences();
-    void engineAskForSignOfLife(int64_t now);
+    void engineTellOnline();
+    void engineSpare(int64_t now);
     void engineEndProxyCheck(uint64_t handle, int64_t time);
     bool engineChecksProxies();
     void engineKeepPermanentKey(Datacenter *datacenter, EngineEvent &event);
