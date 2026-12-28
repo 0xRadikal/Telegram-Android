@@ -264,7 +264,7 @@ public class ProxyListPage extends FrameLayout {
             orderStale = false;
             ordered.addAll(members);
             if (!isListOrder()) {
-                Collections.sort(ordered, ProxyListActivity::compareForList); // stable: ties keep the list's order
+                ProxyListActivity.sortForList(ordered);
             }
             shownOrder.clear();
             shownOrder.addAll(ordered);

@@ -1016,10 +1016,13 @@ public final class ProxyListsController {
                 candidates.add(ProxyHealth.candidate(id, web, false, meta));
             }
         }
-        final List<String> order = new ArrayList<>(), dropping = new ArrayList<>();
+        final List<String> order = new ArrayList<>(), others = new ArrayList<>(), dropping = new ArrayList<>();
+        final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
         for (String id : FailoverPlanner.order(candidates, currentId, ApplicationLoader.mainInterfacePaused)) {
-            (ProxyCheckScheduler.getInstance().isDropping(byId.get(id)) ? dropping : order).add(id);
+            final SharedConfig.ProxyInfo info = byId.get(id);
+            (scheduler.isDropping(info) ? dropping : scheduler.lasts(info) ? order : others).add(id); // those that last first (REVIEW R250)
         }
+        order.addAll(others);
         order.addAll(dropping); // they answer, and the connection does not hold (REVIEW R239)
         final List<List<SharedConfig.ProxyInfo>> batches = new ArrayList<>();
         for (List<String> group : ProxyHealth.failoverBatches(order)) {

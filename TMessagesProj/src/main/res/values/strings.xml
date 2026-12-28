@@ -12261,6 +12261,8 @@
     <string name="ProxyListCheckNow">Check Now</string>
     <string name="ProxyListCheckedOk">%1$s answered in %2$d ms</string>
     <string name="ProxyListCheckedNoAnswer">No answer from %1$s</string>
+    <string name="ProxyListCheckedUnstable">%1$s answered in %2$d ms, but its connection breaks off</string>
+    <string name="ProxyListUnstable">Unstable</string>
     <string name="ProxyListSaveToMy">Save to My Proxies</string>
     <string name="ProxyListSavedToMy">Saved to My Proxies</string>
     <string name="ProxyListSavedToMyCount_one">%1$d proxy saved to My Proxies</string>

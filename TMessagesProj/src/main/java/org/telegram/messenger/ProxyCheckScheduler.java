@@ -5,6 +5,7 @@ import android.os.SystemClock;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.ProxyHosts;
 import org.telegram.utils.proxy.ProxySettings;
+import org.telegram.utils.proxy.lists.CheckAnswer;
 import org.telegram.utils.proxy.lists.CheckPace;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.Limits;
@@ -46,6 +47,9 @@ import java.util.Set;
  *   <li>When Telegram cannot get through the proxy in use, results from before that say little, however young they are
  *   (REVIEW R200): a proxy screen that is open asks that proxy again; once it has failed, those on screen; and when they
  *   all fail, the others ({@link #isOutOfDate}), so that {@link #fastestOf} offers one that works now.</li>
+ *   <li>A proxy answers every check, and Telegram's connection through it falls silent again and again (REVIEW R250). So
+ *   auto-switch and Check Now ask until that would show ({@link CheckAnswer#HOLD_QUESTIONS}), and so does the app, by itself, of
+ *   the fastest ones that a proxy screen shows ({@link #proveTheFastest}). Those whose connection breaks off come last.</li>
  * </ul>
  */
 public final class ProxyCheckScheduler implements NotificationCenter.NotificationCenterDelegate {
@@ -463,6 +467,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         lookAtTheOneInUse();
         lookAtTheOthers();
         askOnceMore();
+        provedInVain.clear();
+        brokeOff = 0;
+        proveTheFastest();
     }
 
     /** Nobody looks any more: what runs or is queued goes on, but nothing more is asked by itself (R192, R200). */
@@ -581,7 +588,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 connected = info; // it works, whatever becomes of its check
                 continue;
             }
-            final int itsDoubt = drops ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : 0; // the one in use has its 10 s
+            final int itsDoubt = drops ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse || lasts(info) ? -1 : 0; // the one in use has its 10 s
             if ((best == null || itsDoubt < bestDoubt || itsDoubt == bestDoubt && info.ping < best.ping) && !hasFailedOnce(info)) {
                 best = info;
                 bestDoubt = itsDoubt;
@@ -596,38 +603,162 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * kind of network.
      */
     private final Map<String, Long> dropping = new HashMap<>();
+    /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts. */
+    private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>();
     private int droppingOn = -1;
     private static final long DROPPING_MS = 30 * 60_000L;
+    /** The checks that run and ask until the connection would show that it does not last. */
+    private final Set<String> longChecks = new HashSet<>();
 
     /** For half an hour the others come first, whatever this one's ping. */
     public void noteDropping(SharedConfig.ProxyInfo info) {
         if (info == null) {
             return; // the state may still be reported when the proxy has just been deleted
         }
-        final int network = ApplicationLoader.getAutodownloadNetworkType();
-        if (network != droppingOn) {
-            droppingOn = network;
-            dropping.clear();
-        }
+        forgetWhatWasOnAnother();
         final String id = ProxyListsStore.identity(info.settings);
         if (dropping.put(id, SystemClock.elapsedRealtime()) == null) {
             FileLog.d("proxy lists: the connection through " + tag(id) + " keeps dropping: the others come first");
         }
     }
 
-    /** The user has chosen it all the same. */
-    public void forgetDropping(SharedConfig.ProxyInfo info) {
-        if (info != null && !dropping.isEmpty()) {
-            dropping.remove(ProxyListsStore.identity(info.settings));
+    private void forgetWhatWasOnAnother() {
+        final int network = ApplicationLoader.getAutodownloadNetworkType();
+        if (network != droppingOn) {
+            droppingOn = network;
+            dropping.clear();
+            breaking.clear();
+            lasting.clear();
         }
     }
 
+    /** A long check has ended with an answer: the latest one counts. */
+    private void noteLongCheck(String id, long answer) {
+        forgetWhatWasOnAnother();
+        final boolean lasts = answer >= 0;
+        (lasts ? lasting : breaking).put(id, SystemClock.elapsedRealtime());
+        (lasts ? breaking : lasting).remove(id);
+        if (!lasts) {
+            FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + CheckAnswer.answered(answer) + " answers");
+        }
+    }
+
+    /** The user has chosen it all the same. */
+    public void forgetDropping(SharedConfig.ProxyInfo info) {
+        if (info != null) {
+            final String id = ProxyListsStore.identity(info.settings);
+            dropping.remove(id);
+            breaking.remove(id);
+        }
+    }
+
+    /** It answers, but its connection does not last: Telegram's own kept dropping lately, or a long check's broke off. */
     public boolean isDropping(SharedConfig.ProxyInfo info) {
-        if (dropping.isEmpty() || droppingOn != ApplicationLoader.getAutodownloadNetworkType()) {
+        return isKnown(dropping, info, DROPPING_MS) || isKnown(breaking, info, DROPPING_MS);
+    }
+
+    /** Its connection does not last, says a long check (REVIEW R250): not what became of Telegram's own. */
+    public boolean breaksOff(SharedConfig.ProxyInfo info) {
+        return isKnown(breaking, info, DROPPING_MS);
+    }
+
+    /** A long check has shown lately that its connection lasts. */
+    public boolean lasts(SharedConfig.ProxyInfo info) {
+        return lasts(info, DROPPING_MS);
+    }
+
+    /** The same, no longer ago than this. */
+    public boolean lasts(SharedConfig.ProxyInfo info, long maxAgeMs) {
+        return isKnown(lasting, info, maxAgeMs) && !isKnown(dropping, info, DROPPING_MS);
+    }
+
+    /** It gave no answer the last time it was asked, whoever asked, no longer ago than this. */
+    public boolean failedLately(SharedConfig.ProxyInfo info, long maxAgeMs) {
+        final String id = ProxyListsStore.identity(info.settings);
+        final long[] unstored = unstoredFailures.get(id);
+        if (unstored != null) {
+            return SystemClock.elapsedRealtime() - unstored[1] < maxAgeMs;
+        }
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
+        return ProxyHealth.lastCheckFailed(meta) && CheckQueue.isFresh(System.currentTimeMillis(), meta.lastCheckAt, maxAgeMs);
+    }
+
+    /** On a proxy screen, so many proxies whose connection is known to last are enough to choose from. */
+    private static final int ENOUGH_LASTING = 3;
+    /** The most long checks at once that nobody has asked for. */
+    private static final int PROVE_AT_ONCE = 6;
+    /** Those that run (since when, elapsed), those that gave no answer since the screen was opened, and how many broke off. */
+    private final Map<String, Long> proving = new HashMap<>();
+    private final Set<String> provedInVain = new HashSet<>();
+    private int brokeOff;
+
+    /**
+     * REVIEW R250: while a proxy screen is open, the fastest proxies get a long check, by themselves and without a word on their
+     * rows, until a few are known whose connection lasts: first in the list in front of the user, then in all of them. The rows
+     * of the others that broke off say so, and "Connect to the fastest" leaves them out. Where nothing cuts connections, that is
+     * three checks of 10 KB in half an hour. In Iran it took fourteen, on average, until one lasted.
+     */
+    private void proveTheFastest() {
+        final long now = SystemClock.elapsedRealtime();
+        final boolean busy = queue.runningCount() > 0 || queue.queuedCount() > 0;
+        if (screen == null || busy && pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE) {
+            return; // on a slow link the checks that show whether a proxy answers at all come first
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            final List<SharedConfig.ProxyInfo> some = new ArrayList<>();
+            int missing = ENOUGH_LASTING;
+            for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
+                final SharedConfig.ProxyInfo info = SharedConfig.proxyList.get(i);
+                if (!info.available || info.ping <= 0 || info.settings.getType() == ProxySettings.Type.WEB || isDropping(info)
+                        || pass == 0 && !queue.isInFront(ProxyListsStore.identity(info.settings))) {
+                    continue;
+                }
+                if (lasts(info)) {
+                    missing--;
+                } else if (!info.checking && !provedInVain.contains(ProxyListsStore.identity(info.settings))) {
+                    some.add(info);
+                }
+            }
+            if (missing <= 0 || some.isEmpty()) {
+                continue;
+            }
+            Collections.sort(some, (a, b) -> Long.compare(a.ping, b.ping));
+            // As many as are missing, and more where most of them break off. tgnet without the engine has four connections for all checks.
+            final int atOnce = pace == null ? busy ? 1 : ENOUGH_LASTING : Math.min(PROVE_AT_ONCE, missing + brokeOff);
+            for (int i = 0; i < some.size() && i < atOnce; i++) {
+                final Long since = proving.get(ProxyListsStore.identity(some.get(i).settings));
+                if (since == null || now - since > WATCHDOG_MS) {
+                    prove(some.get(i), now);
+                }
+            }
+            return;
+        }
+    }
+
+    private void prove(SharedConfig.ProxyInfo info, long now) {
+        final String id = ProxyListsStore.identity(info.settings);
+        proving.put(id, now);
+        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(info.settings, CheckAnswer.HOLD_QUESTIONS, answer -> AndroidUtilities.runOnUIThread(() -> {
+            proving.remove(id);
+            if (answer == -1) {
+                provedInVain.add(id); // its row says what its own check said
+            } else {
+                noteLongCheck(id, answer);
+                if (isDropping(info)) {
+                    brokeOff++;
+                }
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyCheckDone, info);
+            }
+            proveTheFastest();
+        }));
+    }
+
+    private boolean isKnown(Map<String, Long> kind, SharedConfig.ProxyInfo info, long maxAgeMs) {
+        if (kind.isEmpty() || info == null || droppingOn != ApplicationLoader.getAutodownloadNetworkType()) {
             return false;
         }
-        final Long since = dropping.get(ProxyListsStore.identity(info.settings));
-        return since != null && SystemClock.elapsedRealtime() - since < DROPPING_MS;
+        final Long since = kind.get(ProxyListsStore.identity(info.settings));
+        return since != null && SystemClock.elapsedRealtime() - since < maxAgeMs;
     }
 
     /** It answered before the proxy in use failed, not since: that one had answered then, too (REVIEW R200). */
@@ -1195,38 +1326,62 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")" + (secondTries.contains(id) ? ", second try" : ""));
         final ProxySettings settings = infos.get(0).settings;
+        final boolean longCheck = queue.runningPriority(id) == CheckQueue.Priority.FAILOVER || checkNowPending.contains(id);
+        if (longCheck) {
+            longChecks.add(id);
+        } else {
+            longChecks.remove(id);
+        }
+        final int questions = longCheck ? CheckAnswer.HOLD_QUESTIONS : CheckAnswer.QUESTIONS;
         if (ProxyHosts.hasName(settings)) {
-            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, new ProxyHosts.CheckDelegate() {
+            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, new ProxyHosts.CheckDelegate() {
                 @Override
                 public void run(long time, long beganAt) {
                     onResult(id, token, time, beganAt);
                 }
 
                 @Override
-                public void onLateAnswer(long time) {
-                    ProxyCheckScheduler.this.onLateAnswer(id, time);
+                public void onLateAnswer(long answer) {
+                    ProxyCheckScheduler.this.onLateAnswer(id, CheckAnswer.ping(answer));
                 }
             });
         } else {
-            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings,
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, questions,
                     time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time, 0)));
         }
         AndroidUtilities.runOnUIThread(() -> onWatchdog(id, token), WATCHDOG_MS);
         return true;
     }
 
-    /** @param beganAt when the exchange that answered had begun, if that was after the check's start (it has a name: ProxyHosts), else 0 */
-    private void onResult(String id, int token, long time, long beganAt) {
+    /**
+     * @param answer a {@link CheckAnswer}
+     * @param beganAt when the exchange that answered had begun, if that was after the check's start (it has a name: ProxyHosts), else 0
+     */
+    private void onResult(String id, int token, long answer, long beganAt) {
         final Integer current = tokens.get(id);
         if (current == null || current != token) {
             return; // answered after the watchdog freed the slot
         }
         tokens.remove(id);
+        final boolean longCheck = longChecks.remove(id), breaks = CheckAnswer.breaks(answer);
+        final long time = breaks || answer >= 0 ? CheckAnswer.ping(answer) : -1;
+        if (longCheck && time != -1) {
+            noteLongCheck(id, answer);
+        } else if (time != -1 && queue.runningPriority(id) == CheckQueue.Priority.FAILOVER && pending.get(id) != null && !pending.get(id).isEmpty()) {
+            // Auto-switch has asked for it while it ran for a screen, and wants to know more: whether its connection lasts.
+            runningSince.remove(id);
+            queue.finished(id, SystemClock.elapsedRealtime(), true);
+            enqueue(id, pending.get(id).get(0).settings, CheckQueue.Priority.FAILOVER, System.currentTimeMillis(), 0, 0L);
+            pump();
+            return;
+        }
         final long[] ran = runningSince.remove(id);
         final long end = SystemClock.elapsedRealtime();
-        if (time != -1 && ran != null && beganAt > ran[0]) {
-            ran[0] = beganAt; // DNS, or a blocked address of the same proxy, had taken the time before: that is not the link's
-            queue.beganAt(id, beganAt);
+        if (time != -1 && ran != null) {
+            // DNS, or a blocked address of the same proxy, had taken the time before; and what came after its first answer (R250),
+            // our further questions: neither is the link's.
+            ran[0] = Math.min(end, Math.max(ran[0], beganAt) + CheckAnswer.furtherMs(answer));
+            queue.beganAt(id, ran[0]);
         }
         if (time == -1 && ran != null && end - ran[0] >= NETWORK_PROOF_MS && (ran[1] == 0 || end - ran[1] < NETWORK_PROOF_MS)) {
             maybeOutage.add(id);
@@ -1308,6 +1463,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             tellScreens();
         }
         askOnceMore();
+        proveTheFastest();
     }
 
     private void onAnswer(String id, List<SharedConfig.ProxyInfo> infos, long time) {

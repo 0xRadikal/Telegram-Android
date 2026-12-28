@@ -901,11 +901,13 @@ void ConnectionsManager::engineShareTemporaryKey(EngineSession &session, int64_t
     engineSaveTemporaryKeys();
 }
 
-// The longest a proxy check waits for its answer, as tgnet's own (a ping on a Proxy connection, 10 s timeout).
+// The longest a proxy check waits for its first answer, as tgnet's own (a ping on a Proxy connection, 10 s timeout).
 static const int64_t ENGINE_PROXY_CHECK_TIMEOUT = 10000;
 // A check ends when the proxy has refused it so often. Of 5,565 public proxies 957 did, and one of those answered at another
 // time (the callers ask a second time). One refusal may be the network's, which had just changed.
 static const int32_t ENGINE_PROXY_CHECK_REFUSALS = 2;
+// help.getNearestDc: a check's further questions are the smallest that get an answer.
+static const uint32_t ENGINE_PROXY_CHECK_QUESTION = 0x1fb33026;
 
 // Without the engine, too, it checks the proxies before the first key: tgnet's own connections check nothing then
 // (Datacenter::getProxyConnection), and where Telegram is blocked, a new installation gets no key without a proxy that works.
@@ -997,7 +999,6 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     buffer->reuse();
     EngineProxyCheck &check = engine->proxyChecks[handle];
     check.info = std::move(info);
-    check.requestId = value.id;
     check.startTime = getCurrentTimeMonotonicMillis();
     check.datacenterId = datacenterId;
     if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " on session %" PRIu64 "%s", instanceNum, check.info->pingId, handle, setup.pfs_temporary_key != nullptr ? " (bound key)" : setup.pfs_make_permanent_key ? " (no key yet)" : " (own key)");
@@ -1006,15 +1007,57 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
 void ConnectionsManager::engineCheckProxyTimeouts() {
     int64_t now = getCurrentTimeMonotonicMillis();
     for (auto iter = engine->proxyChecks.begin(); iter != engine->proxyChecks.end();) {
-        if (now - iter->second.startTime < ENGINE_PROXY_CHECK_TIMEOUT) {
+        ProxyCheckInfo *info = iter->second.info.get();
+        if (info->answered > 0 || now - iter->second.startTime < (info->timeout > 0 ? info->timeout : ENGINE_PROXY_CHECK_TIMEOUT)) {
             iter++;
             continue;
         }
-        if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " timed out", instanceNum, iter->second.info->pingId);
-        iter->second.info->onRequestTime(-1);
+        if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 " timed out", instanceNum, info->pingId);
+        info->onRequestTime(-1);
         EngineHost::getInstance()->destroySession(iter->first);
         iter = engine->proxyChecks.erase(iter);
     }
+}
+
+// The checks that have their first answer: the next question, or the end if the connection has fallen silent. Returns whether any goes on.
+bool ConnectionsManager::engineProceedProxyChecks(int64_t now) {
+    std::vector<uint64_t> silent;
+    bool goesOn = false;
+    for (auto &iter : engine->proxyChecks) {
+        ProxyCheckInfo *info = iter.second.info.get();
+        if (info->answered == 0) {
+            continue;
+        }
+        if (proxyFellSilent(info, now)) {
+            silent.push_back(iter.first);
+            continue;
+        }
+        goesOn = true;
+        if (nextProxyQuestion(info, now)) {
+            EngineHost *host = EngineHost::getInstance();
+            MTRequest value{};
+            value.id = host->nextRequestId();
+            value.body = MTBytes{(const uint8_t *) &ENGINE_PROXY_CHECK_QUESTION, sizeof(ENGINE_PROXY_CHECK_QUESTION)};
+            value.flags = MTRequestFlagWithoutUpdates;
+            mt_session_send(host->engine(), iter.first, &value);
+        }
+    }
+    for (uint64_t handle : silent) {
+        engineEndProxyCheck(handle, engine->proxyChecks[handle].info->failed(now));
+    }
+    return goesOn;
+}
+
+void ConnectionsManager::engineEndProxyCheck(uint64_t handle, int64_t time) {
+    auto iter = engine->proxyChecks.find(handle);
+    if (iter == engine->proxyChecks.end()) {
+        return;
+    }
+    ProxyCheckInfo *info = iter->second.info.get();
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 ": %d of %d answered, the first in %" PRId64 " ms", instanceNum, info->pingId, info->answered, info->questions, info->ping);
+    info->onRequestTime(time);
+    EngineHost::getInstance()->destroySession(handle);
+    engine->proxyChecks.erase(iter);
 }
 
 // tgnet asks Java for backup addresses (DNS-over-HTTPS, help.configSimple) when its home connection keeps failing for
@@ -1356,13 +1399,15 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
     auto checkIter = engine->proxyChecks.find(handle);
     if (checkIter != engine->proxyChecks.end()) {
         EngineProxyCheck &check = checkIter->second;
-        if ((event.kind == MTEventKindCompleted || event.kind == MTEventKindFailed) && event.requestId == check.requestId) {
-            // The request's own time on the wire, without the key exchange before it.
-            int64_t time = event.kind == MTEventKindCompleted ? std::max<int64_t>(1, (int64_t) (event.value2 * 1000)) : -1;
-            if (LOGS_ENABLED) DEBUG_D("account%d: engine proxy check %" PRId64 ": %" PRId64 " ms", instanceNum, check.info->pingId, time);
-            check.info->onRequestTime(time);
-            EngineHost::getInstance()->destroySession(handle);
-            engine->proxyChecks.erase(checkIter);
+        if (event.kind == MTEventKindCompleted || event.kind == MTEventKindFailed) {
+            if (event.kind == MTEventKindFailed && check.info->answered == 0) {
+                engineEndProxyCheck(handle, -1);
+            } else if (onProxyCheckAnswer(check.info.get(), (int64_t) (event.value2 * 1000))) {
+                // The first request's own time on the wire, without the key exchange before it.
+                engineEndProxyCheck(handle, check.info->passed(getCurrentTimeMonotonicMillis()));
+            }
+        } else if (event.kind == MTEventKindConnectionDropped && check.info->answered > 0) {
+            engineEndProxyCheck(handle, check.info->failed(getCurrentTimeMonotonicMillis())); // the engine would go on with the next connection
         } else if (event.kind == MTEventKindConnectionDropped && (event.flags & 1) == 0 && (event.text == "io_error" || event.text == "protocol") &&
                    ++check.refusals == ENGINE_PROXY_CHECK_REFUSALS) {
             // Refused or reset, or answered as no MTProxy with this secret does: the engine would go on until the time is up.
