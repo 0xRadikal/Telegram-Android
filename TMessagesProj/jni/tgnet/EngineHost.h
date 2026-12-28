@@ -113,6 +113,9 @@ struct EngineSession {
     int64_t heardAt = 0;
     int64_t waitsSince = 0;
     int32_t connectedInVain = 0;
+    // engineBeginAnew: whether this connection has brought anything whole that was new, and how many in a row have not, though they brought a good deal
+    bool brought = false;
+    int32_t broughtNothing = 0;
 };
 
 // A proxy check: a short-lived session through the proxy that sends one help.getConfig, and then the check's further questions.
