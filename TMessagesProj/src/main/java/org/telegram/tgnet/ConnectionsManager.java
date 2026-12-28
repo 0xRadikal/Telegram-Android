@@ -113,6 +113,8 @@ public class ConnectionsManager extends BaseController {
     public final static int RequestFlagSmallDownload = 131072;
     public final static int RequestFlagDownloadByteBudget = 262144;
     public final static int RequestFlagNotHeldBack = 524288;
+    public final static int RequestFlagWaitedFor = 1048576;
+    public final static int RequestFlagInSmallerPieces = 2097152;
 
     public final static int ConnectionStateConnecting = 1;
     public final static int ConnectionStateWaitingForNetwork = 2;
@@ -485,6 +487,7 @@ public class ConnectionsManager extends BaseController {
                     FileLog.e(e);
                 }
             }, onQuickAck, onWriteToSocket);
+            final boolean waitedFor = object instanceof TLRPC.TL_updates_getDifference || object instanceof TLRPC.TL_updates_getChannelDifference;
             int downloadSize = 0;
             // Only FileLoadOperation opts in. Live call segments retain their existing scheduling.
             if ((flags & RequestFlagDownloadByteBudget) != 0 && (connectionType & 0xffff) == ConnectionTypeDownload) {
@@ -496,7 +499,7 @@ public class ConnectionsManager extends BaseController {
                     downloadSize = ((TLRPC.TL_upload_getCdnFile) object).limit;
                 }
             }
-            native_sendRequest(currentAccount, buffer.address, flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
+            native_sendRequest(currentAccount, buffer.address, waitedFor ? flags | RequestFlagWaitedFor : flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
         } catch (Exception e) {
             FileLog.e(e);
         }

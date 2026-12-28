@@ -2111,6 +2111,10 @@ public class FileLoadOperation {
                     currentDownloadChunkSize =  1024 * 32;
                     currentMaxDownloadRequests = 4;
                 }
+                if (isPreloadVideoOperation || notRequestedBytesRanges == null) { // in order: all pieces are asked for anew, from the first one missing
+                    requestInfos.add(requestInfo);
+                    clearOperation(requestInfo, false, false);
+                }
                 startDownloadRequest(requestInfo.connectionType);
             } else if (error.text.contains("FILE_MIGRATE_")) {
                 String errorMsg = error.text.replace("FILE_MIGRATE_", "");
@@ -2441,6 +2445,9 @@ public class FileLoadOperation {
             }
 
             int flags = (isForceRequest ? ConnectionsManager.RequestFlagForceDownload : 0);
+            if (!forceSmallChunk && currentDownloadChunkSize > 1024 * 32) {
+                flags |= ConnectionsManager.RequestFlagInSmallerPieces; // LIMIT_INVALID also if a proxy's connections do not carry so much
+            }
             if (useDownloadByteBudget) {
                 flags |= ConnectionsManager.RequestFlagDownloadByteBudget;
                 if (totalBytesCount < 20 * 1024) {
