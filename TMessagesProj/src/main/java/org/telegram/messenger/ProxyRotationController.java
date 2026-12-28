@@ -120,6 +120,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     static final long HELD_MS = 30_000L;
     /** Who has given no answer for no longer than this is not asked for a connection that lasts. */
     private static final long DEAD_MS = 30 * 60_000L;
+    /** And one whose long check said nothing, because the link was busy or slow, for this long. */
+    private static final long UNDECIDED_MS = 5 * 60_000L;
     /** Auto-switch has just gone to a proxy whose connection breaks off, as the first that worked: the search goes on this soon. */
     private static final long GO_ON_MS = 1_000L;
     private static final long NEVER = Long.MIN_VALUE / 4;
@@ -446,11 +448,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
 
     /**
      * Not known to be no better than a proxy whose connection breaks off, or dead. One that Telegram's connection kept dropping
-     * through may be better: the network may have been to blame.
+     * through may be better: the network may have been to blame. One whose long check was over too soon is not asked again at once.
      */
     private static boolean mayLast(SharedConfig.ProxyInfo info) {
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
-        return !scheduler.breaksOff(info) && !scheduler.failedLately(info, DEAD_MS);
+        return !scheduler.breaksOff(info) && !scheduler.failedLately(info, DEAD_MS) && !scheduler.longCheckSaidNothing(info, UNDECIDED_MS);
     }
 
     private static boolean someoneMayLast() {
@@ -672,8 +674,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                     droppingPing = ms;
                 }
             } else if (ms > 0 && !isGoodEnough(info)) { // a screen's short check, not one of this round's
-                scheduler.request(info, CheckQueue.Priority.FAILOVER, true);
-                waiting = true;
+                if (!scheduler.longCheckSaidNothing(info, UNDECIDED_MS)) {
+                    scheduler.request(info, CheckQueue.Priority.FAILOVER, true);
+                    waiting = true;
+                }
             } else if (ms > 0 && ms < bestPing) {
                 best = info;
                 bestPing = ms;
