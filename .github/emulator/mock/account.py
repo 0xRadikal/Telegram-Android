@@ -512,11 +512,37 @@ def scenario_leaves(lc, engines, seconds):
             d.step('leaves', case=case, engine=e, ok=chats >= 400, left_after_s=left and round(left / 1000, 1), chats=chats, last_page_s=round(took / 1000, 1), log=said[:10], pages=pages[:6])
 
 
+def reset_dialogs(name):
+    """Starts the app again and has it throw the list of chats away: Settings, two taps on the version, "Reset Dialogs". When that was tapped, or None."""
+    w, h = d.SCREEN
+    for _ in range(3):
+        d.shell(f'am force-stop {d.PKG}')
+        time.sleep(1)
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        time.sleep(6)
+        d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
+        time.sleep(2)
+        version = None
+        for _ in range(9):
+            version = next((n for n in d.ui_nodes() if re.search(r'v\d+\.\d+\.\d+ \(\d+\)', n['text'] or '')), None)
+            if version:
+                break
+            d.swipe_up()
+            time.sleep(1)
+        for _ in range(2):
+            if version:
+                d.tap_timed(version)
+                time.sleep(1.2)
+        tapped = d.tap_label('Reset Dialogs', attempts=3, name=name)
+        if tapped:
+            return tapped
+    return None
+
+
 def scenario_reset(lc, engines, seconds):
     """After a long absence the server says differenceTooLong, and Telegram replaces the whole list by the first page. Its own debug page
     (Settings, two taps on the version) does the same. The first page is a small one through a proxy: do the others follow? It comes when
     the app has just started and knows nothing about the connection yet, so it is started again before (run 51791470074 was not, and saw 100)."""
-    w, h = d.SCREEN
     for e in engines:
         name = 'reset-' + e
         proxy, prof = CASES['proxy']
@@ -530,28 +556,7 @@ def scenario_reset(lc, engines, seconds):
             time.sleep(2)
         time.sleep(3)
         r = {'before': stored()}
-        tapped = None
-        for _ in range(3):
-            d.shell(f'am force-stop {d.PKG}')
-            time.sleep(1)
-            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
-            time.sleep(6)
-            d.shell(f'input tap {int(w * 0.597)} {int(h * 0.9)}')
-            time.sleep(2)
-            version = None
-            for _ in range(9):
-                version = next((n for n in d.ui_nodes() if re.search(r'v\d+\.\d+\.\d+ \(\d+\)', n['text'] or '')), None)
-                if version:
-                    break
-                d.swipe_up()
-                time.sleep(1)
-            for _ in range(2):
-                if version:
-                    d.tap_timed(version)
-                    time.sleep(1.2)
-            tapped = d.tap_label('Reset Dialogs', attempts=3, name=name)
-            if tapped:
-                break
+        tapped = reset_dialogs(name)
         r['tapped'] = tapped is not None
         after = []
         end = time.time() + seconds
@@ -591,7 +596,8 @@ def what_is_kept(tag):
 
 
 def scenario_update(lc, engines, seconds):
-    """This version over the one the user has. There the list of chats had come only in part, or not at all, and connections carry 16 KB.
+    """This version over the one the user has. There the list of chats had come only in part, or not at all, and connections carry 16 KB; or
+    (reset, on an ordinary network) that version had thrown all but the first page away after a long absence, and never fetched the others.
     Do the account, the lists, the proxy in use and the chats stay, and do the other chats come now? Telegram goes on by itself with a list
     whose end is on the screen, or whose last page came in this start (DialogsActivity.checkListLoad); a longer one has to be scrolled."""
     import glob
@@ -603,24 +609,30 @@ def scenario_update(lc, engines, seconds):
     url = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/list.txt' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
     link = 'tg://proxy?list=' + urllib.parse.quote(url, safe='') + '&name=Lab'
     out = {'action': 'direct'}                                   # the list is on GitHub
-    for case in [x for x in os.environ.get('CASES', '').split(',') if x] or ['none', 'part']:
+    for case in [x for x in os.environ.get('CASES', '').split(',') if x] or ['none', 'part', 'reset']:
         for e in engines:
             name = f'update-{case}-{e}'
             r = {'case': case, 'engine': e}
             d.adb('uninstall', d.PKG, timeout=120)
             i = d.adb('install', '-r', '-g', old[0], timeout=300)
             r['old_installed'] = 'Success' in (i.stdout + i.stderr).decode('utf-8', 'replace')
-            cut = {**CASES['cut16k'][1], 'default': out}
-            d.netlab('/profile', cut if case == 'none' else {**CASES['edge'][1], 'default': out})
+            cut = {**CASES['proxy' if case == 'reset' else 'cut16k'][1], 'default': out}
+            d.netlab('/profile', {**CASES['edge'][1], 'default': out} if case == 'part' else cut)
             d.netlab('/kill', {})
             fresh(e, GOOD, name)
             t0 = d.device_ms()
             d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
             end = time.time() + 60
             while time.time() < end:
-                if case == 'part' and lc.lines_since(t0, r'loaded folderId 0 loadType 0 count [1-9]'):
+                got = [int(l.rsplit(' ', 1)[1]) for _, l in lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')]
+                if case == 'part' and sum(got) > 0 or case == 'reset' and sum(got) >= 400:
                     break
                 time.sleep(0.7)
+            if case == 'reset':
+                time.sleep(3)
+                r['had_all'] = stored()
+                r['reset'] = reset_dialogs(name) is not None
+                time.sleep(15)
             d.netlab('/profile', cut)
             d.netlab('/kill', {})
             r['list_added'] = add_by_link(link, name + '-1-sheet')
@@ -647,15 +659,17 @@ def scenario_update(lc, engines, seconds):
                 look()
             r['came_untouched'] = look()
             had = (r['before']['chats'].get('chats') or 0)
-            swipes = 0
+            swipes, came, since = 0, look(), 0.0
             end = time.time() + seconds
             while time.time() < end and had + look() < 400:
-                if look() == 0 and swipes < 60:                     # to the end of what is there
+                if look() != came:
+                    came, since = look(), time.time()
+                if time.time() - since > 6 and swipes < 150:        # to the end of what is there, and again if nothing follows by itself
                     d.shell('input swipe %d %d %d %d 120' % (d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.8), d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.2)))
                     swipes += 1
-                    time.sleep(1.5)
+                    time.sleep(1.2)
                 else:
-                    time.sleep(3)
+                    time.sleep(2)
             r['swipes'] = swipes
             r['pages'] = pages[:30]
             r['chats_at_the_end'] = stored()
