@@ -29,6 +29,7 @@
 #include "ApiScheme.h"
 #include "FileLog.h"
 #include "DownloadRequestBudget.h"
+#include "Timer.h"
 #include "Config.h"
 
 
@@ -884,9 +885,11 @@ void ConnectionsManager::engineSpare(int64_t now) {
             session.heardAt = now;
             session.connectedInVain = session.received < ENGINE_NEXT_TO_NOTHING ? session.connectedInVain + 1 : 0;
             mt_session_set_paused(mtEngine, session.handle, 1); // closes it, and sends nothing
-            mt_session_set_paused(mtEngine, session.handle, 0);
             engineNoteSilence();
             engineAnswerCutOff(session);
+            if (!engineHoldForPages(session)) {
+                mt_session_set_paused(mtEngine, session.handle, 0);
+            }
         }
     } else if (now - engine->lastSignOfLife >= ENGINE_SIGN_OF_LIFE) {
         engine->lastSignOfLife = now;
@@ -895,6 +898,51 @@ void ConnectionsManager::engineSpare(int64_t now) {
         value.body = MTBytes{(const uint8_t *) &ENGINE_SMALLEST_QUESTION, sizeof(ENGINE_SMALLEST_QUESTION)};
         mt_session_send(mtEngine, session.handle, &value);
     }
+}
+
+// The main connection has ended while a page of chats was on its way, and ChatPages.java decides whether it is asked for again, smaller. That the last one is
+// not wanted any more has to be in the first packet of the next connection: a moment later the server has sent that page already, the connection is silent, and
+// the engine does not say it twice. Where a connection carries 16 KB nothing else ever came then (emulator run 52385465883). So the next one waits until it is
+// decided, a tenth of a second. Not after a connection that had brought next to nothing: there the engine's own delays are right.
+static const int64_t ENGINE_DECIDED_FOR = 30;
+static const int64_t ENGINE_HELD_AT_MOST = 1000;
+
+bool ConnectionsManager::engineHoldForPages(EngineSession &session) {
+    if (engine->heldSession != 0 || engine->paused || session.paused || (lastConnectionBytes & 0xffffffffLL) < ENGINE_NEXT_TO_NOTHING ||
+        std::none_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
+            return request->engineRequestId != 0 && request->engineSession == session.handle && !request->cancelled && (request->requestFlags & RequestFlagNotHeldBack) != 0;
+        })) {
+        return engine->heldSession == session.handle;
+    }
+    engine->heldSession = session.handle;
+    engine->heldSince = getCurrentTimeMonotonicMillis();
+    engine->decidedAt = 0;
+    mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 1);
+    if (heldTimer == nullptr) {
+        heldTimer = new Timer(instanceNum, [&] {
+            engineWakeHeld();
+        });
+        heldTimer->setTimeout(20, true);
+    }
+    heldTimer->start();
+    return true;
+}
+
+void ConnectionsManager::engineWakeHeld() {
+    int64_t now = getCurrentTimeMonotonicMillis();
+    if (engine->decidedAt == 0 && lastConnectionBytes == 0) {
+        engine->decidedAt = now; // ChatPages.java has heard of it; what it asks for and cancels is on its way to this thread
+    }
+    if (now - engine->heldSince < ENGINE_HELD_AT_MOST && (engine->decidedAt == 0 || now - engine->decidedAt < ENGINE_DECIDED_FOR)) {
+        return;
+    }
+    auto key = engine->keysByHandle.find(engine->heldSession);
+    auto iter = key == engine->keysByHandle.end() ? engine->sessions.end() : engine->sessions.find(key->second);
+    if (iter != engine->sessions.end() && !iter->second.paused) {
+        mt_session_set_paused(EngineHost::getInstance()->engine(), engine->heldSession, 0);
+    }
+    engine->heldSession = 0;
+    heldTimer->stop();
 }
 
 // While tgnet sleeps, the home datacenter's main session stays connected (offline, the engine's long ping timing)
@@ -1860,6 +1908,9 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                     engineNoteSilence();
                 }
                 engineAnswerCutOff(session);
+                if (session.main) {
+                    engineHoldForPages(session);
+                }
             }
             if (LOGS_ENABLED) DEBUG_W("account%d: engine dc%u type 0x%x event %d code %d %s", instanceNum, session.datacenterId, session.connectionType, event.kind, event.code, event.text.c_str());
             break;
