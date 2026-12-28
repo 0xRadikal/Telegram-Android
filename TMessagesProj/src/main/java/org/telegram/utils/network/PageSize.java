@@ -1,91 +1,146 @@
 package org.telegram.utils.network;
 
+import java.util.Arrays;
+
 /**
- * How much to ask for at once where a connection may carry only so much.
+ * How many chats to ask for at once where a connection may carry only so much.
  * <p>
- * Some filters let every connection through for its first few kilobytes, and then nothing more. Small answers arrive, so everything
- * looks connected; a page of 100 chats is some 50 KB, and never does, however often it is sent again. It must not even be asked for:
- * the server sends it first over every new connection, and tgnet's engine tells it only once that nobody wants the answer any more,
- * over a connection that is dead by then. (Emulator runs 51753643765 and 51715287273: in 320 s no chat at all, and all 400 in 102 s.)
+ * Some filters let every connection through at first, and then nothing more. In Iran, measured on 2026-12-28 from inside the country, some
+ * forty packets of the client pass: that is 50 to 140 KB from the server. A page of 100 chats is some 50 KB. It comes, over the second
+ * connection or the third, and a page of six takes as long: so the pages have to be large there, or the list takes minutes (REVIEW R253).
+ * Elsewhere it is 16 KB: there a page of 100 never comes, however often it is sent again, and the server sends it first over every new
+ * connection.
  * <p>
- * So a page is no larger than what has come through since a connection was last lost: 3, 3, 6, 12, 24, 48, 96, 100. Whoever carried that
- * carries the next page as well, at the latest over a new connection. It begins with three: the pinned chats are asked for beside the first
- * page, all at once, and both have to fit into one connection, or the server sends both again, for ever. Chats with long posts and link
- * previews weigh two or three times as much as others: five and ten of those never came where a connection carries 16 KB (emulator runs
- * 52230634311 and 52233222576). (tools/rotation-sim/chats tries every limit from 6 to 80 KB, with light and heavy ones.)
+ * So Telegram's own 100 are asked for, and fewer only when a connection has ended in the middle of a page that is longer than all it had
+ * carried. The first page of an empty list is small, that something is there soon: no more than a screen shows.
  * <p>
- * What was learned holds for the network and the proxy it was learned on, the path. A page that does not come all the same is asked for
- * again, smaller.
+ * What was learned holds for the network and the proxy it was learned on, the path.
  */
 public final class PageSize {
+    /** A chat's bytes, packed, at least: 100 of a real account were 51 KB. With long posts and link previews it is two or three times as much. */
+    static final int LIGHT = 500, HEAVIEST = 4_000;
+    /** A connection that had carried less than this when it was lost had been idle, or there is no network: that says nothing. */
+    static final long NEXT_TO_NOTHING = 8 * 1024;
     /**
-     * A page may be late after so long. One that fits may still take 20 s: the last connection falls silent in the middle of it, tgnet
-     * gives that up after 5 to 17 s, and it comes over the next.
+     * That it was in the middle of a page the MTProto engine tells only once 16 KB of the page are there. So where a connection had carried
+     * less than this, it is a guess: the page is too long, by the least it may weigh; or else, after so many connections, by twice that.
      */
-    public static final long PATIENCE_MS = 30_000;
-    /** So much of it, or of anything, has arrived meanwhile: in an outage nothing does. */
-    public static final long SOME_BYTES = 8 * 1024;
+    static final long TOLD_FROM = 32 * 1024;
+    /**
+     * So many connections, and the page would have fitted into each: but not beside what comes with it every time. Where a connection carries
+     * more than this, there is room for both, and it only waits for its turn.
+     */
+    static final int CROWDED = 3;
+    static final long ROOM_FOR_BOTH = 48 * 1024;
 
-    private final int max, first, min;
+    /** A page that is waited for. */
+    public static final class Page {
+        public final int rows;
+        final Object path;
+        private int lost, cut;
+
+        Page(int rows, Object path) {
+            this.rows = rows;
+            this.path = path;
+        }
+    }
+
+    private final int max, first;
     private Object path;
-    private int start;   // so many at least
-    private int carried; // came since the connection was last lost
-    private int proven;  // the most that ever did
+    private int weight = LIGHT;
+    /** A page was too long for a connection. Until then there is no limit. */
+    private boolean limited;
+    /** What the last connections had carried that were lost. Some had little to carry: the one that had carried most shows what fits. */
+    private final long[] carried = new long[8];
+    private int next;
+    private long since; // has come over the present one, in pages alone
+    private int atMost; // for now, after a page that would have fitted alone
 
-    public PageSize(int max, int first, int min) {
+    /** @param first so many when nothing is there yet */
+    public PageSize(int max, int first) {
         this.max = max;
         this.first = first;
-        this.min = min;
-    }
-
-    /** How many to ask for on this path when so many are wanted. */
-    public synchronized int of(int wanted, Object path) {
-        if (!path.equals(this.path)) {
-            this.path = path;
-            start = first;
-            carried = proven = 0;
-        }
-        return Math.min(wanted, Math.min(max, Math.max(start, proven)));
-    }
-
-    /** So many have come. */
-    public synchronized void arrived(int rows, Object path) {
-        if (path.equals(this.path)) {
-            carried += rows;
-            proven = Math.max(proven, carried);
-        }
-    }
-
-    /** The connection was lost. */
-    public synchronized void lost() {
-        carried = 0;
-    }
-
-    /** The list begins anew, and the pinned chats are asked for beside its first page again: a small one. */
-    public synchronized void restart() {
-        start = first;
-        carried = proven = 0;
-    }
-
-    public boolean canShrink(int asked) {
-        return asked > min;
+        atMost = max;
     }
 
     /**
-     * Whether a smaller page should be asked for instead. Where connections are cut, parts of the page arrive again and again, and the
-     * connection is lost each time. On a slow link it is not, however long the page takes.
-     * @param received bytes, of anything, since the page was asked for
-     * @param lost     how often the connection was lost since then
+     * The page to ask for on this path when so many are wanted.
+     * @param empty nothing is there yet
      */
-    public boolean isLate(int asked, long waitedMs, long received, int lost) {
-        return canShrink(asked) && waitedMs >= PATIENCE_MS && lost > 0 && received >= SOME_BYTES;
+    public synchronized Page of(int wanted, boolean empty, Object path) {
+        if (!path.equals(this.path)) {
+            this.path = path;
+            weight = LIGHT;
+            limited = false;
+            Arrays.fill(carried, 0);
+            since = 0;
+            atMost = max;
+        }
+        return new Page(Math.max(1, Math.min(Math.min(wanted, empty ? first : atMost), fitting(weight))), path);
     }
 
-    /** A page of this size did not come: from the start, or from half of it. */
-    public synchronized void late(int asked, Object path) {
-        if (path.equals(this.path)) {
-            if (asked <= start) start = Math.max(min, asked / 2);
-            carried = proven = 0;
+    /** So many chats of this weight fit, and where there is little room the last page once more: the word that it is there may have been lost. */
+    private int fitting(int weight) {
+        long most = since;
+        for (long bytes : carried) {
+            most = Math.max(most, bytes);
         }
+        return limited ? (int) Math.max(1, Math.min(max, (most < ROOM_FOR_BOTH ? most / 2 : most * 2 / 3) / weight)) : max;
+    }
+
+    /** It has come. */
+    public synchronized void arrived(Page page) {
+        if (page.path.equals(path)) {
+            since += (long) page.rows * weight;
+            atMost = Math.min(max, 2 * atMost);
+        }
+    }
+
+    /**
+     * The connection was lost while pages were waited for. For each of them {@link #lost(Page, long, long)} follows.
+     * @param bytes what it had carried
+     */
+    public synchronized void lost(long bytes) {
+        since = 0;
+        carried[next++ % carried.length] = bytes;
+    }
+
+    /**
+     * @param bytes what the connection had carried
+     * @param cut   the size of the page, if the connection has ended in the middle of it, and the client knows; else 0
+     * @return whether this page should be asked for again, smaller
+     */
+    public synchronized boolean lost(Page page, long bytes, long cut) {
+        if (!page.path.equals(path) || bytes < NEXT_TO_NOTHING) {
+            return false;
+        }
+        page.lost++;
+        if (cut > 0) {
+            weight = (int) Math.max(LIGHT, Math.min(HEAVIEST, cut / page.rows));
+            if (cut <= bytes && (bytes >= ROOM_FOR_BOTH || ++page.cut < CROWDED)) {
+                return false;
+            }
+            if (cut <= bytes) {
+                atMost = Math.max(1, page.rows / 2);
+            }
+            return tooLong(page);
+        }
+        if (bytes >= TOLD_FROM) {
+            return false; // others went first
+        }
+        final long needs = (long) page.rows * weight;
+        if (needs > 2 * bytes || needs > bytes && page.lost >= 2) {
+            return tooLong(page);
+        }
+        if (page.lost >= CROWDED && 2 * weight <= HEAVIEST) {
+            weight *= 2;
+            return tooLong(page);
+        }
+        return false;
+    }
+
+    private boolean tooLong(Page page) {
+        limited = true;
+        return Math.min(atMost, fitting(weight)) < page.rows;
     }
 }

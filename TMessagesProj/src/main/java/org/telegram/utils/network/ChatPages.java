@@ -3,118 +3,130 @@ package org.telegram.utils.network;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
-import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SharedConfig;
-import org.telegram.messenger.StatsController;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.RequestDelegate;
 import org.telegram.tgnet.TLRPC;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * The pages of the list of chats, through a proxy (REVIEW R236).
+ * The pages of the list of chats, through a proxy (REVIEW R236, R253).
  * <p>
- * Where proxies are needed, connections to them may carry only so many kilobytes each. All small answers arrive there, the pinned chats
- * too, and a page of 100 chats never does. So the pages begin small, and grow with what comes through ({@link PageSize}); one that is
- * late is asked for again, smaller. Without a proxy nothing changes.
+ * Where proxies are needed, connections to them may carry only so much each. All small answers arrive there, and a page of 100 chats may never:
+ * then it is asked for again, smaller ({@link PageSize} knows when). Without a proxy nothing changes.
  */
-public final class ChatPages implements NotificationCenter.NotificationCenterDelegate {
-    private static final long TICK_MS = 500;
+public final class ChatPages {
+    /** While a page is waited for: has a connection been lost? That a page is not wanted any more has to be said before the next one is there. */
+    private static final long LOOK_MS = 100;
 
     private final int account;
-    private final PageSize size = new PageSize(100, 3, 1);
+    private final PageSize size = new PageSize(100, 10);
     private volatile int session; // another one after a log out, or with another list
-    // UI thread: the connection, and how often it was lost.
-    private boolean observing, connected;
-    private int lost;
+    private final List<Waited> waited = new ArrayList<>(); // UI thread
+    private final Runnable look = this::look;
 
     public ChatPages(int account) {
         this.account = account;
     }
 
-    /** Asks for so many chats, or for fewer: when the answer comes, req.limit says how many. */
-    public void send(TLRPC.TL_messages_getDialogs req, int count, RequestDelegate onComplete) {
+    /** A page on its way. */
+    private final class Waited {
+        final TLRPC.TL_messages_getDialogs req;
+        final int count, asked = session;
+        final boolean empty;
+        final RequestDelegate onComplete;
+        final PageSize.Page page;
+        final AtomicBoolean over = new AtomicBoolean();
+        final int token;
+
+        Waited(TLRPC.TL_messages_getDialogs req, int count, boolean empty, Object path, RequestDelegate onComplete) {
+            this.req = req;
+            this.count = count;
+            this.empty = empty;
+            this.onComplete = onComplete;
+            page = size.of(count, empty, path);
+            req.limit = page.rows;
+            token = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+                final boolean wanted = over.compareAndSet(false, true) && asked == session;
+                AndroidUtilities.runOnUIThread(() -> {
+                    waited.remove(this);
+                    if (wanted && error == null) {
+                        size.arrived(page); // after what the connection has gone through until then
+                    }
+                });
+                if (wanted) {
+                    onComplete.run(response, error);
+                }
+            }, ConnectionsManager.RequestFlagNotHeldBack);
+            AndroidUtilities.runOnUIThread(() -> {
+                look(); // what has ended before is not this page's
+                if (!over.get()) {
+                    waited.add(this);
+                    AndroidUtilities.cancelRunOnUIThread(look);
+                    AndroidUtilities.runOnUIThread(look, LOOK_MS);
+                }
+            });
+        }
+
+        /**
+         * Nobody wants it any more. Only when a connection has just been lost: then that is said over the next one. Said into the silence of a dead
+         * one, it would not be heard, the engine says it only once, and the server would go on sending the page first for ever.
+         */
+        void drop() {
+            waited.remove(this);
+            if (over.compareAndSet(false, true)) {
+                ConnectionsManager.getInstance(account).cancelRequest(token, true);
+            }
+        }
+
+        void again() {
+            if (over.get()) {
+                return;
+            }
+            drop();
+            send(req, count, empty, onComplete);
+            FileLog.d("chat pages: " + page.rows + " chats do not come, " + req.limit + " are asked for");
+        }
+    }
+
+    /**
+     * Asks for so many chats, or for fewer: when the answer comes, req.limit says how many.
+     * @param empty there is no chat in the list yet
+     */
+    public void send(TLRPC.TL_messages_getDialogs req, int count, boolean empty, RequestDelegate onComplete) {
         final SharedConfig.ProxyInfo proxy = SharedConfig.isProxyEnabled() ? SharedConfig.currentProxy : null;
         if (proxy == null) {
             req.limit = count;
             ConnectionsManager.getInstance(account).sendRequest(req, onComplete);
             return;
         }
-        final String path = ApplicationLoader.getCurrentNetworkType() + " " + proxy.settings.getAddress() + ":" + proxy.settings.getPort();
-        final int limit = size.of(count, path);
-        final AtomicBoolean over = new AtomicBoolean();
-        final int asked = session;
-        req.limit = limit;
-        final int token = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
-            if (asked == session && over.compareAndSet(false, true)) {
-                if (response instanceof TLRPC.messages_Dialogs) {
-                    final int rows = ((TLRPC.messages_Dialogs) response).dialogs.size();
-                    AndroidUtilities.runOnUIThread(() -> size.arrived(rows, path)); // after what the connection has gone through until then
-                }
-                onComplete.run(response, error);
-            }
-        });
-        final long before = received();
-        AndroidUtilities.runOnUIThread(new Runnable() {
-            // Not only while connected: where every connection is cut in the middle of the page, nothing else gets through either, and
-            // Telegram is "connecting" nearly all the time.
-            private long waited;
-            private int lostBefore = -1;
-
-            @Override
-            public void run() {
-                if (asked != session && over.compareAndSet(false, true)) ConnectionsManager.getInstance(account).cancelRequest(token, true);
-                if (over.get()) return;
-                look();
-                if (lostBefore < 0) lostBefore = lost;
-                if (ConnectionsManager.getInstance(account).getConnectionState() != ConnectionsManager.ConnectionStateWaitingForNetwork) waited += TICK_MS;
-                if (!size.isLate(limit, waited, received() - before, lost - lostBefore)) {
-                    AndroidUtilities.runOnUIThread(this, TICK_MS);
-                } else if (over.compareAndSet(false, true)) {
-                    ConnectionsManager.getInstance(account).cancelRequest(token, true);
-                    size.late(limit, path);
-                    FileLog.d("chat pages: " + limit + " chats did not come, " + size.of(count, path) + " are asked for");
-                    send(req, count, onComplete);
-                }
-            }
-        });
+        new Waited(req, count, empty, ApplicationLoader.getCurrentNetworkType() + " " + proxy.settings.getAddress() + ":" + proxy.settings.getPort(), onComplete);
     }
 
-    /** At every change of the connection's state, and now and then while a page is waited for. */
     private void look() {
-        if (!observing) {
-            observing = true;
-            NotificationCenter.getInstance(account).addObserver(this, NotificationCenter.didUpdateConnectionState);
+        AndroidUtilities.cancelRunOnUIThread(look);
+        final long told = ConnectionsManager.getInstance(account).takeLastConnectionBytes();
+        if (told > 0 && !waited.isEmpty()) {
+            final long bytes = told & 0xffffffffL, cut = waited.size() == 1 ? told >>> 32 : 0;
+            size.lost(bytes);
+            for (Waited w : new ArrayList<>(waited)) {
+                if (w.asked != session) {
+                    w.drop();
+                } else if (size.lost(w.page, bytes, cut)) {
+                    w.again();
+                }
+            }
         }
-        final int state = ConnectionsManager.getInstance(account).getConnectionState();
-        final boolean up = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
-        if (connected && !up) { // however short: tgnet's own connection is there again with the first answer
-            lost++;
-            size.lost();
-        }
-        connected = up;
-    }
-
-    @Override
-    public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.didUpdateConnectionState) {
-            look();
+        if (!waited.isEmpty()) {
+            AndroidUtilities.runOnUIThread(look, LOOK_MS);
         }
     }
 
-    private long received() {
-        final StatsController stats = StatsController.getInstance(account);
-        long bytes = 0;
-        for (int network : new int[]{StatsController.TYPE_MOBILE, StatsController.TYPE_WIFI, StatsController.TYPE_ROAMING}) {
-            bytes += stats.getReceivedBytesCount(network, StatsController.TYPE_TOTAL);
-        }
-        return bytes;
-    }
-
-    /** After a log out, or when the whole list begins anew: nobody wants the pages on their way any more, and nobody hears of them. */
+    /** After a log out, or when the whole list begins anew: nobody hears of the pages that are on their way. */
     public void cleanup() {
         session++;
-        size.restart();
     }
 }

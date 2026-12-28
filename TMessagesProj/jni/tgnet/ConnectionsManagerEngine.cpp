@@ -720,16 +720,37 @@ void ConnectionsManager::engineSetOnline(bool online) {
 // then nothing. Two things then went on for ever, in Telegram without this change as well: nine connections a minute, a megabyte a minute.
 //
 // 1. An answer longer than what a connection carries never arrives, and the server sends it over every new connection again, before anything else
-// (messages.getAvailableEffects has 195 KB, a language pack 222). So when connections have ended in the middle of it three times, the request is held
-// back: for a minute, then for two, and so on up to ten, or until the proxy or the network is another one.
-static const int64_t ENGINE_LONG_ANSWER = 48 * 1024;
-static const int32_t ENGINE_ANSWERS_CUT_OFF = 3;
+// (messages.getAvailableEffects has 195 KB, a language pack 222). So when two connections have ended in the middle of one that is longer than what
+// any of the last ones carried, the request is held back: for a minute, then for two, and so on up to ten, or until the proxy or the network is
+// another one. Not the pages of chats: they are asked for again, smaller (ChatPages.java). A connection that had received next to nothing when it
+// ended says nothing.
+static const int32_t ENGINE_ANSWERS_CUT_OFF = 2;
 static const int32_t ENGINE_HOLD_BACK_MAX = 600;
+static const size_t ENGINE_CONNECTIONS_REMEMBERED = 8;
+static const int64_t ENGINE_NEXT_TO_NOTHING = 8 * 1024;
 
 void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     uint64_t id = session.arriving;
+    int64_t received = session.received;
     session.arriving = 0;
-    if (id == 0 || session.arrivingBytes < ENGINE_LONG_ANSWER || proxyAddress.empty()) {
+    session.received = 0;
+    if (session.main && received > 0) {
+        bool notHeldBack = id != 0 && std::any_of(runningRequests.begin(), runningRequests.end(), [id](const std::unique_ptr<Request> &request) {
+            return request->engineRequestId == id && (request->requestFlags & RequestFlagNotHeldBack) != 0;
+        });
+        lastConnectionBytes = std::min<int64_t>(received, INT32_MAX) + (notHeldBack ? std::min<int64_t>(session.arrivingBytes, INT32_MAX) << 32 : 0);
+    }
+    if (proxyAddress.empty()) {
+        return;
+    }
+    std::deque<int64_t> &carried = engine->carried;
+    if (received >= ENGINE_NEXT_TO_NOTHING) {
+        carried.push_back(received);
+        if (carried.size() > ENGINE_CONNECTIONS_REMEMBERED) {
+            carried.pop_front();
+        }
+    }
+    if (id == 0 || !engine->sparing || carried.empty() || session.arrivingBytes <= *std::max_element(carried.begin(), carried.end())) {
         return;
     }
     for (auto &runningRequest : runningRequests) {
@@ -738,8 +759,8 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
             continue;
         }
         uint32_t baseType = request->connectionType & 0x0000ffff;
-        if (request->cancelled || (request->requestFlags & RequestFlagInvokeAfter) != 0 || baseType == ConnectionTypeDownload || baseType == ConnectionTypeUpload ||
-            ++request->answersCutOff < ENGINE_ANSWERS_CUT_OFF) {
+        if (request->cancelled || (request->requestFlags & (RequestFlagInvokeAfter | RequestFlagNotHeldBack)) != 0 || baseType == ConnectionTypeDownload || baseType == ConnectionTypeUpload ||
+            ++request->answersCutOff < (request->timesHeldBack > 0 ? 1 : ENGINE_ANSWERS_CUT_OFF)) {
             return;
         }
         int32_t seconds = std::min(ENGINE_HOLD_BACK_MAX, 60 << std::min(request->timesHeldBack, 4));
@@ -779,6 +800,7 @@ void ConnectionsManager::engineNoteSilence() {
 // Another proxy, or another network: nothing learned about the last one holds.
 void ConnectionsManager::engineForgetSilences() {
     engine->silences.clear();
+    engine->carried.clear();
     if (engine->sparing) {
         engine->sparing = false;
         for (auto &iter : engine->sessions) {
@@ -1638,6 +1660,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             }
             break;
         case MTEventKindNetworkUsage:
+            session.received += (int64_t) event.integer1;
             if (delegate != nullptr) {
                 if (event.integer2 > 0) {
                     delegate->onBytesSent((int32_t) event.integer2, currentNetworkType, instanceNum);
@@ -1758,10 +1781,10 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             engineDropPendingKey(engine, session.handle);
         case MTEventKindConnectionDropped:
             if (event.kind == MTEventKindConnectionDropped) {
-                engineAnswerCutOff(session);
                 if (session.main && (event.text == "ping_timeout" || event.text == "read_timeout" || event.text == "request_timeout" || event.text == "probe_timeout")) {
                     engineNoteSilence();
                 }
+                engineAnswerCutOff(session);
             }
             if (LOGS_ENABLED) DEBUG_W("account%d: engine dc%u type 0x%x event %d code %d %s", instanceNum, session.datacenterId, session.connectionType, event.kind, event.code, event.text.c_str());
             break;

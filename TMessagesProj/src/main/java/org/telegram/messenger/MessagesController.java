@@ -351,7 +351,7 @@ public class MessagesController extends BaseController implements NotificationCe
     public boolean dialogsLoaded;
     private SparseIntArray nextDialogsCacheOffset = new SparseIntArray();
     private SparseBooleanArray loadingDialogs = new SparseBooleanArray();
-    private final ChatPages chatPages = new ChatPages(currentAccount); // through a proxy a page of 100 chats may never arrive
+    private final ChatPages chatPages = new ChatPages(currentAccount); // through some proxies a page of 100 chats never arrives
     private SparseBooleanArray dialogsEndReached = new SparseBooleanArray();
     private SparseBooleanArray serverDialogsEndReached = new SparseBooleanArray();
 
@@ -10642,7 +10642,7 @@ public class MessagesController extends BaseController implements NotificationCe
                     req.offset_peer = new TLRPC.TL_inputPeerEmpty();
                 }
             }
-            chatPages.send(req, count, (response, error) -> {
+            chatPages.send(req, count, req.offset_peer instanceof TLRPC.TL_inputPeerEmpty, (response, error) -> {
                 if (error == null) {
                     TLRPC.messages_Dialogs dialogsRes = (TLRPC.messages_Dialogs) response;
                     processLoadedDialogs(dialogsRes, null, null, folderId, 0, req.limit, 0, false, false, false);
@@ -10945,7 +10945,7 @@ public class MessagesController extends BaseController implements NotificationCe
             getUserConfig().setPinnedDialogsLoaded(1, false);
             resetingDialogs = true;
             if (SharedConfig.isProxyEnabled()) {
-                chatPages.cleanup(); // a page on its way belongs to the old list: behind the new first page, a small one, it would leave a gap
+                chatPages.cleanup(); // a page on its way belongs to the old list: behind the new first page, if that is a small one, it would leave a gap
                 loadingDialogs.clear();
             }
             TLRPC.TL_messages_getPinnedDialogs req = new TLRPC.TL_messages_getPinnedDialogs();
@@ -10962,7 +10962,7 @@ public class MessagesController extends BaseController implements NotificationCe
             TLRPC.TL_messages_getDialogs req2 = new TLRPC.TL_messages_getDialogs();
             req2.exclude_pinned = true;
             req2.offset_peer = new TLRPC.TL_inputPeerEmpty();
-            chatPages.send(req2, 100, (response, error) -> {
+            chatPages.send(req2, 100, false, (response, error) -> {
                 if (error == null) {
                     resetDialogsAll = (TLRPC.messages_Dialogs) response;
                     resetDialogs(false, seq, newPts, date, qts);
@@ -11876,7 +11876,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                 }
-                // Through a proxy the pages are small (ChatPages). If the app was closed before all had come, it goes on from where the stored ones end.
+                // Through a proxy they may take long (ChatPages). If the app was closed before all had come, it goes on from where the stored ones end.
                 final boolean resume = loadType == DIALOGS_LOAD_TYPE_CACHE && folderId == 0 && SharedConfig.isProxyEnabled()
                         && (getUserConfig().getTotalDialogsCount(0) < 400 || dialogsRes.dialogs.size() < count);
                 if ((!fromCache || resume) && !migrate && needsMoreDialogs(folderId)) {

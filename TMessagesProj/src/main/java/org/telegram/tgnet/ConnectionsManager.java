@@ -112,6 +112,7 @@ public class ConnectionsManager extends BaseController {
     public final static int RequestFlagFailOnServerErrorsExceptFloodWait = 65536;
     public final static int RequestFlagSmallDownload = 131072;
     public final static int RequestFlagDownloadByteBudget = 262144;
+    public final static int RequestFlagNotHeldBack = 524288;
 
     public final static int ConnectionStateConnecting = 1;
     public final static int ConnectionStateWaitingForNetwork = 2;
@@ -766,6 +767,14 @@ public class ConnectionsManager extends BaseController {
         return lastPauseTime;
     }
 
+    /**
+     * What the account's main connection had received when it ended: that shows how much fits into one. 0: none has ended since this was asked last. In the
+     * upper half the size of the answer that it ended in the middle of, if that was one of {@link #RequestFlagNotHeldBack}, and the client knows (the engine does).
+     */
+    public long takeLastConnectionBytes() {
+        return native_takeLastConnectionBytes(currentAccount);
+    }
+
     public long checkProxy(ProxySettings settings, RequestTimeDelegate requestTimeDelegate) {
         return checkProxy(settings, CheckAnswer.QUESTIONS, 0, answer -> requestTimeDelegate.run(answer < 0 ? -1 : CheckAnswer.ping(answer)));
     }
@@ -1041,6 +1050,7 @@ public class ConnectionsManager extends BaseController {
     public static native long native_getCurrentTimeMillis(int currentAccount);
     public static native int native_getCurrentTime(int currentAccount);
     public static native int native_getCurrentPingTime(int currentAccount);
+    public static native long native_takeLastConnectionBytes(int currentAccount);
     public static native int native_getCurrentDatacenterId(int currentAccount);
     public static native long native_getCurrentAuthKeyId(int currentAccount);
     public static native int native_getTimeDifference(int currentAccount);

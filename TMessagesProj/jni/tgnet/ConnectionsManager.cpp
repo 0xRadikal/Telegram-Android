@@ -627,6 +627,10 @@ int32_t ConnectionsManager::getCurrentPingTime() {
     return (int32_t) currentPingTimeLive;
 }
 
+int64_t ConnectionsManager::takeLastConnectionBytes() {
+    return lastConnectionBytes.exchange(0);
+}
+
 uint32_t ConnectionsManager::getCurrentDatacenterId() {
     Datacenter *datacenter = getDatacenterWithId(DEFAULT_DATACENTER_ID);
     return datacenter != nullptr ? datacenter->getDatacenterId() : INT_MAX;
@@ -747,6 +751,22 @@ void ConnectionsManager::cleanUp(bool resetKeys, int32_t datacenterId) {
         }
         saveConfig();
     });
+}
+
+// Proxy Lists (REVIEW R253): tgnet's own main connection has ended, maybe in the middle of a packet of so many bytes, with so many of them there. What
+// it had received shows how much fits into one. If the packet is an answer that may be asked for again, smaller, its size is told as well.
+void ConnectionsManager::noteMainConnectionEnd(Connection *connection, int64_t received, uint8_t *packet, uint32_t there, uint32_t length) {
+    int64_t unfinished = 0;
+    if (there >= 4 + 104) { // the length of a long packet has four bytes in every protocol
+        int64_t messageId = connection->getDatacenter()->answeredMessageId(packet + 4, connection);
+        for (auto &request : runningRequests) {
+            if (messageId != 0 && (request->requestFlags & RequestFlagNotHeldBack) != 0 && request->respondsToMessageId(messageId)) {
+                unfinished = length;
+                break;
+            }
+        }
+    }
+    lastConnectionBytes = std::min<int64_t>(received, INT32_MAX) + (unfinished << 32);
 }
 
 void ConnectionsManager::onConnectionClosed(Connection *connection, int reason) {

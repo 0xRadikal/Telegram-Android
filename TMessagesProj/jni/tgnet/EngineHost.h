@@ -8,6 +8,7 @@
 #define ENGINEHOST_H
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -103,6 +104,8 @@ struct EngineSession {
     // The long answer that is arriving (MTEventKindProgress): the engine's request id, and its bytes in all
     uint64_t arriving = 0;
     int64_t arrivingBytes = 0;
+    // What the connection there is has received, as far as the engine has told (it does so every two seconds)
+    int64_t received = 0;
 };
 
 // A proxy check: a short-lived session through the proxy that sends one help.getConfig, and then the check's further questions.
@@ -164,6 +167,8 @@ struct EngineState {
     // when the main session last heard from the server or asked for a sign of life (all monotonic ms)
     std::vector<int64_t> silences;
     bool sparing = false;
+    // What each of the last connections through this proxy had received when it ended (engineAnswerCutOff)
+    std::deque<int64_t> carried;
     int64_t lastSignOfLife = 0;
 };
 
