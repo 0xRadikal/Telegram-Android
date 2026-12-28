@@ -60,6 +60,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * after this long the slot is freed without counting a failure, and a late answer is ignored.
      */
     private static final long WATCHDOG_MS = 60_000;
+    /**
+     * On a link that has just been quick, a proxy that is not known to work has this long for its first answer (REVIEW R252): the time that
+     * tgnet's own connection waits. On ordinary networks 0.2 % of the proxies that work needed more. The engine's 10 s are for the others.
+     */
+    private static final int IMPATIENT_MS = 5_000;
     /** The screen asks for a sweep on every change of its rows: one pass over the proxies per this time is enough. */
     private static final long SWEEP_DEBOUNCE_MS = 30_000;
     /** A second try comes at least this long after the first failure (a lost packet, a moment without network). */
@@ -738,7 +743,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private void prove(SharedConfig.ProxyInfo info, long now) {
         final String id = ProxyListsStore.identity(info.settings);
         proving.put(id, now);
-        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(info.settings, CheckAnswer.HOLD_QUESTIONS, answer -> AndroidUtilities.runOnUIThread(() -> {
+        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(info.settings, CheckAnswer.HOLD_QUESTIONS, 0, answer -> AndroidUtilities.runOnUIThread(() -> {
             proving.remove(id);
             if (answer == -1) {
                 provedInVain.add(id); // its row says what its own check said
@@ -1333,8 +1338,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             longChecks.remove(id);
         }
         final int questions = longCheck ? CheckAnswer.HOLD_QUESTIONS : CheckAnswer.QUESTIONS;
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
+        final boolean worked = meta != null && meta.lastOkAt > 0 && !ProxyHealth.lastCheckFailed(meta);
+        final int timeout = !worked && pace != null && pace.isQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
         if (ProxyHosts.hasName(settings)) {
-            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, new ProxyHosts.CheckDelegate() {
+            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout, new ProxyHosts.CheckDelegate() {
                 @Override
                 public void run(long time, long beganAt) {
                     onResult(id, token, time, beganAt);
@@ -1346,7 +1354,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 }
             });
         } else {
-            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, questions,
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, questions, timeout,
                     time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time, 0)));
         }
         AndroidUtilities.runOnUIThread(() -> onWatchdog(id, token), WATCHDOG_MS);

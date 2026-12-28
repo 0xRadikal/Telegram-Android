@@ -767,14 +767,15 @@ public class ConnectionsManager extends BaseController {
     }
 
     public long checkProxy(ProxySettings settings, RequestTimeDelegate requestTimeDelegate) {
-        return checkProxy(settings, CheckAnswer.QUESTIONS, answer -> requestTimeDelegate.run(answer < 0 ? -1 : CheckAnswer.ping(answer)));
+        return checkProxy(settings, CheckAnswer.QUESTIONS, 0, answer -> requestTimeDelegate.run(answer < 0 ? -1 : CheckAnswer.ping(answer)));
     }
 
     /**
      * @param questions so many have to be answered on one connection
+     * @param timeoutMs how long the first answer may take; 0: as long as the native client waits
      * @param requestTimeDelegate gets a {@link CheckAnswer}
      */
-    public long checkProxy(ProxySettings settings, int questions, RequestTimeDelegate requestTimeDelegate) {
+    public long checkProxy(ProxySettings settings, int questions, int timeoutMs, RequestTimeDelegate requestTimeDelegate) {
         if (settings == null || !settings.isValid()) {
             return 0;
         }
@@ -784,10 +785,10 @@ public class ConnectionsManager extends BaseController {
         }
 
         if (ProxyHosts.hasName(settings)) {
-            AndroidUtilities.runOnUIThread(() -> ProxyHosts.getInstance().check(currentAccount, settings, false, questions, (time, beganAt) -> requestTimeDelegate.run(time)));
+            AndroidUtilities.runOnUIThread(() -> ProxyHosts.getInstance().check(currentAccount, settings, false, questions, timeoutMs, (time, beganAt) -> requestTimeDelegate.run(time)));
             return 0;
         }
-        return checkProxyAt(settings, settings.getAddress(), questions, 0, requestTimeDelegate);
+        return checkProxyAt(settings, settings.getAddress(), questions, timeoutMs, requestTimeDelegate);
     }
 
     /**
