@@ -234,6 +234,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, long[]> runningSince = new HashMap<>();
     /** The proxies whose last check failed when an outage may have been to blame ({@link #mayHaveFailedInAnOutage}). */
     private final Set<String> maybeOutage = new HashSet<>();
+    /** From when to when they were silent (elapsed). */
+    private final Map<String, long[]> silentUntil = new HashMap<>();
     /** Those of them that were not alone: our own checks may be to blame as well, on a link too slow for so many (R227). */
     private final Set<String> silentTogether = new HashSet<>();
     /** REVIEW R200, Telegram's trouble with its proxy: since when it has had no connection that held (elapsed; 0: no trouble). */
@@ -613,6 +615,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, Long> dropping = new HashMap<>();
     /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts, and has been watched. */
     private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>(), watched = new HashMap<>();
+    /** When a long check has ended without that, though not all its questions may have had their turn. */
+    private final Map<String, Long> unbroken = new HashMap<>();
     private int droppingOn = -1;
     private static final long DROPPING_MS = 30 * 60_000L;
     /** The checks that run and ask until the connection would show that it does not last, and those that shall when they start. */
@@ -641,17 +645,26 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             breaking.clear();
             lasting.clear();
             watched.clear();
+            unbroken.clear();
         }
     }
 
     /** A long check has ended with an answer: the latest one counts. */
     private void noteLongCheck(String id, long answer) {
         forgetWhatWasOnAnother();
-        final boolean lasts = answer >= 0;
-        (lasts ? lasting : breaking).put(id, SystemClock.elapsedRealtime());
+        final long now = SystemClock.elapsedRealtime();
+        final boolean lasts = CheckAnswer.lasts(answer);
+        if (CheckAnswer.passed(answer)) {
+            unbroken.put(id, now);
+            if (!lasts) {
+                return; // the link is too slow for so many questions, or it is a WEB proxy: nobody knows
+            }
+        }
+        (lasts ? lasting : breaking).put(id, now);
         (lasts ? breaking : lasting).remove(id);
         if (!lasts) {
             watched.remove(id);
+            unbroken.remove(id);
             FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + CheckAnswer.answered(answer) + " answers");
         }
     }
@@ -683,6 +696,11 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** The same, no longer ago than this. */
     public boolean lasts(SharedConfig.ProxyInfo info, long maxAgeMs) {
         return isKnown(lasting, info, maxAgeMs) && !isKnown(dropping, info, DROPPING_MS);
+    }
+
+    /** Its connection has not broken off in its last long check, no longer ago than this, whatever became of Telegram's own. */
+    public boolean passedLongCheck(SharedConfig.ProxyInfo info, long maxAgeMs) {
+        return isKnown(unbroken, info, maxAgeMs);
     }
 
     /** It gave no answer the last time it was asked, whoever asked, no longer ago than this. */
@@ -765,8 +783,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         proving.put(id, now);
         ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(info.settings, CheckAnswer.HOLD_QUESTIONS, 0, watch ? WATCH_MS : 0, answer -> AndroidUtilities.runOnUIThread(() -> {
             proving.remove(id);
-            if (answer == -1) {
-                provedInVain.add(id); // its row says what its own check said
+            if (answer == -1 || CheckAnswer.passed(answer) && !CheckAnswer.lasts(answer)) {
+                provedInVain.add(id); // its row says what its own check said; or the link is too slow for a proof
             } else {
                 noteLongCheck(id, answer);
                 if (isDropping(info)) {
@@ -1241,6 +1259,23 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return info != null && info.settings != null && maybeOutage.contains(ProxyListsStore.identity(info.settings));
     }
 
+    /**
+     * A long check has its first answer seconds before it ends (REVIEW R250). So another proxy's failure that looked like an outage's, as
+     * nobody had answered while it was silent, may turn out to be its own: somebody had, long enough before its end.
+     */
+    private void sawTheNetworkWork(long answeredAt) {
+        for (Iterator<Map.Entry<String, long[]>> it = silentUntil.entrySet().iterator(); it.hasNext(); ) {
+            final Map.Entry<String, long[]> e = it.next();
+            final long[] silent = e.getValue();
+            if (answeredAt > silent[0] && answeredAt <= silent[1] - NETWORK_PROOF_MS) {
+                maybeOutage.remove(e.getKey());
+                it.remove();
+            } else if (answeredAt - silent[1] > WATCHDOG_MS) {
+                it.remove();
+            }
+        }
+    }
+
     /** For how long a check of the proxy has been running, in ms; 0: none runs. */
     public long runningFor(SharedConfig.ProxyInfo info) {
         final long[] since = info == null || info.settings == null ? null : runningSince.get(ProxyListsStore.identity(info.settings));
@@ -1422,6 +1457,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         if (time == -1 && ran != null && end - ran[0] >= NETWORK_PROOF_MS && (ran[1] == 0 || end - ran[1] < NETWORK_PROOF_MS)) {
             maybeOutage.add(id);
+            silentUntil.put(id, new long[]{ran[0], end});
         } else {
             maybeOutage.remove(id); // it answered, was refused, or was silent while the network was seen working
         }
@@ -1454,6 +1490,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             askForProof();
         }
         if (time != -1) {
+            sawTheNetworkWork(end - CheckAnswer.furtherMs(answer));
             onAnswer(id, infos, time);
         } else if (gone) {
             forget(id);

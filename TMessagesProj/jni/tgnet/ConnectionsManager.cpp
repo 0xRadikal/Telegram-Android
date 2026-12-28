@@ -4178,11 +4178,15 @@ void ConnectionsManager::checkProxyInternal(ProxyCheckInfo *proxyCheckInfo) {
     }
 }
 
-// After the first answer, a check's other questions go out this far apart (ms), and no more than so many wait for their answers.
+// After the first answer, a check's other questions go out this far apart (ms). So many may wait for their answers at first, and one
+// more with each answer: several long checks at once would fill a slow link for half a minute.
 static const uint32_t PROXY_QUESTION_GAP = 30;
-static const int32_t PROXY_QUESTIONS_WAITING = 16;
-// On a slow link they do not go on for ever: after this long (ms) no more are asked, and the check ends with the last answer.
-static const int64_t PROXY_QUESTIONS_TIME = 4000;
+static const int32_t PROXY_QUESTIONS_WAITING = 4;
+static const int32_t PROXY_QUESTIONS_WAITING_MAX = 24;
+// An answer that takes this much longer than twice the quickest one has waited behind others: the link has no room for more
+// questions. No more are asked then, nor after so long, and the check ends with the last answer (ms).
+static const int64_t PROXY_ANSWER_QUEUED = 1000;
+static const int64_t PROXY_QUESTIONS_TIME = 8000;
 // While a connection is watched, once all have been answered (ms)
 static const int64_t PROXY_WATCH_GAP = 3000;
 // The connection has fallen silent when no answer comes for four times as long as the first one took, but at least and at most (ms):
@@ -4191,14 +4195,23 @@ static const int64_t PROXY_SILENCE_MAX = 10000;
 
 // Returns true when that was the last one.
 bool ConnectionsManager::onProxyCheckAnswer(ProxyCheckInfo *proxyCheckInfo, int64_t time) {
+    int64_t now = getCurrentTimeMonotonicMillis();
+    bool enough = false;
     if (proxyCheckInfo->answered == 0) {
         proxyCheckInfo->asked = 1;
-        proxyCheckInfo->ping = std::max<int64_t>(1, time);
-        proxyCheckInfo->firstAnswerAt = getCurrentTimeMonotonicMillis();
+        proxyCheckInfo->ping = proxyCheckInfo->quickest = std::max<int64_t>(1, time);
+        proxyCheckInfo->firstAnswerAt = now;
+        proxyCheckInfo->mayWait = PROXY_QUESTIONS_WAITING;
+    } else if (!proxyCheckInfo->askedAt.empty()) {
+        int64_t took = now - proxyCheckInfo->askedAt.front();
+        proxyCheckInfo->askedAt.pop_front();
+        enough = took > 2 * proxyCheckInfo->quickest + PROXY_ANSWER_QUEUED;
+        proxyCheckInfo->quickest = std::min(proxyCheckInfo->quickest, took);
+        proxyCheckInfo->mayWait = std::min(PROXY_QUESTIONS_WAITING_MAX, proxyCheckInfo->mayWait + 1);
     }
     proxyCheckInfo->answered++;
-    proxyCheckInfo->waitingSince = getCurrentTimeMonotonicMillis();
-    if (proxyCheckInfo->waitingSince - proxyCheckInfo->firstAnswerAt >= PROXY_QUESTIONS_TIME) {
+    proxyCheckInfo->waitingSince = now;
+    if (enough || now - proxyCheckInfo->firstAnswerAt >= PROXY_QUESTIONS_TIME) {
         proxyCheckInfo->questions = proxyCheckInfo->asked;
     }
     if (proxyCheckInfo->answered >= proxyCheckInfo->questions && proxyCheckInfo->waitingSince - proxyCheckInfo->firstAnswerAt >= proxyCheckInfo->watch) {
@@ -4224,12 +4237,13 @@ bool ConnectionsManager::nextProxyQuestion(ProxyCheckInfo *proxyCheckInfo, int64
         if (proxyCheckInfo->asked > proxyCheckInfo->answered || now - proxyCheckInfo->waitingSince < PROXY_WATCH_GAP) {
             return false; // it is only watched now
         }
-    } else if (proxyCheckInfo->asked - proxyCheckInfo->answered >= PROXY_QUESTIONS_WAITING) {
+    } else if (proxyCheckInfo->asked - proxyCheckInfo->answered >= proxyCheckInfo->mayWait) {
         return false;
     }
     if (proxyCheckInfo->asked++ == proxyCheckInfo->answered) {
         proxyCheckInfo->waitingSince = now;
     }
+    proxyCheckInfo->askedAt.push_back(now);
     return true;
 }
 

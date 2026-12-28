@@ -9,6 +9,8 @@
 #ifndef PROXYCHECKINFO_H
 #define PROXYCHECKINFO_H
 
+#include <algorithm>
+#include <deque>
 #include <sstream>
 #include "Defines.h"
 
@@ -40,16 +42,19 @@ public:
     int64_t ping = 0;       // how long the first answer took
     int64_t firstAnswerAt = 0;
     int64_t waitingSince = 0;
-    // Gets what CheckAnswer.java reads: the ping, once every question is answered; -1 if none is; else how many are, and the ping.
-    // With it, in the upper half: how long the check went on after the first answer.
+    int32_t mayWait = 0;            // so many questions may wait for their answers
+    int64_t quickest = 0;           // the answer that took the least time
+    std::deque<int64_t> askedAt;    // the further questions that wait
+    // Gets what CheckAnswer.java reads: the ping, once every question is answered; -1 if none is; else the same below zero. With the ping
+    // come the number of answers, and in the upper half how long the check went on after the first one.
     onRequestTimeFunc onRequestTime;
 
     int64_t passed(int64_t now) {
-        return ping + ((now - firstAnswerAt) << 32);
+        return ping + ((int64_t) std::min(answered, 255) << 24) + ((now - firstAnswerAt) << 32);
     }
 
     int64_t failed(int64_t now) {
-        return answered == 0 ? -1 : -1 - (answered + (ping << 8) + ((now - firstAnswerAt) << 32));
+        return answered == 0 ? -1 : -1 - passed(now);
     }
     int32_t instanceNum = 0;
 

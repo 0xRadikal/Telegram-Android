@@ -12,12 +12,15 @@ public class CheckAnswerTest {
     public void everyQuestionAnswered() {
         for (long ping : new long[]{1, 230, 9_999}) {
             for (long further : new long[]{0, 1, 1_850, 60_000}) {
-                final long a = CheckAnswer.passed(ping, further);
-                assertTrue(a > 0);
-                assertEquals(ping, CheckAnswer.ping(a));
-                assertEquals(further, CheckAnswer.furtherMs(a));
-                assertEquals(0, CheckAnswer.answered(a));
-                assertFalse(CheckAnswer.breaks(a));
+                for (int answered : new int[]{1, 5, 63, 64, 90}) {
+                    final long a = CheckAnswer.passed(answered, ping, further);
+                    assertTrue(a > 0 && CheckAnswer.passed(a));
+                    assertEquals(ping, CheckAnswer.ping(a));
+                    assertEquals(further, CheckAnswer.furtherMs(a));
+                    assertEquals(answered, CheckAnswer.answered(a));
+                    assertFalse(CheckAnswer.breaks(a));
+                    assertEquals("fewer than all: on a slow link there was no time for more", answered >= 64, CheckAnswer.lasts(a));
+                }
             }
         }
     }
@@ -28,6 +31,7 @@ public class CheckAnswerTest {
         assertEquals(0, CheckAnswer.furtherMs(230));
         assertEquals(0, CheckAnswer.ping(0));
         assertFalse(CheckAnswer.breaks(230));
+        assertFalse("nobody has asked for that", CheckAnswer.lasts(230));
     }
 
     @Test
@@ -36,6 +40,7 @@ public class CheckAnswerTest {
         assertEquals(0, CheckAnswer.answered(-1));
         assertEquals(0, CheckAnswer.furtherMs(-1));
         assertFalse(CheckAnswer.breaks(-1));
+        assertFalse(CheckAnswer.passed(-1) || CheckAnswer.lasts(-1));
         assertEquals(-1, CheckAnswer.brokeOff(0, 300, 2_000));
     }
 
@@ -50,17 +55,19 @@ public class CheckAnswerTest {
                     assertEquals(ping, CheckAnswer.ping(a));
                     assertEquals(further, CheckAnswer.furtherMs(a));
                     assertEquals(answered >= CheckAnswer.QUESTIONS, CheckAnswer.breaks(a));
+                    assertFalse(CheckAnswer.passed(a) || CheckAnswer.lasts(a));
                 }
             }
         }
         assertEquals(255, CheckAnswer.answered(CheckAnswer.brokeOff(1_000, 230, 0)));
     }
 
-    /** The same numbers as in jni/tgnet/ProxyCheckInfo.h: ping + (further << 32), and -1 - (answered + (ping << 8) + (further << 32)). */
+    /** The same numbers as in jni/tgnet/ProxyCheckInfo.h: ping + (answered << 24) + (further << 32), and -1 - that. */
     @Test
     public void asTheNativeClientSaysIt() {
-        assertEquals(300 + (1_710L << 32), CheckAnswer.passed(300, 1_710));
-        assertEquals(-1 - (18 + (300L << 8) + (2_540L << 32)), CheckAnswer.brokeOff(18, 300, 2_540));
+        assertEquals(300 + (64L << 24) + (1_710L << 32), CheckAnswer.passed(64, 300, 1_710));
+        assertEquals(-1 - (300 + (18L << 24) + (2_540L << 32)), CheckAnswer.brokeOff(18, 300, 2_540));
+        assertEquals("a ping of hours is none", (1 << 24) - 1, CheckAnswer.ping(CheckAnswer.passed(5, 1L << 30, 0)));
     }
 
     @Test
