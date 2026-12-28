@@ -209,7 +209,7 @@ void ConnectionsManager::select() {
         engineCheckProxyTimeouts();
     }
     if (engineMode && engine->sparing) {
-        engineAskForSignOfLife(getCurrentTimeMonotonicMillis());
+        engineSpare(getCurrentTimeMonotonicMillis());
     }
     int eventsCount = epoll_wait(epolFd, epollEvents, 128, callEvents(getCurrentTimeMonotonicMillis()));
     checkPendingTasks();

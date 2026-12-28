@@ -106,6 +106,11 @@ struct EngineSession {
     int64_t arrivingBytes = 0;
     // What the connection there is has received, as far as the engine has told (it does so every two seconds)
     int64_t received = 0;
+    // What the engine has been told: an online main session's connection is asked every two seconds, and given up after five
+    bool online = false;
+    // Since when requests wait for their answers, and whether that is long enough to look after the connection like that
+    int64_t waitsSince = 0;
+    bool waits = false;
 };
 
 // A proxy check: a short-lived session through the proxy that sends one help.getConfig, and then the check's further questions.
