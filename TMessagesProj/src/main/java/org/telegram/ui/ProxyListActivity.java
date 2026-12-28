@@ -96,13 +96,12 @@ import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundPro
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import me.vkryl.android.animator.BoolAnimator;
 
@@ -1288,24 +1287,22 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
             boolean isChecking = checking;
             myOrderStale = false;
-            final Set<SharedConfig.ProxyInfo> unstable = new HashSet<>();
+            final Map<SharedConfig.ProxyInfo, Integer> standing = new IdentityHashMap<>(); // those whose connection does not last come later
             for (SharedConfig.ProxyInfo info : proxyList) {
-                if (ProxyCheckScheduler.getInstance().isDropping(info)) {
-                    unstable.add(info);
-                }
+                standing.put(info, ProxyCheckScheduler.getInstance().standing(info));
             }
             Collections.sort(proxyList, (o1, o2) -> {
                 long bias1 = SharedConfig.currentProxy == o1 ? -200000 : 0;
                 if (!o1.available) {
                     bias1 += 100000;
-                } else if (unstable.contains(o1)) {
-                    bias1 += 50000;
+                } else {
+                    bias1 += 50000L * standing.get(o1);
                 }
                 long bias2 = SharedConfig.currentProxy == o2 ? -200000 : 0;
                 if (!o2.available) {
                     bias2 += 100000;
-                } else if (unstable.contains(o2)) {
-                    bias2 += 50000;
+                } else {
+                    bias2 += 50000L * standing.get(o2);
                 }
                 return Long.compare(isChecking && o1 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o1) * 10000L : o1.ping + bias1,
                         isChecking && o2 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o2) * 10000L : o2.ping + bias2);

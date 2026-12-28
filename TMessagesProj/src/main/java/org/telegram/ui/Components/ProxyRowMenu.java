@@ -160,7 +160,7 @@ public final class ProxyRowMenu {
             if (fragment.getParentActivity() == null || fragment.getFragmentView() == null) {
                 return;
             }
-            if (ms != null && ms != -1 && ProxyCheckScheduler.getInstance().isDropping(info)) {
+            if (ms != null && ms != -1 && ProxyCheckScheduler.getInstance().breaksOff(info)) {
                 BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedUnstable, title, ms)).setDuration(Bulletin.DURATION_LONG).show();
             } else if (ms != null && ms != -1) { // as the scheduler counts it: -1 is no answer, anything else a ping (0 too)
                 BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, sentence(R.string.ProxyListCheckedOk, title, ms)).show();
