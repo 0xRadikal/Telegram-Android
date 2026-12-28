@@ -36,12 +36,20 @@ public class PageSizeTest {
     @Test public void whatFitsWaitsForItsTurn() {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 11; i++) {
             assertEquals("others went first", 0, lost(p, page, 60 * KB, 0));
             assertEquals("it was cut, and would have fitted alone", 0, lost(p, page, 80 * KB, 51 * KB));
             assertEquals("the connection had little to carry", 0, lost(p, page, 33 * KB, 0));
             assertEquals("or nothing: an outage", 0, lost(p, page, 7 * KB, 0));
         }
+        assertEquals(100, p.of(100, false, A).rows);
+        assertEquals("a dozen times: with what comes beside it, it does not fit, by a hair", 50, lost(p, page, 80 * KB, 51 * KB));
+    }
+
+    @Test public void anOutageSaysNothing() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 9; i++) assertEquals(0, lost(p, page, 7 * KB, 0));
         assertEquals(100, p.of(100, false, A).rows);
     }
 
