@@ -50,7 +50,7 @@ public final class PageSize {
     private int weight = LIGHT;
     /** A page was too long for a connection. Until then there is no limit. */
     private boolean limited;
-    /** What the last connections had carried that were lost. Some had little to carry: the one that had carried most shows what fits. */
+    /** What the last connections had carried that were lost. Some had little to carry: the best show what fits. */
     private final long[] carried = new long[8];
     private int next;
     private long since; // has come over the present one, in pages alone
@@ -81,10 +81,17 @@ public final class PageSize {
 
     /** So many chats of this weight fit, and where there is little room the last page once more: the word that it is there may have been lost. */
     private int fitting(int weight) {
-        long most = since;
+        long best = 0, second = 0;
         for (long bytes : carried) {
-            most = Math.max(most, bytes);
+            if (bytes > best) {
+                second = best;
+                best = bytes;
+            } else if (bytes > second) {
+                second = bytes;
+            }
         }
+        // The engine sometimes connects anew without a word, and then two of them were counted as one: the best had carried half of that at least.
+        final long most = Math.max(since, 20 * second >= 9 * best ? second : best);
         return limited ? (int) Math.max(1, Math.min(max, (most < ROOM_FOR_BOTH ? most / 2 : most * 2 / 3) / weight)) : max;
     }
 

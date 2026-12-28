@@ -190,6 +190,7 @@ private:
     void engineTellOnline();
     void engineSpare(int64_t now);
     bool engineHoldForPages(EngineSession &session);
+    void engineBeginAnew();
     void engineWakeHeld();
     void engineEndProxyCheck(uint64_t handle, int64_t time);
     bool engineChecksProxies();

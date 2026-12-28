@@ -733,6 +733,7 @@ void ConnectionsManager::engineSetOnline(bool online) {
 static const int32_t ENGINE_HOLD_BACK_MAX = 600;
 static const size_t ENGINE_CONNECTIONS_REMEMBERED = 8;
 static const int64_t ENGINE_NEXT_TO_NOTHING = 8 * 1024;
+static const int32_t ENGINE_BROUGHT_NOTHING = 3;
 
 static int64_t averageOf(const std::deque<int64_t> &carried) {
     return carried.empty() ? 0 : std::accumulate(carried.begin(), carried.end(), (int64_t) 0) / (int64_t) carried.size();
@@ -748,7 +749,15 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
             return request->engineRequestId == id && (request->requestFlags & RequestFlagNotHeldBack) != 0;
         });
         lastConnectionBytes = std::min<int64_t>(received, INT32_MAX) + (notHeldBack ? std::min<int64_t>(session.arrivingBytes, INT32_MAX) << 32 : 0);
+        if (session.brought) {
+            session.broughtNothing = 0;
+        } else if (received >= ENGINE_NEXT_TO_NOTHING && ++session.broughtNothing == ENGINE_BROUGHT_NOTHING && !proxyAddress.empty()) {
+            scheduleTask([&] {
+                engineBeginAnew();
+            });
+        }
     }
+    session.brought = false;
     if (proxyAddress.empty()) {
         return;
     }
@@ -943,6 +952,22 @@ void ConnectionsManager::engineWakeHeld() {
     }
     engine->heldSession = 0;
     heldTimer->stop();
+}
+
+// 3. The word that an answer is there may be lost in the silence, and the engine gives it once. Then the server sends that answer first over every new connection,
+// perhaps in one packet with all else that it has kept. Where that is longer than a connection carries, nothing ever comes again, and what has arrived already
+// cannot be cancelled. The server keeps nothing for a session that it does not know. So when three connections in a row have brought a good deal, and nothing whole,
+// the main session is given up for another, as after a start of the app, and what waits is asked for again (emulator run 52396260756: 46 chats, and no more).
+void ConnectionsManager::engineBeginAnew() {
+    auto main = std::find_if(engine->sessions.begin(), engine->sessions.end(), [](const auto &iter) { return iter.second.main; });
+    if (main == engine->sessions.end() || main->second.broughtNothing < ENGINE_BROUGHT_NOTHING || engine->paused || main->second.paused) {
+        return;
+    }
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine nothing whole over %d connections: another session", instanceNum, main->second.broughtNothing);
+    engine->heldSession = 0;
+    engineDestroyMainSessions();
+    getEngineSession(getDatacenterWithId(currentDatacenterId), ConnectionTypeGeneric); // the updates need one, though nothing may wait
+    processRequestQueue(0, 0);
 }
 
 // While tgnet sleeps, the home datacenter's main session stays connected (offline, the engine's long ping timing)
@@ -1334,6 +1359,7 @@ void ConnectionsManager::engineHeardFromServer(EngineSession &session) {
     if (session.main || (session.keyMaker && session.datacenterId == currentDatacenterId)) {
         engine->connectingSince = 0;
         engine->lastSignOfLife = session.heardAt = getCurrentTimeMonotonicMillis();
+        session.brought = true;
     }
 }
 
@@ -1764,10 +1790,13 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                 break;
             }
             engine->mainStateFlags = event.flags;
+            if (engine->heldSession == session.handle && networkAvailable) {
+                engine->mainStateFlags |= MTConnectionStateNetworkAvailable; // a session that sleeps says there is none; this one waits for a moment (engineHoldForPages)
+            }
             // In tgnet's sleep (a background account) tgnet keeps the state it had, as its suspended connections do;
             // engineSetPaused shows the latest on wake.
             if (!engine->paused) {
-                engineApplyConnectionState(event.flags);
+                engineApplyConnectionState((uint32_t) engine->mainStateFlags);
             }
             break;
         }

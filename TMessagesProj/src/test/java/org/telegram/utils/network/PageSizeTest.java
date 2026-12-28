@@ -69,6 +69,19 @@ public class PageSizeTest {
         assertEquals("nor one of long ago", 16, p.of(100, false, A).rows);
     }
 
+    /** Emulator run 52396260756: 24 KB, and the first loss was told as 46. The page of 24 that followed one of 12 came once, and never again. */
+    @Test public void twoThatWereCountedAsOne() {
+        PageSize p = chats();
+        assertEquals("nobody knows better yet", 47, lost(p, p.of(100, false, A), 46 * KB, 96_000 / 2));
+        assertEquals("both cannot be right", 24, lostNow(p, 24 * KB));
+        assertEquals(24, lostNow(p, 24 * KB));
+        PageSize q = chats();
+        lost(q, q.of(100, false, A), 100 * KB, 101 * KB);
+        assertEquals("this one had little to carry", 66, lostNow(q, 44 * KB));
+        assertEquals("they carry more or less", 59, lostNow(q, 90 * KB));
+        assertEquals(65, lostNow(q, 99 * KB));
+    }
+
     private static int lostNow(PageSize p, long bytes) {
         p.lost(bytes);
         return p.of(100, false, A).rows;
