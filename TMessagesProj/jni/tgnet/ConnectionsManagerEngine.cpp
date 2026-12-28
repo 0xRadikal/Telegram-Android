@@ -100,6 +100,9 @@ static bool isEngineTerminalError(const std::string &text) {
     return text.rfind("RESPONSE_UNPACK_FAILED", 0) == 0 || text.rfind("PROTOCOL_ERROR", 0) == 0;
 }
 
+// help.getNearestDc: the smallest question that gets an answer.
+static const uint32_t ENGINE_SMALLEST_QUESTION = 0x1fb33026;
+
 // Everything a session setup points into, alive until mt_session_create returns.
 struct EngineSetupStorage {
     std::deque<std::string> strings;
@@ -400,7 +403,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     engineFillEnvironment(storage.environment, storage.environmentStrings, &storage.params, cdn);
     setup.environment = &storage.environment;
     setup.time_difference = timeDifference;
-    setup.online = (uint8_t) engine->online;
+    setup.online = (uint8_t) (engine->online && !engine->sparing);
     setup.paused = (uint8_t) engineSessionSleeps(main);
     setup.keep_connected = (uint8_t) main;
     setup.idle_disconnect_after = main ? 0 : 60;
@@ -529,6 +532,10 @@ void ConnectionsManager::engineSendRequest(Request *request, EngineSession *sess
     if (!session->main) {
         value.flags |= MTRequestFlagWithoutUpdates;
     }
+    if (!proxyAddress.empty()) {
+        value.flags |= MTRequestFlagProgress; // for engineAnswerCutOff
+    }
+    request->heldBack = false;
     value.expected_response_size = engineDownloadSize(request);
     bool invokeAfter = (request->requestFlags & RequestFlagInvokeAfter) != 0;
     if (invokeAfter) {
@@ -662,6 +669,7 @@ void ConnectionsManager::engineApplyAddresses(uint32_t datacenterId) {
 }
 
 void ConnectionsManager::engineApplyProxy() {
+    engineForgetSilences();
     for (auto &iter : engine->sessions) {
         EngineSetupStorage storage;
         MTProxy proxy;
@@ -704,7 +712,103 @@ void ConnectionsManager::engineSetOnline(bool online) {
     }
     engine->online = online;
     for (auto &iter : engine->sessions) {
-        mt_session_set_online(EngineHost::getInstance()->engine(), iter.second.handle, (uint8_t) online);
+        mt_session_set_online(EngineHost::getInstance()->engine(), iter.second.handle, (uint8_t) (online && !engine->sparing));
+    }
+}
+
+// Proxy Lists, round 22 (REVIEW R251): through some proxies no connection lasts. In Iran the filter lets some forty packets of the client pass, and
+// then nothing. Two things then went on for ever, in Telegram without this change as well: nine connections a minute, a megabyte a minute.
+//
+// 1. An answer longer than what a connection carries never arrives, and the server sends it over every new connection again, before anything else
+// (messages.getAvailableEffects has 195 KB, a language pack 222). So when connections have ended in the middle of it three times, the request is held
+// back: for a minute, then for two, and so on up to ten, or until the proxy or the network is another one.
+static const int64_t ENGINE_LONG_ANSWER = 48 * 1024;
+static const int32_t ENGINE_ANSWERS_CUT_OFF = 3;
+static const int32_t ENGINE_HOLD_BACK_MAX = 600;
+
+void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
+    uint64_t id = session.arriving;
+    session.arriving = 0;
+    if (id == 0 || session.arrivingBytes < ENGINE_LONG_ANSWER || proxyAddress.empty()) {
+        return;
+    }
+    for (auto &runningRequest : runningRequests) {
+        Request *request = runningRequest.get();
+        if (request->engineRequestId != id) {
+            continue;
+        }
+        uint32_t baseType = request->connectionType & 0x0000ffff;
+        if (request->cancelled || (request->requestFlags & RequestFlagInvokeAfter) != 0 || baseType == ConnectionTypeDownload || baseType == ConnectionTypeUpload ||
+            ++request->answersCutOff < ENGINE_ANSWERS_CUT_OFF) {
+            return;
+        }
+        int32_t seconds = std::min(ENGINE_HOLD_BACK_MAX, 60 << std::min(request->timesHeldBack, 4));
+        if (LOGS_ENABLED) DEBUG_D("account%d: engine answer of %" PRId64 " KB to %s (token %d) does not fit into a connection: held back for %d s", instanceNum, session.arrivingBytes / 1024, typeid(*request->rawRequest).name(), request->requestToken, seconds);
+        engineCancelRequest(request);
+        request->answersCutOff = 0;
+        request->timesHeldBack++;
+        request->heldBack = true;
+        request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000) + seconds;
+        return;
+    }
+}
+
+// 2. The engine asks an online main session's connection every two seconds whether it is alive: that alone uses it up within a minute. So after two
+// silent ends in three minutes the sessions are offline ones to the engine, which it asks once a minute, and the main session is asked from here when
+// it has heard nothing for 19 s, as tgnet does it. While that question waits the engine is as quick to give a dead connection up as before.
+static const int64_t ENGINE_SILENCES_WITHIN = 180000;
+static const size_t ENGINE_SILENCES = 2;
+static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
+
+void ConnectionsManager::engineNoteSilence() {
+    int64_t now = getCurrentTimeMonotonicMillis();
+    std::vector<int64_t> &silences = engine->silences;
+    silences.erase(std::remove_if(silences.begin(), silences.end(), [now](int64_t at) { return now - at > ENGINE_SILENCES_WITHIN; }), silences.end());
+    silences.push_back(now);
+    if (engine->sparing || silences.size() < ENGINE_SILENCES || proxyAddress.empty()) {
+        return;
+    }
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine connections through this proxy do not last: fewer pings", instanceNum);
+    engine->sparing = true;
+    engine->lastSignOfLife = now;
+    for (auto &iter : engine->sessions) {
+        mt_session_set_online(EngineHost::getInstance()->engine(), iter.second.handle, 0);
+    }
+}
+
+// Another proxy, or another network: nothing learned about the last one holds.
+void ConnectionsManager::engineForgetSilences() {
+    engine->silences.clear();
+    if (engine->sparing) {
+        engine->sparing = false;
+        for (auto &iter : engine->sessions) {
+            mt_session_set_online(EngineHost::getInstance()->engine(), iter.second.handle, (uint8_t) engine->online);
+        }
+    }
+    for (auto &request : runningRequests) {
+        request->answersCutOff = 0;
+        request->timesHeldBack = 0;
+        if (request->heldBack) {
+            request->heldBack = false;
+            request->minStartTime = 0;
+        }
+    }
+}
+
+void ConnectionsManager::engineAskForSignOfLife(int64_t now) {
+    if (!engine->online || engine->paused || connectionState != ConnectionStateConnected || now - engine->lastSignOfLife < ENGINE_SIGN_OF_LIFE) {
+        return;
+    }
+    engine->lastSignOfLife = now;
+    for (auto &iter : engine->sessions) {
+        if (iter.second.main) {
+            EngineHost *host = EngineHost::getInstance();
+            MTRequest value{};
+            value.id = host->nextRequestId();
+            value.body = MTBytes{(const uint8_t *) &ENGINE_SMALLEST_QUESTION, sizeof(ENGINE_SMALLEST_QUESTION)};
+            mt_session_send(host->engine(), iter.second.handle, &value);
+            return;
+        }
     }
 }
 
@@ -747,6 +851,7 @@ void ConnectionsManager::engineApplyPause() {
 void ConnectionsManager::engineNetworkChanged(bool available, int32_t type) {
     engine->connectingSince = 0;
     if (type != currentNetworkType) {
+        engineForgetSilences();
         // Another network: the address that worked on the old one is only a guess.
         engine->workingAddresses.clear();
     }
@@ -906,8 +1011,6 @@ static const int64_t ENGINE_PROXY_CHECK_TIMEOUT = 10000;
 // A check ends when the proxy has refused it so often. Of 5,565 public proxies 957 did, and one of those answered at another
 // time (the callers ask a second time). One refusal may be the network's, which had just changed.
 static const int32_t ENGINE_PROXY_CHECK_REFUSALS = 2;
-// help.getNearestDc: a check's further questions are the smallest that get an answer.
-static const uint32_t ENGINE_PROXY_CHECK_QUESTION = 0x1fb33026;
 
 // Without the engine, too, it checks the proxies before the first key: tgnet's own connections check nothing then
 // (Datacenter::getProxyConnection), and where Telegram is blocked, a new installation gets no key without a proxy that works.
@@ -1037,7 +1140,7 @@ bool ConnectionsManager::engineProceedProxyChecks(int64_t now) {
             EngineHost *host = EngineHost::getInstance();
             MTRequest value{};
             value.id = host->nextRequestId();
-            value.body = MTBytes{(const uint8_t *) &ENGINE_PROXY_CHECK_QUESTION, sizeof(ENGINE_PROXY_CHECK_QUESTION)};
+            value.body = MTBytes{(const uint8_t *) &ENGINE_SMALLEST_QUESTION, sizeof(ENGINE_SMALLEST_QUESTION)};
             value.flags = MTRequestFlagWithoutUpdates;
             mt_session_send(host->engine(), iter.first, &value);
         }
@@ -1097,6 +1200,7 @@ void ConnectionsManager::engineApplyConnectionState(uint32_t flags) {
 void ConnectionsManager::engineHeardFromServer(EngineSession &session) {
     if (session.main || (session.keyMaker && session.datacenterId == currentDatacenterId)) {
         engine->connectingSince = 0;
+        engine->lastSignOfLife = getCurrentTimeMonotonicMillis();
     }
 }
 
@@ -1454,7 +1558,14 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (event.kind != MTEventKindFailed || event.code > 0) {
                 engineHeardFromServer(session);
             }
+            if (session.arriving == event.requestId && event.kind != MTEventKindAcknowledged) {
+                session.arriving = 0;
+            }
             onEngineRequestEvent(session, event);
+            break;
+        case MTEventKindProgress:
+            session.arriving = event.requestId;
+            session.arrivingBytes = (int64_t) event.value2;
             break;
         case MTEventKindUpdate: {
             engineHeardFromServer(session);
@@ -1646,6 +1757,12 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
         case MTEventKindTemporaryKeyBindFailed:
             engineDropPendingKey(engine, session.handle);
         case MTEventKindConnectionDropped:
+            if (event.kind == MTEventKindConnectionDropped) {
+                engineAnswerCutOff(session);
+                if (session.main && (event.text == "ping_timeout" || event.text == "read_timeout" || event.text == "request_timeout" || event.text == "probe_timeout")) {
+                    engineNoteSilence();
+                }
+            }
             if (LOGS_ENABLED) DEBUG_W("account%d: engine dc%u type 0x%x event %d code %d %s", instanceNum, session.datacenterId, session.connectionType, event.kind, event.code, event.text.c_str());
             break;
         default:

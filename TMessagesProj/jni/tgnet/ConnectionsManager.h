@@ -179,6 +179,10 @@ private:
     void engineFillEnvironment(MTEnvironment &environment, std::vector<std::string> &strings, NativeByteBuffer **params, bool cdn);
     void engineCheckProxy(ProxyCheckInfo *proxyCheckInfo);
     bool engineProceedProxyChecks(int64_t now);
+    void engineAnswerCutOff(EngineSession &session);
+    void engineNoteSilence();
+    void engineForgetSilences();
+    void engineAskForSignOfLife(int64_t now);
     void engineEndProxyCheck(uint64_t handle, int64_t time);
     bool engineChecksProxies();
     void engineKeepPermanentKey(Datacenter *datacenter, EngineEvent &event);
