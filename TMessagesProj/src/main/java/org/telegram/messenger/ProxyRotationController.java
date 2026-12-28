@@ -276,6 +276,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         isCurrentlyChecking = true;
         confirming = null; // its checks may be dropped when the round ends (R213)
         roundProxy = SharedConfig.currentProxy;
+        verdictCount = ProxyCheckScheduler.getInstance().resultCount(roundProxy); // what it said before this round is no verdict
         roundStartedAt = SystemClock.elapsedRealtime();
         roundOnAnswer = vainAt > heldAt && ProxyCheckScheduler.getInstance().lastAnswerAt() > vainAt;
         roundOn = ApplicationLoader.getAutodownloadNetworkType();
