@@ -178,6 +178,10 @@ struct EngineState {
     std::deque<int64_t> carried;
     // Pieces of files that are larger than need be do not arrive (engineAnswerCutOff)
     bool smallPieces = false;
+    // The main session that waits with its next connection (engineHoldForPages), since when, and since when it is decided what becomes of the page
+    uint64_t heldSession = 0;
+    int64_t heldSince = 0;
+    int64_t decidedAt = 0;
     int64_t lastSignOfLife = 0;
 };
 

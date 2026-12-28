@@ -187,6 +187,8 @@ private:
     void engineForgetSilences();
     void engineTellOnline();
     void engineSpare(int64_t now);
+    bool engineHoldForPages(EngineSession &session);
+    void engineWakeHeld();
     void engineEndProxyCheck(uint64_t handle, int64_t time);
     bool engineChecksProxies();
     void engineKeepPermanentKey(Datacenter *datacenter, EngineEvent &event);
@@ -269,6 +271,7 @@ private:
     std::vector<std::unique_ptr<ProxyCheckInfo>> proxyCheckQueue;
     std::vector<std::unique_ptr<ProxyCheckInfo>> proxyActiveChecks;
     Timer *proxyCheckTimer = nullptr; // runs while a check goes on after its first answer
+    Timer *heldTimer = nullptr; // runs while a session waits: engineHoldForPages
 
     pthread_t networkThread;
     pthread_mutex_t mutex;
