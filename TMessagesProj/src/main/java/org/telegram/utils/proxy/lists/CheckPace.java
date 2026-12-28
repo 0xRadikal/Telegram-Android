@@ -73,6 +73,9 @@ public final class CheckPace {
     private boolean notOurLoad;
     private long plainTakesMs;               // plain answers at the reduced pace, the slowest lately; 0: none yet
     private boolean slowly;                  // the last answer was not a quick one
+    /** Of the last answers, which were quick ones: a bit each, the last one lowest. */
+    private int lastOnes, quickOnes;
+    private static final int LAST_ONES = 8;
     /** The latest answers, {when, weight}: as far back as a check with room to spare may have started. */
     private final ArrayDeque<long[]> answers = new ArrayDeque<>();
 
@@ -91,6 +94,14 @@ public final class CheckPace {
     /** A quick answer, or a list that came quickly, has shown in the last {@link #TRUST_MS} what the link can carry. */
     public boolean isQuick(long now) {
         return now - quickAt < TRUST_MS;
+    }
+
+    /**
+     * And it goes on being quick: at least half of the last answers were. One quick answer on EDGE, beside checks that were silent for the link's sake,
+     * let fourteen run at once, and 9 of 100 working proxies were called dead for a while (REVIEW R252, emulator run 52376170702).
+     */
+    public boolean staysQuick(long now) {
+        return isQuick(now) && 2 * Integer.bitCount(quickOnes) >= lastOnes;
     }
 
     /** At a reduced pace, a plain check running for longer than this is not counted; Long.MAX_VALUE: every one is. */
@@ -115,6 +126,8 @@ public final class CheckPace {
             trialSince = NEVER;
             notOurLoad = false;
             slowly = took > QUICK_MS;
+            lastOnes = Math.min(LAST_ONES, lastOnes + 1);
+            quickOnes = (quickOnes << 1 | (slowly ? 0 : 1)) & (1 << LAST_ONES) - 1;
             if (!slowly) {
                 linkIsQuick(now);
                 return;
@@ -203,6 +216,7 @@ public final class CheckPace {
         notOurLoad = false;
         plainTakesMs = 0;
         slowly = false;
+        lastOnes = quickOnes = 0;
         answers.clear();
     }
 }
