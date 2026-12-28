@@ -11,7 +11,7 @@ leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 
 update (this version is installed over an older one, BASELINE_RUN_ID, in which none or a part of the chats had arrived),
 closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?),
 gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?),
-stuck (the same differenceTooLong where a connection carries 8 KB and ten chats weigh more, MOCK_WEIGHT=2: does the list ever come?).
+stuck (the same differenceTooLong where every connection is cut, CASES=cut16k: does the list ever come? MOCK_WEIGHT=2: chats twice as heavy).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -675,10 +675,10 @@ def scenario_gap(lc, engines, seconds):
 
 
 def scenario_stuck(lc, engines, seconds):
-    """All chats are there, and the app starts again after a long absence, where every connection carries less than a page of ten of them.
-    A page that cannot come has to be asked for smaller, and for that the app has to notice that connections are lost (REVIEW R249)."""
-    for e in engines:
-        name = 'stuck-' + e
+    """All chats are there, and the app starts again after a long absence, where every connection carries only so many bytes. The list is new
+    when two answers have come, the pinned chats and the first page: do they get through together, and what follows?"""
+    for net, e in [(n, e) for n in ([x for x in os.environ.get('CASES', '').split(',') if x] or ['cut16k']) for e in engines]:
+        name = f'stuck-{net}-{e}'
         proxy, prof = CASES['proxy']
         d.netlab('/profile', prof)
         d.netlab('/kill', {})
@@ -690,8 +690,8 @@ def scenario_stuck(lc, engines, seconds):
             time.sleep(1)
         time.sleep(3)
         d.shell(f'am force-stop {d.PKG}')
-        r = {'engine': e, 'had': stored()}
-        d.netlab('/profile', CASES['cut8k'][1])
+        r = {'net': net, 'engine': e, 'had': stored()}
+        d.netlab('/profile', CASES[net][1])
         d.netlab('/kill', {})
         n0 = api('/health')['calls']
         since = d.netlab('/log?since=0')['next'] - 1
@@ -699,7 +699,7 @@ def scenario_stuck(lc, engines, seconds):
         t1 = d.device_ms()
         d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
         course, end = [], time.time() + seconds
-        while time.time() < end:
+        while time.time() < end and not (course and min(n or 999 for _, n in course) < 200 and (course[-1][1] or 0) >= 400):
             time.sleep(5)
             n = stored().get('chats')
             if not course or course[-1][1] != n:
