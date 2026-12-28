@@ -230,7 +230,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private long longAnswerAt = NEVER;
     /** The network the last look was on: -1 none, else ApplicationLoader.getAutodownloadNetworkType(). */
     private int lookedOn = -1;
-    /** The checks that run: {started, the first sign since then that the network works, 0: none}, both elapsed (R193), {others at its start}. */
+    /** The checks that run: {started, the first answer of another proxy since then, 0: none}, both elapsed (R193), {others at its start}. */
     private final Map<String, long[]> runningSince = new HashMap<>();
     /** The proxies whose last check failed when an outage may have been to blame ({@link #mayHaveFailedInAnOutage}). */
     private final Set<String> maybeOutage = new HashSet<>();
@@ -440,7 +440,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (up) {
             if (!wasUp) {
                 upSince = now;
-                sawTheNetworkWork(); // it has data from Telegram: who goes on being silent is so for reasons of its own
             }
         } else if (!connectingToProxy()) {
             troubleSince = 0; // no network, or no proxy: that says nothing about the proxy in use
@@ -1264,7 +1263,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * A long check has its first answer seconds before it ends (REVIEW R250). So another proxy's failure that looked like an outage's, as
      * nobody had answered while it was silent, may turn out to be its own: somebody had, long enough before its end.
      */
-    private void hadSeenTheNetworkWork(long answeredAt) {
+    private void sawTheNetworkWork(long answeredAt) {
         for (Iterator<Map.Entry<String, long[]>> it = silentUntil.entrySet().iterator(); it.hasNext(); ) {
             final Map.Entry<String, long[]> e = it.next();
             final long[] silent = e.getValue();
@@ -1475,7 +1474,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             askForProof();
         }
         if (time != -1) {
-            hadSeenTheNetworkWork(end - CheckAnswer.furtherMs(answer));
+            sawTheNetworkWork(end - CheckAnswer.furtherMs(answer));
             onAnswer(id, infos, time);
         } else if (gone) {
             forget(id);
@@ -1849,17 +1848,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         lastAnswerAt = SystemClock.elapsedRealtime();
         workedFrom = lastAnswerAt - time - JUST_BEFORE_MS;
         failedInARow = 0;
-        sawTheNetworkWork();
-        looks = 0;
-        nextLookAt = 0;
-    }
-
-    private void sawTheNetworkWork() {
         for (long[] check : runningSince.values()) {
             if (check[1] == 0) {
-                check[1] = SystemClock.elapsedRealtime();
+                check[1] = lastAnswerAt;
             }
         }
+        looks = 0;
+        nextLookAt = 0;
     }
 
     /**

@@ -214,9 +214,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             return;
         }
         armed = true;
-        final int seconds = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout);
-        FileLog.d("proxy lists: connection to the proxy dropped; auto-switch after " + seconds + " s");
-        AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, seconds * 1000L);
+        // Not at once again after a look in vain: through a proxy that dies after its first answer Telegram is "connected" for a moment, on and on.
+        final long delayMs = Math.max(ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout) * 1000L, keptDelayMs);
+        FileLog.d("proxy lists: connection to the proxy dropped; auto-switch after " + delayMs / 1000 + " s");
+        AndroidUtilities.runOnUIThread(checkProxyAndSwitchRunnable, delayMs);
     }
 
     /** The proxy is down and no timer runs, though no change of the state may follow: it gets its timeout (R194). */
@@ -629,9 +630,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 }
                 return;
             }
-            // No answer in time: down if others answer now, or it is still not connected. A check that has not even begun is no
-            // silence: then only the connection tells.
-            failing = askedAgain && running > 0 || !connected();
+            // No answer, and no end of its check in time, or it has not even begun: that is no silence, only the connection tells.
+            failing = !connected();
         } else {
             failing = false; // no answer at all (the check could not run): nothing tells it is down
         }
@@ -740,11 +740,14 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (ApplicationLoader.mainInterfacePaused) {
             return false; // in the background "connecting" is no evidence (tgnet without the engine suspends there)
         }
-        if (!connectingToProxy() || !SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()) {
+        if (!SharedConfig.proxyRotationEnabled || !SharedConfig.isProxyEnabled()) {
             return false;
         }
         final long timeout = ROTATION_TIMEOUTS.get(SharedConfig.proxyRotationTimeout) * 1000L;
         keptDelayMs = keptDelayMs == 0 ? timeout : Math.min(KEPT_RECHECK_MAX_MS, keptDelayMs * 2);
+        if (!connectingToProxy()) {
+            return false; // connected, for a moment at least: arm() waits as long after the next drop
+        }
         FileLog.d("proxy lists: " + why + "; looked at again in " + keptDelayMs / 1000 + " s");
         lookAgain(keptDelayMs);
         return true;
@@ -914,6 +917,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 connectedAt = now;
             } else if (!isConnected && wasConnected && now - connectedAt >= HELD_MS) {
                 heldAt = now;
+                keptDelayMs = 0;
                 if (now - connectedAt >= UNSTABLE_OVER_MS) {
                     unstableSwitches = 0;
                 }
@@ -925,7 +929,6 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 }
                 arm();
             } else if (isConnected) {
-                keptDelayMs = 0;
                 if (keptRecheck) {
                     // The kept proxy connected: no later look. (A timeout after a drop keeps running, R112.)
                     AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
