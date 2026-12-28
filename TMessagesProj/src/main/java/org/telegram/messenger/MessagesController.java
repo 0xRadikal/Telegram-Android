@@ -10944,6 +10944,10 @@ public class MessagesController extends BaseController implements NotificationCe
             }
             getUserConfig().setPinnedDialogsLoaded(1, false);
             resetingDialogs = true;
+            if (SharedConfig.isProxyEnabled()) {
+                chatPages.cleanup(); // a page on its way belongs to the old list: behind the new first page, a small one, it would leave a gap
+                loadingDialogs.clear();
+            }
             TLRPC.TL_messages_getPinnedDialogs req = new TLRPC.TL_messages_getPinnedDialogs();
             getConnectionsManager().sendRequest(req, (response, error) -> {
                 if (response != null) {
@@ -11176,14 +11180,19 @@ public class MessagesController extends BaseController implements NotificationCe
                 dialogsEndReached.put(1, true);
                 serverDialogsEndReached.put(1, false);
 
-                int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(0);
-                long[] dialogsLoadOffset = getUserConfig().getDialogLoadOffsets(0);
-                if (totalDialogsLoadCount < 400 && dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId] != -1 && dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId] != Integer.MAX_VALUE) {
+                if (needsMoreDialogs(0)) {
                     loadDialogs(0, 0, 100, false);
                 }
                 getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
             });
         });
+    }
+
+    /** The first 400 chats are loaded one page after the other. Through a proxy it is seen on the list, too, whether they are there: a reset may have left the first page alone. */
+    private boolean needsMoreDialogs(int folderId) {
+        final long offsetId = getUserConfig().getDialogLoadOffsets(folderId)[UserConfig.i_dialogsLoadOffsetId];
+        return offsetId != -1 && offsetId != Integer.MAX_VALUE && (getUserConfig().getTotalDialogsCount(folderId) < 400
+                || folderId == 0 && SharedConfig.isProxyEnabled() && getDialogs(0).size() < 400);
     }
 
     private void migrateDialogs(int offset, int offsetDate, long offsetUser, long offsetChat, long offsetChannel, long accessPeer) {
@@ -11867,10 +11876,11 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                 }
-                int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(folderId);
-                long[] dialogsLoadOffset2 = getUserConfig().getDialogLoadOffsets(folderId);
-                if (!fromCache && !migrate && totalDialogsLoadCount < 400 && dialogsLoadOffset2[UserConfig.i_dialogsLoadOffsetId] != -1 && dialogsLoadOffset2[UserConfig.i_dialogsLoadOffsetId] != Integer.MAX_VALUE) {
-                    loadDialogs(folderId, 0, 100, false);
+                // Through a proxy the pages are small (ChatPages). If the app was closed before all had come, it goes on from where the stored ones end.
+                final boolean resume = loadType == DIALOGS_LOAD_TYPE_CACHE && folderId == 0 && SharedConfig.isProxyEnabled()
+                        && (getUserConfig().getTotalDialogsCount(0) < 400 || dialogsRes.dialogs.size() < count);
+                if ((!fromCache || resume) && !migrate && needsMoreDialogs(folderId)) {
+                    loadDialogs(folderId, resume ? -1 : 0, 100, resume);
                 }
                 getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
 

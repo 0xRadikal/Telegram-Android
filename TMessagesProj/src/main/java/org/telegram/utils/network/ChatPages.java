@@ -24,7 +24,7 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
 
     private final int account;
     private final PageSize size = new PageSize(100, 10, 5);
-    private volatile int session; // another one after a log out
+    private volatile int session; // another one after a log out, or with another list
     // UI thread: the connection, and how often it was lost.
     private boolean observing, connected;
     private int lost;
@@ -44,9 +44,10 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
         final String path = ApplicationLoader.getCurrentNetworkType() + " " + proxy.settings.getAddress() + ":" + proxy.settings.getPort();
         final int limit = size.of(count, path);
         final AtomicBoolean over = new AtomicBoolean();
+        final int asked = session;
         req.limit = limit;
         final int token = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
-            if (over.compareAndSet(false, true)) {
+            if (asked == session && over.compareAndSet(false, true)) {
                 if (response instanceof TLRPC.messages_Dialogs) {
                     final int rows = ((TLRPC.messages_Dialogs) response).dialogs.size();
                     AndroidUtilities.runOnUIThread(() -> size.arrived(rows, path)); // after what the connection has gone through until then
@@ -54,7 +55,6 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
                 onComplete.run(response, error);
             }
         });
-        final int asked = session;
         final long before = received();
         AndroidUtilities.runOnUIThread(new Runnable() {
             // Not only while connected: where every connection is cut in the middle of the page, nothing else gets through either, and
@@ -64,7 +64,8 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
 
             @Override
             public void run() {
-                if (over.get() || asked != session) return;
+                if (asked != session && over.compareAndSet(false, true)) ConnectionsManager.getInstance(account).cancelRequest(token, true);
+                if (over.get()) return;
                 look();
                 if (lostBefore < 0) lostBefore = lost;
                 if (ConnectionsManager.getInstance(account).getConnectionState() != ConnectionsManager.ConnectionStateWaitingForNetwork) waited += TICK_MS;
@@ -111,7 +112,7 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
         return bytes;
     }
 
-    /** After a log out: what was asked for is not asked for again. */
+    /** After a log out, or when the whole list begins anew: nobody wants the pages on their way any more, and nobody hears of them. */
     public void cleanup() {
         session++;
     }
