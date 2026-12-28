@@ -3,7 +3,8 @@
 
 mock-telegram (patch_server.py: the engine's own test server) speaks MTProto and asks this program for every API answer. Formats are
 those of the app's layer 236 (TLRPC.java, ApiScheme.cpp). What is not known here is answered with 400 MOCK, which the app takes.
-Control and record, JSON over HTTP on 127.0.0.1:9501: GET /calls?since=N, GET /health.
+Control and record, JSON over HTTP on 127.0.0.1:9501: GET /calls?since=N, GET /health, and GET /once?call=NAME&code=420&error=FLOOD_WAIT_20[&paged=1]
+or /once?call=TL_updates_getDifference&too_long=1: the next such call (paged: for chats that are not the first ones) gets that answer, once.
 Usage: api.py <out directory> [<number of chats>]        Standard library only."""
 import base64
 import gzip
@@ -125,6 +126,24 @@ class Mock(Exception):
     pass
 
 
+class Once(Exception):
+    """An error that was asked for (/once)."""
+
+
+once = []
+
+
+def take(name, paged=False):
+    """The answer that somebody has ordered for this call, or None."""
+    for o in once:
+        if o['call'] == name and (paged or not o.get('paged')):
+            once.remove(o)
+            if o.get('error'):
+                raise Once(int(o.get('code', 420)), o['error'])
+            return o
+    return None
+
+
 def answer(name, body):
     """(the answer or None for an error, what to note)"""
     p = [0]
@@ -143,6 +162,7 @@ def answer(name, body):
         peer = struct.unpack('<I', body[p[0]:p[0] + 4])[0]
         p[0] += {0x7f3b18ea: 4, 0x7da07ec9: 4, 0x35a95cb9: 12, 0xdde8a54c: 20, 0x27bcbbfc: 20}.get(peer, 4)
         limit = i32()
+        take(name, paged=offset_id != 0)
         if folder == 1:
             return C(0x2dfdd993) + I(0) + V([]) + V([]) + V([]) + V([]), {'folder': 1}
         r, n = dialogs(offset_date, offset_id, limit, bool(flags & 1))
@@ -158,6 +178,8 @@ def answer(name, body):
     if name == 'TL_updates_getState':
         return state(), None
     if name == 'TL_updates_getDifference':
+        if take(name):
+            return C(0x4afe8f6d) + I(100), {'too_long': True}
         return C(0x5d75a138) + I(int(time.time())) + I(1), None
     if name == 'TL_contacts_getContacts':
         return C(0xeae87e42) + V([]) + I(0) + V([]), None
@@ -213,6 +235,9 @@ def serve(s):
         except Mock:
             r, kind = I(400) + b'MOCK', 1
             rec['error'] = 'MOCK'
+        except Once as e:
+            r, kind = I(e.args[0]) + e.args[1].encode(), 1
+            rec['error'] = e.args[1]
         except Exception as e:  # noqa: BLE001 - the server must go on
             r, kind = I(500) + b'MOCK_FAILED', 1
             rec['error'] = type(e).__name__ + ': ' + str(e)[:120]
@@ -224,6 +249,8 @@ class Control(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         u = urllib.parse.urlsplit(self.path)
         q = urllib.parse.parse_qs(u.query)
+        if u.path == '/once':
+            once.append({k: v[0] for k, v in q.items()})
         with lock:
             body = calls[int(q.get('since', ['0'])[0]):] if u.path == '/calls' else {'ok': True, 'chats': CHATS, 'calls': len(calls)}
         b = json.dumps(body).encode()

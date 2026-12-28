@@ -9,7 +9,8 @@ dnsmenu (the DNS row of the proxy screen, its menu, a server of the user's own, 
 reset (Telegram throws the list of chats away and begins anew, as after a long absence: how many are there then?),
 leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds),
 update (this version is installed over an older one, BASELINE_RUN_ID, in which none or a part of the chats had arrived),
-closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?).
+closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?),
+gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -32,6 +33,7 @@ import drive as d  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 API = 'http://127.0.0.1:9501'
 MOCK = ['127.0.0.1', 9443]
+PINNED = [2, 57, 163, 412, 871]              # as in api.py
 # Addresses of TEST-NET-3: the lab leads them to the mock's doors.
 GOOD = ('203.0.113.11', 443, 'dd000102030405060708090a0b0c0d0e0f')
 TLS = ('203.0.113.12', 443, 'ee000102030405060708090a0b0c0d0e0f7777772e6d6963726f736f66742e636f6d')
@@ -102,8 +104,12 @@ def stored():
         c = sqlite3.connect(path)
         n = c.execute('select count(*) from dialogs').fetchone()[0]
         p = c.execute('select count(*) from dialogs where pinned > 0').fetchone()[0]
+        # The mock's chats are numbered by date: whichever is missing before the last one that is there, but for those pinned further down, is a hole.
+        there = {r[0] - 6000000000 for r in c.execute('select did from dialogs')}
+        plain = {i for i in there if 0 <= i < 100000 and i not in PINNED}
+        holes = [i for i in range(max(plain) + 1) if i not in there and i not in PINNED] if plain else []
         c.close()
-        return {'chats': n, 'pinned': p}
+        return {'chats': n, 'pinned': p, **({'holes': len(holes), 'from': holes[0], 'to': holes[-1]} if holes else {})}
     except sqlite3.Error as e:
         return {'error': str(e)}
     finally:
@@ -621,6 +627,47 @@ def scenario_closed(lc, engines, seconds):
             d.step('closed', ok=(r['then'].get('chats') or 0) >= 400, **r)
 
 
+def scenario_gap(lc, engines, seconds):
+    """The first load was interrupted; the app starts again after a long absence, and a page of the old list is still on its way when the
+    server has it throw that list away (getDifference: differenceTooLong). The page is answered last: FLOOD_WAIT, as real servers say."""
+    for e in engines:
+        name = 'gap-' + e
+        proxy, prof = CASES['edge']
+        d.netlab('/profile', prof)
+        d.netlab('/kill', {})
+        fresh(e, proxy, name)
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        end = time.time() + 90
+        while time.time() < end and sum(int(l.rsplit(' ', 1)[1]) for _, l in lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')) < 40:
+            time.sleep(0.5)
+        d.shell(f'am force-stop {d.PKG}')
+        r = {'engine': e, 'closed_with': stored()}
+        d.netlab('/profile', CASES['proxy'][1])
+        d.netlab('/kill', {})
+        n0 = api('/health')['calls']
+        api('/once?call=TL_updates_getDifference&code=420&error=FLOOD_WAIT_9')
+        api('/once?call=TL_updates_getDifference&too_long=1')
+        api('/once?call=TL_messages_getDialogs&code=420&error=FLOOD_WAIT_25&paged=1')
+        t1 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        time.sleep(1.5)
+        for _ in range(14):                                         # to the end of what is there: the next page is asked for
+            if any(c['call'] == 'TL_messages_getDialogs' and c.get('error') for c in api('/calls?since=%d' % n0)):
+                break
+            d.shell('input swipe %d %d %d %d 90' % (d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.8), d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.2)))
+            time.sleep(0.5)
+        time.sleep(seconds)
+        t = {}
+        for c in api('/calls?since=%d' % n0):
+            if c['call'] in ('TL_updates_getDifference', 'TL_messages_getDialogs', 'TL_messages_getPinnedDialogs') and c.get('folder') != 1:
+                t.setdefault('asked', []).append([round((c['t'] - t1) / 1000, 1), c['call'].split('_get')[1], c.get('offset_id'), c.get('rows'), c.get('error') or ('TOO_LONG' if c.get('too_long') else None)])
+        r.update(t)
+        r['then'] = stored()
+        d.screenshot(name)
+        d.step('gap', ok='holes' not in r['then'] and (r['then'].get('chats') or 0) >= 400, **r)
+
+
 def add_by_link(link, shot):
     """Opens the link of a list and presses the sheet's button; False if there was no sheet."""
     d.view(link)
@@ -825,6 +872,8 @@ def main():
             scenario_reset(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
         if 'closed' in d.SCENARIOS:
             scenario_closed(lc, engines, int(os.environ.get('SECONDS_EACH') or 200))
+        if 'gap' in d.SCENARIOS:
+            scenario_gap(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
         if 'update' in d.SCENARIOS:
             scenario_update(lc, engines, int(os.environ.get('SECONDS_EACH') or 420))
         if 'firstlist' in d.SCENARIOS:
