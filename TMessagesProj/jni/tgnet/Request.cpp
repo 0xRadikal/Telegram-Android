@@ -43,6 +43,9 @@ bool Request::respondsToMessageId(int64_t id) {
 }
 
 void Request::clear(bool time) {
+    if (messageId != 0 && (requestFlags & RequestFlagNotHeldBack) != 0) {
+        earlierMessageIds.push_back(messageId);
+    }
     messageId = 0;
     messageSeqNo = 0;
     connectionToken = 0;

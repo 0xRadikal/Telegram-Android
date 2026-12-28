@@ -389,6 +389,16 @@ public class CheckQueueTest {
         assertEquals("no more of them stop counting", 0, q.dispatch(5_400 + 3 * CheckQueue.HOLDS_UP_MS).size());
     }
 
+    @Test public void oneQuickAnswerAmongSlowOnesFreesNoPlace() { // REVIEW R252: run 52376170702, fourteen at once on EDGE
+        CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        ask(q, 0, 101);
+        q.dispatch(0);
+        q.finished("p0", 900, true);                                     // in 0.9 s
+        for (int i = 1; i < 4; i++) q.finished("p" + i, 4_000 + i, true); // and three in 4
+        assertEquals(4, q.dispatch(4_100).size());
+        assertEquals("four have been silent for long, and the link is not that quick", 0, q.dispatch(6_500).size());
+    }
+
     @Test public void whoWorkedTheLastTimeKeepsItsPlace() { // REVIEW R252: a phone falls back to GPRS a moment after a quick answer
         CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
         for (int i = 0; i < 40; i++) q.known("p" + i, true, false);
