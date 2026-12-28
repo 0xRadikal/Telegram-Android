@@ -87,6 +87,19 @@ public class PageSizeTest {
         assertFalse(p.canShrink(5));
     }
 
+    /** As the app has it: three at first, and the pinned ones beside them. A list that begins anew begins so again, whatever had come. */
+    @Test public void aNewList() {
+        PageSize p = new PageSize(100, 3, 1);
+        final int[] sizes = {3, 3, 6, 12, 24, 48, 96, 100};
+        for (int n : sizes) assertEquals(n, page(p));
+        p.restart();
+        for (int n : sizes) assertEquals(n, page(p));
+        p.late(3, A);
+        assertEquals(1, p.of(100, A));
+        p.restart();
+        assertEquals("what was too much for the last list may do for this one", 3, p.of(100, A));
+    }
+
     /** Another network, or another proxy: nothing learned holds, and what was asked for before says nothing. */
     @Test public void anotherPath() {
         PageSize p = chats();

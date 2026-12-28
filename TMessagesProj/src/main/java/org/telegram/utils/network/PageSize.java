@@ -8,10 +8,14 @@ package org.telegram.utils.network;
  * the server sends it first over every new connection, and tgnet's engine tells it only once that nobody wants the answer any more,
  * over a connection that is dead by then. (Emulator runs 51753643765 and 51715287273: in 320 s no chat at all, and all 400 in 102 s.)
  * <p>
- * So a page is no larger than what has come through since a connection was last lost: 10, 10, 20, 40, 80, 100. Whoever carried that
- * carries the next page as well, at the latest over a new connection. It begins with ten, as chats with long messages weigh twice as
- * much as others. (tools/rotation-sim/chats tries every limit from 6 to 80 KB.) What was learned holds for the network and the proxy it
- * was learned on, the path. A page that does not come all the same is asked for again, smaller.
+ * So a page is no larger than what has come through since a connection was last lost: 3, 3, 6, 12, 24, 48, 96, 100. Whoever carried that
+ * carries the next page as well, at the latest over a new connection. It begins with three: the pinned chats are asked for beside the first
+ * page, all at once, and both have to fit into one connection, or the server sends both again, for ever. Chats with long posts and link
+ * previews weigh two or three times as much as others: five and ten of those never came where a connection carries 16 KB (emulator runs
+ * 52230634311 and 52233222576). (tools/rotation-sim/chats tries every limit from 6 to 80 KB, with light and heavy ones.)
+ * <p>
+ * What was learned holds for the network and the proxy it was learned on, the path. A page that does not come all the same is asked for
+ * again, smaller.
  */
 public final class PageSize {
     /**
@@ -55,6 +59,12 @@ public final class PageSize {
     /** The connection was lost. */
     public synchronized void lost() {
         carried = 0;
+    }
+
+    /** The list begins anew, and the pinned chats are asked for beside its first page again: a small one. */
+    public synchronized void restart() {
+        start = first;
+        carried = proven = 0;
     }
 
     public boolean canShrink(int asked) {

@@ -23,7 +23,7 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
     private static final long TICK_MS = 500;
 
     private final int account;
-    private final PageSize size = new PageSize(100, 10, 5);
+    private final PageSize size = new PageSize(100, 3, 1);
     private volatile int session; // another one after a log out, or with another list
     // UI thread: the connection, and how often it was lost.
     private boolean observing, connected;
@@ -115,5 +115,6 @@ public final class ChatPages implements NotificationCenter.NotificationCenterDel
     /** After a log out, or when the whole list begins anew: nobody wants the pages on their way any more, and nobody hears of them. */
     public void cleanup() {
         session++;
+        size.restart();
     }
 }
