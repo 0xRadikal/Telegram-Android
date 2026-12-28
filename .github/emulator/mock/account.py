@@ -8,7 +8,8 @@ firstlist (the same, and the user opens the link of a list, list.txt: twelve pro
 dnsmenu (the DNS row of the proxy screen, its menu, a server of the user's own, and one that is silent),
 reset (Telegram throws the list of chats away and begins anew, as after a long absence: how many are there then?),
 leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds),
-update (this version is installed over an older one, BASELINE_RUN_ID, in which none or a part of the chats had arrived).
+update (this version is installed over an older one, BASELINE_RUN_ID, in which none or a part of the chats had arrived),
+closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -570,6 +571,56 @@ def scenario_reset(lc, engines, seconds):
         d.step('reset', engine=e, ok=bool(after) and (after[-1][1] or 0) >= 100, **r)
 
 
+def scenario_closed(lc, engines, seconds):
+    """The user closes the app while the first chats arrive, and opens it again. Nobody touches the screen then."""
+    def pages(since):
+        return [(t, int(l.rsplit(' ', 1)[1])) for t, l in lc.lines_since(since, r'loaded folderId 0 loadType 0 count \d+')]
+    for case in [x for x in os.environ.get('CASES', '').split(',') if x] or ['login', 'reset', 'direct']:
+        for e in engines:
+            name = f'closed-{case}-{e}'
+            proxy, prof = CASES['direct' if case == 'direct' else 'cut16k' if case == 'login' else 'edge']
+            slow = {**profile(name, direct_spec={'delay_ms': 250}, shared=EDGE)} if case == 'direct' else prof
+            d.netlab('/profile', CASES['proxy'][1] if case == 'reset' else slow)
+            d.netlab('/kill', {})
+            fresh(e, proxy, name)
+            t0 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            r = {'case': case, 'engine': e}
+            if case == 'reset':
+                end = time.time() + 60
+                while time.time() < end and sum(n for _, n in pages(t0)) < 400:
+                    time.sleep(1)
+                time.sleep(3)
+                r['had'] = stored()
+                d.netlab('/profile', slow)
+                d.netlab('/kill', {})
+                t0 = reset_dialogs(name)
+                r['reset'] = t0 is not None
+                if t0 is None:
+                    d.step('closed', ok=False, **r)
+                    continue
+                end = time.time() + 60
+                while time.time() < end and (stored().get('chats') or 0) > 200:   # its first page has a line of its own in the log
+                    time.sleep(0.5)
+            else:
+                end = time.time() + 90
+                while time.time() < end and not pages(t0):
+                    time.sleep(0.4)
+                time.sleep(4)
+            d.shell(f'am force-stop {d.PKG}')
+            r['closed_with'] = stored()
+            t1 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            end = time.time() + seconds
+            while time.time() < end and sum(n for _, n in pages(t1)) + (r['closed_with'].get('chats') or 0) < 400:
+                time.sleep(2)
+            got = pages(t1)
+            r['pages'] = [(round((t - t1) / 1000, 1), n) for t, n in got][:40]
+            r['then'] = stored()
+            d.screenshot(name)
+            d.step('closed', ok=(r['then'].get('chats') or 0) >= 400, **r)
+
+
 def add_by_link(link, shot):
     """Opens the link of a list and presses the sheet's button; False if there was no sheet."""
     d.view(link)
@@ -772,6 +823,8 @@ def main():
             scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
         if 'reset' in d.SCENARIOS:
             scenario_reset(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
+        if 'closed' in d.SCENARIOS:
+            scenario_closed(lc, engines, int(os.environ.get('SECONDS_EACH') or 200))
         if 'update' in d.SCENARIOS:
             scenario_update(lc, engines, int(os.environ.get('SECONDS_EACH') or 420))
         if 'firstlist' in d.SCENARIOS:
