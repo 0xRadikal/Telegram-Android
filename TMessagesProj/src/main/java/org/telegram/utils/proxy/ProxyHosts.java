@@ -64,8 +64,6 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
     /** The time a check has: a little more than tgnet's own 10 s, so that an answer in the last moment counts here as well. */
     private static final long CHECK_MS = 10_500;
-    /** An address that has answered goes on with the check's further questions: tgnet asks for 4 s, and waits 10 s at most when it falls silent. */
-    private static final long FURTHER_MS = 14_000;
     private static final int CONNECT_MS = 2_000, READ_MS = 2_500;
     /**
      * A question that has waited for so long may have been asked in an outage, and be lost: whoever comes now asks again. (A check that
@@ -394,7 +392,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
         void begin(long nextMs) {
             final boolean fresh = fresh(host);
-            race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, FURTHER_MS + watchMs, SystemClock.elapsedRealtime());
+            race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, CheckAnswer.FURTHER_MS + watchMs, SystemClock.elapsedRealtime());
             checks.add(this);
             if (!fresh) {
                 askDns();

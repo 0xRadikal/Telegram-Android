@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.utils.proxy.lists.CheckAnswer;
 import org.telegram.utils.proxy.lists.CheckQueue;
 import org.telegram.utils.proxy.lists.Limits;
 import org.telegram.utils.proxy.lists.ListsState;
@@ -69,11 +70,6 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // reports "connecting"); the same rules hold.
     private static final long CHECK_MS = 10_000;        // the engine's own check timeout
     private static final long VERDICT_WAIT_MS = 12_000; // a little more than that
-    /**
-     * A silent proxy's check ends by itself, after those 10 s. One that runs for longer has been answered, and goes on with its further
-     * questions (REVIEW R250): for 4 s, and 10 s more if the connection falls silent among them.
-     */
-    private static final long FURTHER_MS = 14_000;
     /**
      * The second check of a proxy that may have failed in an outage (R193) runs while others answer: if the proxy works,
      * it answers about as soon as they do. After four times the best one's time, or its own when it last worked, and at
@@ -307,7 +303,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
             return;
         }
-        if (breakingRound && connected()) {
+        if (breakingRound && (connected() || ProxyCheckScheduler.getInstance().latestLatency(roundProxy, CheckQueue.FRESH_MS) > 0)) {
             startFailoverBatch(); // it works, and what is wrong with it is known: only the others have something to say
             return;
         }
@@ -445,10 +441,13 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         return new ArrayList<>(Collections.singletonList(few));
     }
 
-    /** Not known to be no better than a proxy whose connection breaks off, or dead. */
+    /**
+     * Not known to be no better than a proxy whose connection breaks off, or dead. One that Telegram's connection kept dropping
+     * through may be better: the network may have been to blame.
+     */
     private static boolean mayLast(SharedConfig.ProxyInfo info) {
         final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
-        return !scheduler.isDropping(info) && !scheduler.failedLately(info, DEAD_MS);
+        return !scheduler.breaksOff(info) && !scheduler.failedLately(info, DEAD_MS);
     }
 
     private static boolean someoneMayLast() {
@@ -537,7 +536,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             if (answeredInRound(info) > 0 && !scheduler.isDropping(info) || pending && !silent) {
                 return;
             }
-            if (!pending && SharedConfig.proxyList.contains(info) && scheduler.latestLatency(info, CheckQueue.FRESH_MS) > 0) {
+            if (!pending && notAskedYet(info) && SharedConfig.proxyList.contains(info)) {
                 others.add(info);
             }
         }
@@ -546,15 +545,31 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         }
     }
 
+    /** Its good result is from before this round, and it could be what the round looks for. */
+    private boolean notAskedYet(SharedConfig.ProxyInfo info) {
+        return answeredInRound(info) <= 0 && ProxyCheckScheduler.getInstance().latestLatency(info, CheckQueue.FRESH_MS) > 0 && (!breakingRound || mayLast(info));
+    }
+
     /** The candidate's latency, if its latest result is an answer it gave in this round; a later failure rules it out. */
     private long answeredInRound(SharedConfig.ProxyInfo info) {
         return ProxyCheckScheduler.getInstance().latestLatency(info, SystemClock.elapsedRealtime() - roundStartedAt + 1);
     }
 
-    /** Its connection has been seen to last in this round, or this round does not ask for that: whoever answers is better than a dead one. */
+    /** Its connection has not broken off in this round's long check, or this round does not ask for that: whoever answers is better than a dead one. */
     private boolean isGoodEnough(SharedConfig.ProxyInfo info) {
-        return !unstableRound && !breakingRound || currentIsDead()
-                || ProxyCheckScheduler.getInstance().lasts(info, SystemClock.elapsedRealtime() - roundStartedAt + 1);
+        return !unstableRound && !breakingRound || currentIsDead() || heldInRound(info) && !ProxyCheckScheduler.getInstance().isDropping(info);
+    }
+
+    private boolean heldInRound(SharedConfig.ProxyInfo info) {
+        return ProxyCheckScheduler.getInstance().passedLongCheck(info, SystemClock.elapsedRealtime() - roundStartedAt + 1);
+    }
+
+    /**
+     * Who drops Telegram's connection, too, and has been seen in this round to be better than the proxy in use all the same: that
+     * one breaks off in every long check.
+     */
+    private boolean isLessBad(SharedConfig.ProxyInfo info) {
+        return breakingRound && heldInRound(info) && !ProxyCheckScheduler.getInstance().breaksOff(info);
     }
 
     /** One whose connection keeps dropping does not count: it is taken only if nobody else answers. */
@@ -600,7 +615,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             // check, it may wait for a place (REVIEW R217: a working proxy was left 12 s after it had been asked for, and 3 s after
             // its check had begun).
             final long running = scheduler.runningFor(roundProxy);
-            final long most = running > Math.min(verdictWaitMs, CHECK_MS + 500) ? verdictWaitMs + FURTHER_MS : verdictWaitMs; // then it has answered
+            final long most = running > Math.min(verdictWaitMs, CHECK_MS + 500) ? verdictWaitMs + CheckAnswer.FURTHER_MS : verdictWaitMs; // a silent one's ends by itself, after 10 s: this one has answered
             final long left = Math.max(verdictWaitMs - (now - askedAt), running > 0 ? most - running : 0);
             if (left > 0) {
                 AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
@@ -647,7 +662,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
             final long ms = answeredInRound(info);
             if (ms > 0 && scheduler.isDropping(info)) {
-                if (ms < droppingPing) {
+                final boolean breaks = scheduler.breaksOff(info), itBreaks = dropping != null && scheduler.breaksOff(dropping);
+                if (dropping == null || breaks == itBreaks && ms < droppingPing || !breaks && itBreaks) {
                     dropping = info;
                     droppingPing = ms;
                 }
@@ -657,11 +673,12 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             } else if (ms > 0 && ms < bestPing) {
                 best = info;
                 bestPing = ms;
-            } else if (ms <= 0 && scheduler.latestLatency(info, CheckQueue.FRESH_MS) > 0) {
+            } else if (notAskedYet(info)) {
                 notAsked = true;
             }
         }
-        if (best == null && dropping != null && !waiting && !notAsked && (currentIsDead() || !unstableRound && !breakingRound)) {
+        // From a dead one to the first that works: the search for one that lasts goes on from there (GO_ON_MS).
+        if (best == null && dropping != null && (currentIsDead() || !waiting && !notAsked && !unstableRound && (!breakingRound || isLessBad(dropping)))) {
             best = dropping;
             bestPing = droppingPing;
         }
