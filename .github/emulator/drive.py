@@ -6320,13 +6320,17 @@ def scenario_changes(state, lc):
                 b['typed'] = any(x['cls'].endswith('EditText') and x['text'].strip() == port for x in nodes)
                 screenshot('ch-3-form')
                 save = find(nodes, 'Save', exact=True)
-                end = time.time() + 40
-                while time.time() < end and not lc.lines_since(t_add, r'check %s started.*second try' % old):
-                    time.sleep(0.3)
-                started = lc.lines_since(t_add, r'check %s started.*second try' % old)
-                b['second_try_runs'] = bool(started) and not lc.lines_since(t_add, r'check %s failed again' % old)
                 if save is not None:
-                    t_save = tap_timed(save)
+                    # On the device: a second try takes only 5 s now (R252), and from here the line was seen after 6 (run 52366460014).
+                    x, y = (save['b'][0] + save['b'][2]) // 2, (save['b'][1] + save['b'][3]) // 2
+                    if not lc.lines_since(t_add, r'check %s started.*second try' % old):
+                        shell("timeout 40 logcat -T 1 -m 1 -e 'check %s started.*second try' > /dev/null; input tap %d %d" % (old, x, y), timeout=60)
+                    else:
+                        tap_timed(save)
+                    t_save = device_ms()
+                    time.sleep(1)
+                    started = lc.lines_since(t_add, r'check %s started.*second try' % old)
+                    b['second_try_runs'] = bool(started) and not [e for e in lc.lines_since(t_add, r'check %s failed again' % old) if e[0] <= t_save]
                     b['saved_after_s'] = round((t_save - started[0][0]) / 1000, 1) if started else None
                     time.sleep(1.5)
                     b['at_once'] = wait_row_status(title2, ('Available',), 9)
