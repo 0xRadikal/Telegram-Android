@@ -347,10 +347,9 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
      * @param slowLink the link carries few checks at once: the next address waits longer for its turn
      * @param questions so many have to be answered at one address; the delegate gets a {@link CheckAnswer}
      * @param timeoutMs how long the first answer of an address may take; 0: as long as the native client waits
-     * @param watchMs so long the connection has to last, from the first answer on
      */
-    public void check(int account, ProxySettings settings, boolean slowLink, int questions, int timeoutMs, int watchMs, CheckDelegate delegate) {
-        new Check(account, settings, questions, timeoutMs, watchMs, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
+    public void check(int account, ProxySettings settings, boolean slowLink, int questions, int timeoutMs, CheckDelegate delegate) {
+        new Check(account, settings, questions, timeoutMs, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
     }
 
     /** Those that run. */
@@ -359,7 +358,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private final class Check {
         final int account;
         final ProxySettings settings;
-        final int questions, timeoutMs, watchMs;
+        final int questions, timeoutMs;
         final CheckDelegate delegate;
         final String host;
         final int network = network();
@@ -370,12 +369,11 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         AddressRace race;
         boolean over, askingAgain;
 
-        Check(int account, ProxySettings settings, int questions, int timeoutMs, int watchMs, CheckDelegate delegate) {
+        Check(int account, ProxySettings settings, int questions, int timeoutMs, CheckDelegate delegate) {
             this.account = account;
             this.settings = settings;
             this.questions = questions;
             this.timeoutMs = timeoutMs;
-            this.watchMs = watchMs;
             this.delegate = delegate;
             this.host = settings.getAddress();
         }
@@ -388,7 +386,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
         void begin(long nextMs) {
             final boolean fresh = fresh(host);
-            race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, CheckAnswer.FURTHER_MS + watchMs, SystemClock.elapsedRealtime());
+            race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, CheckAnswer.FURTHER_MS, SystemClock.elapsedRealtime());
             checks.add(this);
             if (!fresh) {
                 askDns();
@@ -429,7 +427,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             final long now = SystemClock.elapsedRealtime();
             for (String ip : race.start(now)) {
                 startedAt.put(ip, now);
-                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, (int) (timeoutMs > 0 ? Math.min(timeoutMs, race.leftMs(now)) : race.leftMs(now)), watchMs, time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
+                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, (int) (timeoutMs > 0 ? Math.min(timeoutMs, race.leftMs(now)) : race.leftMs(now)), time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
             }
             if (race.isLost(now)) {
                 end(brokeOff, now);
@@ -661,7 +659,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
         }
         looking = true;
-        check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, CheckAnswer.QUESTIONS, 0, 0, (time, beganAt) -> {
+        check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, CheckAnswer.QUESTIONS, 0, (time, beganAt) -> {
             looking = false;
             if (!host.equals(usedHost)) {
                 onConnectionState();
