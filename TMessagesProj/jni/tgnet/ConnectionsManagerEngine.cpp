@@ -808,22 +808,20 @@ bool ConnectionsManager::engineRefusePiece(Request *request) {
     return true;
 }
 
-// 2. The engine asks an online main session's connection every two seconds whether it is alive: that alone uses it up within a minute. So after two
-// silent ends in three minutes the sessions are offline ones to the engine, which it asks once a minute, and the main session is asked from here when
-// it has heard nothing for 19 s, as tgnet does it. But not while answers are waited for: an online session's dead connection is given up after 5 s,
-// an offline one's after 7, and where every connection ends like that, all that is loading takes so much longer. That is not for connections that carry
-// little: the receipts of what has come go with those questions, are lost in the silence, and the server sends the same again. Where that alone fills a
-// connection nothing else ever comes (24 KB, in the lab). An offline session keeps them for the first packet of the next connection.
+// 2. The engine asks an online main session's connection every two seconds whether it is alive: that alone uses it up within a minute. And with those
+// questions go the receipts of what has come; what goes into the silence is lost, and the server sends the same again over the next connection, where it
+// may leave no room for anything else. So after two silent ends in three minutes the sessions are offline ones to the engine. It asks those once a
+// minute, and keeps the receipts for the first packet of the next connection. Then the main session is asked from here when it has heard nothing for
+// 19 s, as tgnet does it. And while requests wait, a silence is noticed from here, sooner than the engine would (7 s), and it connects anew.
 static const int64_t ENGINE_SILENCES_WITHIN = 180000;
 static const size_t ENGINE_SILENCES = 2;
 static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
-static const int64_t ENGINE_WAITS = 2000;
-static const int64_t ENGINE_CARRIES_ENOUGH = 48 * 1024;
+static const int64_t ENGINE_SILENT_FOR = 4000;
 
 void ConnectionsManager::engineTellOnline() {
     for (auto &iter : engine->sessions) {
         EngineSession &session = iter.second;
-        bool online = engine->online && (!engine->sparing || session.waits || session.keyMaker);
+        bool online = engine->online && (!engine->sparing || session.keyMaker);
         if (session.online != online) {
             session.online = online;
             mt_session_set_online(EngineHost::getInstance()->engine(), session.handle, (uint8_t) online);
@@ -864,25 +862,34 @@ void ConnectionsManager::engineForgetSilences() {
 
 void ConnectionsManager::engineSpare(int64_t now) {
     auto main = std::find_if(engine->sessions.begin(), engine->sessions.end(), [](const auto &iter) { return iter.second.main; });
-    if (main == engine->sessions.end()) {
+    if (main == engine->sessions.end() || !engine->online || engine->paused || main->second.paused || connectionState != ConnectionStateConnected) {
         return;
     }
     EngineSession &session = main->second;
+    MTEngine *mtEngine = EngineHost::getInstance()->engine();
     bool waits = std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
         return request->engineRequestId != 0 && request->engineSession == session.handle;
     });
     session.waitsSince = !waits ? 0 : session.waitsSince == 0 ? now : session.waitsSince;
-    session.waits = waits && now - session.waitsSince >= ENGINE_WAITS && averageOf(engine->carried) >= ENGINE_CARRIES_ENOUGH;
-    engineTellOnline();
-    if (waits || !engine->online || engine->paused || connectionState != ConnectionStateConnected || now - engine->lastSignOfLife < ENGINE_SIGN_OF_LIFE) {
-        return;
+    if (waits) {
+        // As long as the engine gives an online session on a link with this ping. Longer if new connections bring next to nothing either: the server may be slow.
+        int64_t silentFor = std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500) << std::min(session.connectedInVain, 2);
+        if (now - std::max(session.heardAt, session.waitsSince) >= silentFor) {
+            if (LOGS_ENABLED) DEBUG_D("account%d: engine connection is silent for %" PRId64 " ms, and requests wait: a new one", instanceNum, now - std::max(session.heardAt, session.waitsSince));
+            session.heardAt = now;
+            session.connectedInVain = session.received < ENGINE_NEXT_TO_NOTHING ? session.connectedInVain + 1 : 0;
+            mt_session_set_paused(mtEngine, session.handle, 1); // closes it, and sends nothing
+            mt_session_set_paused(mtEngine, session.handle, 0);
+            engineNoteSilence();
+            engineAnswerCutOff(session);
+        }
+    } else if (now - engine->lastSignOfLife >= ENGINE_SIGN_OF_LIFE) {
+        engine->lastSignOfLife = now;
+        MTRequest value{};
+        value.id = EngineHost::getInstance()->nextRequestId();
+        value.body = MTBytes{(const uint8_t *) &ENGINE_SMALLEST_QUESTION, sizeof(ENGINE_SMALLEST_QUESTION)};
+        mt_session_send(mtEngine, session.handle, &value);
     }
-    engine->lastSignOfLife = now;
-    EngineHost *host = EngineHost::getInstance();
-    MTRequest value{};
-    value.id = host->nextRequestId();
-    value.body = MTBytes{(const uint8_t *) &ENGINE_SMALLEST_QUESTION, sizeof(ENGINE_SMALLEST_QUESTION)};
-    mt_session_send(host->engine(), session.handle, &value);
 }
 
 // While tgnet sleeps, the home datacenter's main session stays connected (offline, the engine's long ping timing)
@@ -1273,7 +1280,7 @@ void ConnectionsManager::engineApplyConnectionState(uint32_t flags) {
 void ConnectionsManager::engineHeardFromServer(EngineSession &session) {
     if (session.main || (session.keyMaker && session.datacenterId == currentDatacenterId)) {
         engine->connectingSince = 0;
-        engine->lastSignOfLife = getCurrentTimeMonotonicMillis();
+        engine->lastSignOfLife = session.heardAt = getCurrentTimeMonotonicMillis();
     }
 }
 
@@ -1639,11 +1646,15 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (session.arriving == event.requestId && event.kind != MTEventKindAcknowledged) {
                 session.arriving = 0;
             }
+            if (event.kind == MTEventKindCompleted) {
+                session.connectedInVain = 0;
+            }
             onEngineRequestEvent(session, event);
             break;
         case MTEventKindProgress:
             session.arriving = event.requestId;
             session.arrivingBytes = (int64_t) event.value2;
+            session.heardAt = getCurrentTimeMonotonicMillis();
             break;
         case MTEventKindUpdate: {
             engineHeardFromServer(session);
@@ -1717,6 +1728,9 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             break;
         case MTEventKindNetworkUsage:
             session.received += (int64_t) event.integer1;
+            if (event.integer1 > 0) {
+                session.heardAt = getCurrentTimeMonotonicMillis();
+            }
             if (delegate != nullptr) {
                 if (event.integer2 > 0) {
                     delegate->onBytesSent((int32_t) event.integer2, currentNetworkType, instanceNum);
