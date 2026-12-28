@@ -28,7 +28,7 @@ public final class PageSize {
     static final long TOLD_FROM = 32 * 1024;
     /**
      * So many connections, and the page would have fitted into each: but not beside what comes with it every time. Where a connection carries
-     * more than this, there is room for both, and it only waits for its turn.
+     * more than this, there is most likely room for both, and it only waits for its turn: there it takes four times as many.
      */
     static final int CROWDED = 3;
     static final long ROOM_FOR_BOTH = 48 * 1024;
@@ -117,7 +117,7 @@ public final class PageSize {
         page.lost++;
         if (cut > 0) {
             weight = (int) Math.max(LIGHT, Math.min(HEAVIEST, cut / page.rows));
-            if (cut <= bytes && (bytes >= ROOM_FOR_BOTH || ++page.cut < CROWDED)) {
+            if (cut <= bytes && ++page.cut < (bytes >= ROOM_FOR_BOTH ? 4 * CROWDED : CROWDED)) {
                 return false;
             }
             if (cut <= bytes) {
