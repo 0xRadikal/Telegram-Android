@@ -100,6 +100,9 @@ struct EngineSession {
     std::vector<MTSaltEntry> salts;
     // The address list the session was given ("host:port"), for AddressResult's index.
     std::vector<std::string> addresses;
+    // The long answer that is arriving (MTEventKindProgress): the engine's request id, and its bytes in all
+    uint64_t arriving = 0;
+    int64_t arrivingBytes = 0;
 };
 
 // A proxy check: a short-lived session through the proxy that sends one help.getConfig, and then the check's further questions.
@@ -157,6 +160,11 @@ struct EngineState {
     int64_t mainStateFlags = -1;
     // When an update last woke tgnet from its sleep (monotonic ms), engineSessionSleeps.
     int64_t lastUpdateWake = 0;
+    // When connections of the main session fell silent lately, and whether the packets are therefore used sparingly (engineNoteSilence);
+    // when the main session last heard from the server or asked for a sign of life (all monotonic ms)
+    std::vector<int64_t> silences;
+    bool sparing = false;
+    int64_t lastSignOfLife = 0;
 };
 
 #endif

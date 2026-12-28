@@ -208,6 +208,9 @@ void ConnectionsManager::select() {
     if (engine != nullptr && !engine->proxyChecks.empty()) {
         engineCheckProxyTimeouts();
     }
+    if (engineMode && engine->sparing) {
+        engineAskForSignOfLife(getCurrentTimeMonotonicMillis());
+    }
     int eventsCount = epoll_wait(epolFd, epollEvents, 128, callEvents(getCurrentTimeMonotonicMillis()));
     checkPendingTasks();
     int64_t now = getCurrentTimeMonotonicMillis();

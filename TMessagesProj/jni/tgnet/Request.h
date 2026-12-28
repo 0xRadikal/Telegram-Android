@@ -53,6 +53,10 @@ public:
     int32_t startTime = 0;
     int64_t startTimeMillis = 0;
     int32_t minStartTime = 0;
+    // With the engine: how often a connection ended in the middle of this request's answer, and what became of that (engineAnswerCutOff)
+    int32_t answersCutOff = 0;
+    int32_t timesHeldBack = 0;
+    bool heldBack = false;
     int32_t lastResendTime = 0;
     bool isResending = false;
     int32_t instanceNum = 0;
