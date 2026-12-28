@@ -22,6 +22,7 @@ import urllib.parse
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'out'
 CHATS = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
+WEIGHT = int(os.environ.get('MOCK_WEIGHT') or 1)     # 2: long last messages, a chat weighs about 960 bytes packed instead of 480
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = json.load(open(os.path.join(HERE, 'names.json')))
 SELF_ID = 5000000001
@@ -78,7 +79,7 @@ rnd = random.Random(236)
 chats = []
 for i in range(CHATS):
     chats.append({'i': i, 'uid': 6000000000 + i, 'name': 'Chat %04d' % i, 'date': START - 60 - i * 1800, 'msg': 2000000 - i * 3, 'pinned': i in PINNED,
-                  'text': ' '.join(rnd.choice(WORDS) for _ in range(rnd.randint(3, 25))) + ' ' + base64.b64encode(rnd.randbytes(rnd.randint(20, 260))).decode(),
+                  'text': ' '.join(rnd.choice(WORDS) for _ in range(rnd.randint(3, 25))) + ' ' + base64.b64encode(rnd.randbytes(rnd.randint(20, 260) + 480 * (WEIGHT - 1))).decode(),
                   'thumb': rnd.randbytes(rnd.randint(180, 320)), 'unread': rnd.choice([0, 0, 0, 1, 4])})
 
 

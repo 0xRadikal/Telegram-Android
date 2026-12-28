@@ -10,7 +10,8 @@ reset (Telegram throws the list of chats away and begins anew, as after a long a
 leaves (auto-switch is on; the proxy in use is the fastest, and lets through 16 KB of every connection, or drops it after a few seconds),
 update (this version is installed over an older one, BASELINE_RUN_ID, in which none or a part of the chats had arrived),
 closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?),
-gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?).
+gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?),
+stuck (the same differenceTooLong where a connection carries 8 KB and ten chats weigh more, MOCK_WEIGHT=2: does the list ever come?).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -71,6 +72,7 @@ CASES = {
     'edge_dies': (GOOD, profile('edge_dies', {'delay_ms': 250, 'die_after_s': [5, 15]}, shared=EDGE)),
     'cut40k': (GOOD, profile('cut40k', {'delay_ms': 80, 'stop_down': {'bytes': 40000, 'how': 'silent'}})),
     'cut24k': (GOOD, profile('cut24k', {'delay_ms': 80, 'stop_down': {'bytes': 24000, 'how': 'silent'}})),
+    'cut8k': (GOOD, profile('cut8k', {'delay_ms': 80, 'stop_down': {'bytes': 8000, 'how': 'silent'}})),
     'cut16k': (GOOD, profile('cut16k', {'delay_ms': 80, 'stop_down': {'bytes': 16000, 'how': 'silent'}})),
     'flap': (GOOD, profile('flap', {'delay_ms': 80}, flap={'up_s': 12, 'down_s': 6})),
     'silent': (GOOD, profile('silent', {'action': 'blackhole'})),
@@ -672,6 +674,49 @@ def scenario_gap(lc, engines, seconds):
         d.step('gap', ok='holes' not in r['then'] and (r['then'].get('chats') or 0) >= 400, **r)
 
 
+def scenario_stuck(lc, engines, seconds):
+    """All chats are there, and the app starts again after a long absence, where every connection carries less than a page of ten of them.
+    A page that cannot come has to be asked for smaller, and for that the app has to notice that connections are lost (REVIEW R249)."""
+    for e in engines:
+        name = 'stuck-' + e
+        proxy, prof = CASES['proxy']
+        d.netlab('/profile', prof)
+        d.netlab('/kill', {})
+        fresh(e, proxy, name)
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        end = time.time() + 90
+        while time.time() < end and sum(int(l.rsplit(' ', 1)[1]) for _, l in lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')) < 400:
+            time.sleep(1)
+        time.sleep(3)
+        d.shell(f'am force-stop {d.PKG}')
+        r = {'engine': e, 'had': stored()}
+        d.netlab('/profile', CASES['cut8k'][1])
+        d.netlab('/kill', {})
+        n0 = api('/health')['calls']
+        since = d.netlab('/log?since=0')['next'] - 1
+        api('/once?call=TL_updates_getDifference&too_long=1')
+        t1 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        course, end = [], time.time() + seconds
+        while time.time() < end:
+            time.sleep(5)
+            n = stored().get('chats')
+            if not course or course[-1][1] != n:
+                course.append([round((d.device_ms() - t1) / 1000), n])
+        r['chats_after_s'] = course[:30]
+        r['asked'] = [[round((c['t'] - t1) / 1000, 1), c['call'].split('_get')[1], c.get('offset_id'), c.get('limit'), c.get('bytes'), 'TOO_LONG' if c.get('too_long') else '']
+                      for c in api('/calls?since=%d' % n0) if c['call'] in ('TL_updates_getDifference', 'TL_messages_getDialogs', 'TL_messages_getPinnedDialogs') and c.get('folder') != 1][:40]
+        r['said'] = [[round((t - t1) / 1000, 1), l.split('chat pages: ', 1)[1][:70]] for t, l in lc.lines_since(t1, r'chat pages: ')][:10]
+        conns, _ = d.lab_since(since)
+        via = [c for c in conns if c.get('host') in DOORS]
+        r['connections'] = len(via)
+        r['titles'] = title()[0]
+        d.screenshot(name)
+        began = [n for _, n in course if n is not None and n < 200]
+        d.step('stuck', ok=bool(began) and course[-1][1] > began[0], **r)
+
+
 def add_by_link(link, shot):
     """Opens the link of a list and presses the sheet's button; False if there was no sheet."""
     d.view(link)
@@ -878,6 +923,8 @@ def main():
             scenario_closed(lc, engines, int(os.environ.get('SECONDS_EACH') or 200))
         if 'gap' in d.SCENARIOS:
             scenario_gap(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
+        if 'stuck' in d.SCENARIOS:
+            scenario_stuck(lc, engines, int(os.environ.get('SECONDS_EACH') or 240))
         if 'update' in d.SCENARIOS:
             scenario_update(lc, engines, int(os.environ.get('SECONDS_EACH') or 420))
         if 'firstlist' in d.SCENARIOS:
