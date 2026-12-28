@@ -840,7 +840,7 @@ void ConnectionsManager::onConnectionClosed(Connection *connection, int reason) 
         sendingPushPing = false;
         lastPushPingTime = getCurrentTimeMonotonicMillis() - nextPingTimeOffset + 4000;
     } else if (connection->getConnectionType() == ConnectionTypeProxy) {
-        scheduleTask([&, connection] {
+        scheduleTask([&, connection, reason] {
             for (auto &proxyActiveCheck : proxyActiveChecks) {
                 ProxyCheckInfo *proxyCheckInfo = proxyActiveCheck.get();
                 if (proxyCheckInfo->connectionNum == connection->getConnectionNum()) {
@@ -853,7 +853,8 @@ void ConnectionsManager::onConnectionClosed(Connection *connection, int reason) 
                         }
                     }
                     if (found) {
-                        endProxyCheck(proxyCheckInfo->connectionNum, proxyCheckInfo->failed(getCurrentTimeMonotonicMillis()));
+                        int64_t now = getCurrentTimeMonotonicMillis();
+                        endProxyCheck(proxyCheckInfo->connectionNum, reason != 2 ? proxyCheckInfo->closed(now) : proxyCheckInfo->failed(now)); // 2: timed out
                     }
                     break;
                 }

@@ -1581,7 +1581,8 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                 engineEndProxyCheck(handle, check.info->passed(getCurrentTimeMonotonicMillis()));
             }
         } else if (event.kind == MTEventKindConnectionDropped && check.info->answered > 0) {
-            engineEndProxyCheck(handle, check.info->failed(getCurrentTimeMonotonicMillis())); // the engine would go on with the next connection
+            int64_t now = getCurrentTimeMonotonicMillis(); // the engine would go on with the next connection
+            engineEndProxyCheck(handle, event.text == "closed" || event.text == "io_error" ? check.info->closed(now) : check.info->failed(now));
         } else if (event.kind == MTEventKindConnectionDropped && (event.flags & 1) == 0 && (event.text == "io_error" || event.text == "protocol") &&
                    ++check.refusals == ENGINE_PROXY_CHECK_REFUSALS) {
             // Refused or reset, or answered as no MTProxy with this secret does: the engine would go on until the time is up.

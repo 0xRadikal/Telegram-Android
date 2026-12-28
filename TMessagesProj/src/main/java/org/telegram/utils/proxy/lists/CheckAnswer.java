@@ -9,7 +9,8 @@ package org.telegram.utils.proxy.lists;
  * So a check asks {@link #QUESTIONS} questions, one after the other on one connection, and who wants to know whether the connection
  * lasts (auto-switch, Check Now) asks {@link #HOLD_QUESTIONS}. The native client answers with one number: the ping, once every
  * question has its answer; -1, if none has; or the same below zero, if the connection fell silent or was closed among them. With the
- * ping come how many answers there were, and how long the check went on after the first (jni/tgnet/ProxyCheckInfo.h, passed()).
+ * ping come how many answers there were, and how long the check went on after the first (jni/tgnet/ProxyCheckInfo.h, passed()). If the
+ * proxy closed the connection, and it did not just fall silent, there were {@link #QUESTIONS} at least: it works (REVIEW R255).
  */
 public final class CheckAnswer {
     /** The smallest number that no proxy of the 33 reached, and some to spare. */
