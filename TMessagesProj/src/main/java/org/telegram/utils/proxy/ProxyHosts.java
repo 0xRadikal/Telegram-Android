@@ -64,6 +64,8 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
     /** The time a check has: a little more than tgnet's own 10 s, so that an answer in the last moment counts here as well. */
     private static final long CHECK_MS = 10_500;
+    /** An address that has answered goes on with the check's further questions: tgnet asks for 4 s, and waits 10 s at most when it falls silent. */
+    private static final long FURTHER_MS = 14_000;
     private static final int CONNECT_MS = 2_000, READ_MS = 2_500;
     /**
      * A question that has waited for so long may have been asked in an outage, and be lost: whoever comes now asks again. (A check that
@@ -390,7 +392,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
         void begin(long nextMs) {
             final boolean fresh = fresh(host);
-            race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, SystemClock.elapsedRealtime());
+            race = new AddressRace(known(), !fresh, nextMs, CHECK_MS, FURTHER_MS, SystemClock.elapsedRealtime());
             checks.add(this);
             if (!fresh) {
                 askDns();
@@ -431,7 +433,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             final long now = SystemClock.elapsedRealtime();
             for (String ip : race.start(now)) {
                 startedAt.put(ip, now);
-                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, timeoutMs, time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
+                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, (int) (timeoutMs > 0 ? Math.min(timeoutMs, race.leftMs(now)) : race.leftMs(now)), time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
             }
             if (race.isLost(now)) {
                 end(brokeOff, now);
@@ -638,8 +640,12 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
     /** In vain: after twice as long each time, while nothing changes. */
     private void lookAgainLater() {
-        lookWaitMs = lookWaitMs == 0 ? LOOK_AGAIN_MS : Math.min(LOOK_SELDOM_MS, 2 * lookWaitMs);
+        waitLonger();
         scheduleLook();
+    }
+
+    private void waitLonger() {
+        lookWaitMs = lookWaitMs == 0 ? LOOK_AGAIN_MS : Math.min(LOOK_SELDOM_MS, 2 * lookWaitMs);
     }
 
     /** tgnet does not get through to the proxy in use: does another one of its addresses answer? */
@@ -672,6 +678,8 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
             if (!connected()) {
                 lookAgainLater();
+            } else {
+                waitLonger(); // Telegram is connected again, for a moment or for good: a drop that comes soon is no news (REVIEW R250)
             }
         });
     }

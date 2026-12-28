@@ -119,4 +119,30 @@ public class AddressRaceTest {
         assertEquals("f", last);
         assertEquals(5 * N, at);
     }
+
+    @Test public void oneThatIsStillAnsweringHasMoreTime() { // REVIEW R250: its further questions
+        AddressRace r = new AddressRace(l("a", "b", "c", "d", "e", "f", "g", "h", "i", "j"), false, N, LIMIT, 14_000, 100);
+        long now = 100;
+        int started = 0;
+        while (now < 100 + LIMIT) {
+            started += r.start(now).size();
+            now = r.lookAgainAt();
+        }
+        assertEquals("one every 1.5 s", 7, started);
+        assertEquals("the time for new ones is over", NONE, r.start(now));
+        assertFalse("those that run go on", r.isLost(now));
+        assertEquals(100 + LIMIT + 14_000, r.lookAgainAt());
+        for (String a : l("a", "b", "c", "d", "e", "f")) r.failed(a);
+        assertEquals("nobody takes their places", NONE, r.start(now + 1));
+        assertFalse(r.isLost(now + 1));
+        r.failed("g");
+        assertTrue("the last one has ended", r.isLost(now + 2));
+        AddressRace s = new AddressRace(l("a"), false, N, LIMIT, 14_000, 100);
+        s.start(100);
+        assertTrue("and not for ever", s.isLost(100 + LIMIT + 14_000));
+        assertEquals("the first one has the whole time", LIMIT, s.leftMs(100));
+        assertEquals("the last one some of it", 5_000, s.leftMs(100 + LIMIT - 1));
+        AddressRace dns = new AddressRace(NONE, true, N, LIMIT, 14_000, 100);
+        assertTrue("without an address there is nothing to wait for", dns.isLost(100 + LIMIT));
+    }
 }
