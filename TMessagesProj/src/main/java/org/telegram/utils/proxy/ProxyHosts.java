@@ -350,9 +350,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
      * Checks a proxy that has a name: at each of its addresses, until one answers. On the UI thread, and so is the answer.
      * @param slowLink the link carries few checks at once: the next address waits longer for its turn
      * @param questions so many have to be answered at one address; the delegate gets a {@link CheckAnswer}
+     * @param timeoutMs how long the first answer of an address may take; 0: as long as the native client waits
      */
-    public void check(int account, ProxySettings settings, boolean slowLink, int questions, CheckDelegate delegate) {
-        new Check(account, settings, questions, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
+    public void check(int account, ProxySettings settings, boolean slowLink, int questions, int timeoutMs, CheckDelegate delegate) {
+        new Check(account, settings, questions, timeoutMs, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
     }
 
     /** Those that run. */
@@ -361,7 +362,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private final class Check {
         final int account;
         final ProxySettings settings;
-        final int questions;
+        final int questions, timeoutMs;
         final CheckDelegate delegate;
         final String host;
         final int network = network();
@@ -372,10 +373,11 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         AddressRace race;
         boolean over, lost, askingAgain;
 
-        Check(int account, ProxySettings settings, int questions, CheckDelegate delegate) {
+        Check(int account, ProxySettings settings, int questions, int timeoutMs, CheckDelegate delegate) {
             this.account = account;
             this.settings = settings;
             this.questions = questions;
+            this.timeoutMs = timeoutMs;
             this.delegate = delegate;
             this.host = settings.getAddress();
         }
@@ -429,7 +431,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             final long now = SystemClock.elapsedRealtime();
             for (String ip : race.start(now)) {
                 startedAt.put(ip, now);
-                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, 0, time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
+                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, timeoutMs, time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
             }
             if (race.isLost(now)) {
                 end(brokeOff, now);
@@ -662,7 +664,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
         }
         looking = true;
-        check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, CheckAnswer.QUESTIONS, (time, beganAt) -> {
+        check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, CheckAnswer.QUESTIONS, 0, (time, beganAt) -> {
             looking = false;
             if (!host.equals(usedHost)) {
                 onConnectionState();

@@ -23,7 +23,8 @@ import java.util.Set;
  *   engine, failover and Check Now may use up to {@link #URGENT_EXTRA_ENGINE} more, so they never wait for background
  *   checks to end (round 15). On a link that has just been quick, so may the rows on screen (REVIEW R208).</li>
  *   <li>Fewer at once on a link that cannot carry them ({@link CheckPace}, REVIEW R189); the urgent extra shrinks with
- *   it.</li>
+ *   it. More on a link that has just been quick: there a check that has been silent for {@link #HOLDS_UP_MS} holds up nobody
+ *   (REVIEW R252).</li>
  *   <li>WEB proxies: one at a time, and after every other proxy of the same priority (§5.4: lowest priority).</li>
  *   <li>A result is reused while it is young enough for whoever asks: 2 minutes for failover ({@link #FRESH_MS}), 15
  *   minutes for the proxy screens ({@link #STALE_MS}, round 12), never when the user asked.</li>
@@ -49,6 +50,14 @@ public final class CheckQueue {
      * and failover waited the same. Without the engine there is none: more checks would only wait in tgnet's own queue.
      */
     public static final int URGENT_EXTRA_ENGINE = 4;
+    /**
+     * REVIEW R252 (the owner, in Iran: "it has been testing 300 proxies for nine minutes"): four of five were dead, and each held one of
+     * eight places for 10 s, twice. On a link that answers within {@link CheckPace#QUICK_MS} a check that has been silent for longer
+     * than this waits for a dead proxy, or nearly so. All it costs is a packet now and then: it no longer counts, up to so many of them.
+     * Not that of a proxy that worked the last time: then the link may have become slow, and more checks would only make it slower.
+     */
+    public static final long HOLDS_UP_MS = 2_000;
+    public static final int MAX_SILENT = 16;
     /** Failover and "Switch to the fastest" decide on results younger than this. */
     public static final long FRESH_MS = 2 * 60_000L;
     /**
@@ -220,10 +229,18 @@ public final class CheckQueue {
             // Not while the list is flung: the rows that fly past would take the places.
             places += urgentExtra;
         }
-        if (inFlight.size() >= places) return false;
+        if (inFlight.size() - silent(now) >= places) return false;
         if (pace == null || pace.limit() >= maxInFlight) return true;
         final int limit = pace.limit() + (urgent ? urgentExtra * pace.limit() / maxInFlight : 0);
         return load(now) + (next.heavy ? CheckPace.HEAVY : 1) <= limit; // HEAVY fits into CheckPace.MIN: each gets its turn
+    }
+
+    /** The running checks that hold up nobody ({@link #HOLDS_UP_MS}). */
+    private int silent(long now) {
+        if (pace == null || !pace.isQuick(now)) return 0;
+        int n = 0;
+        for (Map.Entry<String, Long> e : startedAt.entrySet()) if (now - e.getValue() >= HOLDS_UP_MS && !worked.contains(e.getKey())) n++;
+        return Math.min(n, MAX_SILENT);
     }
 
     private int urgentInFlight() {
@@ -262,11 +279,12 @@ public final class CheckQueue {
     public long nextLookMs(long now) {
         if (pace == null || queued.isEmpty()) return -1;
         if (!atRest(now)) return lastShownAt + TOGETHER_MS - now;
-        if (pace.limit() >= maxInFlight) return -1;
-        final long patience = patienceMs();
+        final boolean full = pace.limit() >= maxInFlight;
+        if (full && !pace.isQuick(now)) return -1;
+        final long patience = full ? HOLDS_UP_MS : patienceMs();
         long next = -1;
         for (Map.Entry<String, Long> e : startedAt.entrySet()) {
-            final long left = heavyInFlight.contains(e.getKey()) ? 0 : e.getValue() + patience - now;
+            final long left = (full ? worked : heavyInFlight).contains(e.getKey()) ? 0 : e.getValue() + patience - now;
             if (left > 0 && (next < 0 || left < next)) next = left;
         }
         return next;

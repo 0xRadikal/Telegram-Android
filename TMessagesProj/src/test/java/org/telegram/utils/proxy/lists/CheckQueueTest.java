@@ -328,9 +328,11 @@ public class CheckQueueTest {
         ask(q, 0, 1);
         q.dispatch(0);
         q.finished("p0", 300, true);                                     // quick: the link carries more
+        for (int i = 10; i < 30; i++) q.known("p" + i, true, false);
         ask(q, 10, 30);
-        assertEquals("and no more of these", 8, q.dispatch(300).size()); // dead ones: each holds its place for 10 s
+        assertEquals("and no more of these", 8, q.dispatch(300).size()); // dead since: each holds its place for 10 s
         for (int i = 0; i < 5; i++) {
+            q.known("row" + i, true, false);
             q.request("row" + i, false, CheckQueue.Priority.VISIBLE, 1_000, 0, true);
             q.shown("row" + i, 1_000 + 20 * i);
         }
@@ -355,8 +357,10 @@ public class CheckQueueTest {
         ask(q, 0, 1);
         q.dispatch(0);
         q.finished("p0", 300, true);                                     // quick, a moment ago
+        for (int i = 10; i < 30; i++) q.known("p" + i, true, false);
         ask(q, 10, 30);
         assertEquals(8, q.dispatch(300).size());
+        for (int i = 0; i < 9; i++) q.known("f" + i, true, false);
         for (int i = 0; i < 9; i++) q.request("f" + i, false, CheckQueue.Priority.FAILOVER, 1_000, 0, true);
         assertEquals("its own four", 4, q.dispatch(400).size());
         for (int i = 0; i < 2; i++) q.finished("p" + (10 + i), 10_300, false);
@@ -364,6 +368,35 @@ public class CheckQueueTest {
         for (int i = 0; i < 6; i++) q.finished("p" + (12 + i), 10_400, false);
         assertEquals("the rest of failover's; the sweep waits until fewer than eight run in all", 3, q.dispatch(10_400).size());
         assertEquals(9, q.runningCount());
+    }
+
+    @Test public void onAQuickLinkTheSilentOnesHoldUpNobody() { // REVIEW R252
+        CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        ask(q, 0, 101);
+        assertEquals(8, q.dispatch(0).size());
+        assertEquals("nobody has answered yet: each keeps its place", 0, q.dispatch(5_000).size());
+        q.finished("p0", 5_100, false);
+        assertEquals(1, q.dispatch(5_100).size());                       // p8
+        q.finished("p8", 5_400, true);                                   // in 0.3 s
+        assertEquals("the other seven have been silent for more than two seconds", 8, q.dispatch(5_400).size());
+        assertEquals(15, q.runningCount());
+        assertEquals("looked at again when the new ones have been silent as long", CheckQueue.HOLDS_UP_MS, q.nextLookMs(5_400));
+        assertEquals(0, q.dispatch(5_400 + CheckQueue.HOLDS_UP_MS - 1).size());
+        assertEquals(8, q.dispatch(5_400 + CheckQueue.HOLDS_UP_MS).size());
+        assertEquals("sixteen silent ones and eight others are the most", 1, q.dispatch(5_400 + 2 * CheckQueue.HOLDS_UP_MS).size());
+        assertEquals(24, q.runningCount());
+        assertEquals("no more of them stop counting", 0, q.dispatch(5_400 + 3 * CheckQueue.HOLDS_UP_MS).size());
+    }
+
+    @Test public void whoWorkedTheLastTimeKeepsItsPlace() { // REVIEW R252: a phone falls back to GPRS a moment after a quick answer
+        CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        for (int i = 0; i < 40; i++) q.known("p" + i, true, false);
+        ask(q, 0, 40);
+        q.dispatch(0);
+        q.finished("p0", 300, true);
+        assertEquals(1, q.dispatch(300).size());
+        assertEquals("all eight are silent now, and it may be the link", 0, q.dispatch(9_000).size());
+        assertEquals("nothing to come back for", -1, q.nextLookMs(9_000));
     }
 
     private static void failover(CheckQueue q, int from, int to) {
@@ -416,6 +449,7 @@ public class CheckQueueTest {
 
     @Test public void onALinkNotKnownToBeQuickRowsOnScreenWait() { // REVIEW R208
         CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
+        for (int i = 0; i < 10; i++) q.known("p" + i, true, false);
         ask(q, 0, 10);
         q.dispatch(0);
         q.request("row", false, CheckQueue.Priority.VISIBLE, 1_000, 0, true);
