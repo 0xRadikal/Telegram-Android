@@ -70,6 +70,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     // reports "connecting"); the same rules hold.
     private static final long CHECK_MS = 10_000;        // the engine's own check timeout
     private static final long VERDICT_WAIT_MS = 12_000; // a little more than that
+    private static final long END_MS = 500;            // until its end is known here
     /**
      * The second check of a proxy that may have failed in an outage (R193) runs while others answer: if the proxy works,
      * it answers about as soon as they do. After four times the best one's time, or its own when it last worked, and at
@@ -99,9 +100,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private static final long TROUBLE_WINDOW_MS = 3 * 60_000L;
     private static final int TROUBLE_LIMIT = 3;
     /**
-     * From one that keeps dropping to the next: at once, then not within a minute, then two, four ... ten. In Iran half of those whose
-     * connection passes a round's questions close it by themselves, and ten minutes on each were an hour (REVIEW R250). Where every
-     * connection drops it is the network, and to and fro would only make it worse.
+     * From one that keeps dropping to the next: at once, then not within a minute, then two, four ... ten (ten each time until REVIEW
+     * R250: one in six drops like that, R239, and the next may be another one). Where every connection drops it is the network, and to
+     * and fro would only make it worse.
      */
     private static final long UNSTABLE_SWITCH_GAP_MS = 60_000L, UNSTABLE_SWITCH_GAP_MAX_MS = 10 * 60_000L;
     /** A connection that held this long: the next trouble is a new one. */
@@ -615,7 +616,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             // check, it may wait for a place (REVIEW R217: a working proxy was left 12 s after it had been asked for, and 3 s after
             // its check had begun).
             final long running = scheduler.runningFor(roundProxy);
-            final long most = running > Math.min(verdictWaitMs, CHECK_MS + 500) ? verdictWaitMs + CheckAnswer.FURTHER_MS : verdictWaitMs; // a silent one's ends by itself, after 10 s: this one has answered
+            // A silent one's ends by itself, in time. If it runs for longer it has been answered, and goes on with its questions (R250).
+            final long silentUntil = Math.min(verdictWaitMs, CHECK_MS) + END_MS;
+            final long most = running > silentUntil ? verdictWaitMs + CheckAnswer.FURTHER_MS : Math.max(verdictWaitMs, silentUntil + 1);
             final long left = Math.max(verdictWaitMs - (now - askedAt), running > 0 ? most - running : 0);
             if (left > 0) {
                 AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
@@ -718,6 +721,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         switchTo(best, bestPing);
         if (goOn) {
             lookAgain(GO_ON_MS);
+            keptRecheck = false; // also when it connects: its connection will not last
         }
     }
 

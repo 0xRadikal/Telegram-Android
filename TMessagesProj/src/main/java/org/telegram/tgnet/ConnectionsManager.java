@@ -767,16 +767,15 @@ public class ConnectionsManager extends BaseController {
     }
 
     public long checkProxy(ProxySettings settings, RequestTimeDelegate requestTimeDelegate) {
-        return checkProxy(settings, CheckAnswer.QUESTIONS, 0, 0, answer -> requestTimeDelegate.run(answer < 0 ? -1 : CheckAnswer.ping(answer)));
+        return checkProxy(settings, CheckAnswer.QUESTIONS, 0, answer -> requestTimeDelegate.run(answer < 0 ? -1 : CheckAnswer.ping(answer)));
     }
 
     /**
      * @param questions so many have to be answered on one connection
      * @param timeoutMs how long the first answer may take; 0: as long as the native client waits
-     * @param watchMs so long the connection has to last, from the first answer on
      * @param requestTimeDelegate gets a {@link CheckAnswer}
      */
-    public long checkProxy(ProxySettings settings, int questions, int timeoutMs, int watchMs, RequestTimeDelegate requestTimeDelegate) {
+    public long checkProxy(ProxySettings settings, int questions, int timeoutMs, RequestTimeDelegate requestTimeDelegate) {
         if (settings == null || !settings.isValid()) {
             return 0;
         }
@@ -786,23 +785,22 @@ public class ConnectionsManager extends BaseController {
         }
 
         if (ProxyHosts.hasName(settings)) {
-            AndroidUtilities.runOnUIThread(() -> ProxyHosts.getInstance().check(currentAccount, settings, false, questions, timeoutMs, watchMs, (time, beganAt) -> requestTimeDelegate.run(time)));
+            AndroidUtilities.runOnUIThread(() -> ProxyHosts.getInstance().check(currentAccount, settings, false, questions, timeoutMs, (time, beganAt) -> requestTimeDelegate.run(time)));
             return 0;
         }
-        return checkProxyAt(settings, settings.getAddress(), questions, timeoutMs, watchMs, requestTimeDelegate);
+        return checkProxyAt(settings, settings.getAddress(), questions, timeoutMs, requestTimeDelegate);
     }
 
     /**
      * Checks a proxy at one address of its name (ProxyHosts).
      * @param timeoutMs how long the first answer may take; 0: as long as the native client waits
-     * @param watchMs so long the connection has to last, from the first answer on
      */
-    public long checkProxyAt(ProxySettings settings, String address, int questions, int timeoutMs, int watchMs, RequestTimeDelegate requestTimeDelegate) {
-        return native_checkProxy(currentAccount, address, settings.getPort(), settings.getUser(), settings.getPassword(), settings.getSecret(), questions, timeoutMs, watchMs, requestTimeDelegate);
+    public long checkProxyAt(ProxySettings settings, String address, int questions, int timeoutMs, RequestTimeDelegate requestTimeDelegate) {
+        return native_checkProxy(currentAccount, address, settings.getPort(), settings.getUser(), settings.getPassword(), settings.getSecret(), questions, timeoutMs, requestTimeDelegate);
     }
 
     private void checkWebProxyInternal(ProxySettings settings, int port, RequestTimeDelegate requestTimeDelegate) {
-        native_checkProxy(currentAccount, "127.0.0.1", port, "", "", settings.getSecret(), 1, 0, 0, requestTimeDelegate);
+        native_checkProxy(currentAccount, "127.0.0.1", port, "", "", settings.getSecret(), 1, 0, requestTimeDelegate);
     }
 
     public void setAppPaused(final boolean value, final boolean byScreenState) {
@@ -1064,7 +1062,7 @@ public class ConnectionsManager extends BaseController {
     public static native void native_setRustEngine(int currentAccount, boolean value);
     public static native void native_setPushConnectionEnabled(int currentAccount, boolean value);
     public static native void native_applyDnsConfig(int currentAccount, long address, String phone, int date);
-    public static native long native_checkProxy(int currentAccount, String address, int port, String username, String password, String secret, int questions, int timeoutMs, int watchMs, RequestTimeDelegate requestTimeDelegate);
+    public static native long native_checkProxy(int currentAccount, String address, int port, String username, String password, String secret, int questions, int timeoutMs, RequestTimeDelegate requestTimeDelegate);
     public static native void native_onHostNameResolved(String host, long address, String ip);
     public static native void native_discardConnection(int currentAccount, int datacenterId, int connectionType);
     public static native void native_failNotRunningRequest(int currentAccount, int token);

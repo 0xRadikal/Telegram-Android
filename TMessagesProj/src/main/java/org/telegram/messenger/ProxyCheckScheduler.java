@@ -191,7 +191,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /** Ids whose running or queued check is the second try. */
     private final Set<String> secondTries = new HashSet<>();
     /**
-     * Failures that are not stored (auto-switch's): {wall time, elapsed time}. Auto-switch decides on them for 2
+     * Failures that are not stored (auto-switch's): {wall time, elapsed time, how many in a row}. Auto-switch decides on them for 2
      * minutes; the screens show them, and check such a proxy again once it is a minute old.
      */
     private final Map<String, long[]> unstoredFailures = new HashMap<>();
@@ -230,7 +230,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private long longAnswerAt = NEVER;
     /** The network the last look was on: -1 none, else ApplicationLoader.getAutodownloadNetworkType(). */
     private int lookedOn = -1;
-    /** The checks that run: {started, the first answer of another proxy since then, 0: none}, both elapsed (R193), {others at its start}. */
+    /** The checks that run: {started, the first sign since then that the network works, 0: none}, both elapsed (R193), {others at its start}. */
     private final Map<String, long[]> runningSince = new HashMap<>();
     /** The proxies whose last check failed when an outage may have been to blame ({@link #mayHaveFailedInAnOutage}). */
     private final Set<String> maybeOutage = new HashSet<>();
@@ -440,6 +440,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (up) {
             if (!wasUp) {
                 upSince = now;
+                sawTheNetworkWork(); // it has data from Telegram: who goes on being silent is so for reasons of its own
             }
         } else if (!connectingToProxy()) {
             troubleSince = 0; // no network, or no proxy: that says nothing about the proxy in use
@@ -613,8 +614,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * kind of network.
      */
     private final Map<String, Long> dropping = new HashMap<>();
-    /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts, and has been watched. */
-    private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>(), watched = new HashMap<>();
+    /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts. */
+    private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>();
     /** When a long check has ended without that, though not all its questions may have had their turn. */
     private final Map<String, Long> unbroken = new HashMap<>();
     private int droppingOn = -1;
@@ -646,7 +647,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             dropping.clear();
             breaking.clear();
             lasting.clear();
-            watched.clear();
             unbroken.clear();
             brokeOffAt = NEVER;
         }
@@ -666,7 +666,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         (lasts ? lasting : breaking).put(id, now);
         (lasts ? breaking : lasting).remove(id);
         if (!lasts) {
-            watched.remove(id);
             unbroken.remove(id);
             brokeOffAt = now;
             FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + CheckAnswer.answered(answer) + " answers");
@@ -723,8 +722,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     public boolean failedLately(SharedConfig.ProxyInfo info, long maxAgeMs) {
         final String id = ProxyListsStore.identity(info.settings);
         final long[] unstored = unstoredFailures.get(id);
-        if (unstored != null) { // it was no verdict if the network may have been away
-            return SystemClock.elapsedRealtime() - unstored[1] < (maybeOutage.contains(id) ? Math.min(maxAgeMs, CheckQueue.FRESH_MS) : maxAgeMs);
+        if (unstored != null) { // the first is no verdict if the network may have been away
+            return SystemClock.elapsedRealtime() - unstored[1] < (unstored[2] == 1 && maybeOutage.contains(id) ? Math.min(maxAgeMs, CheckQueue.FRESH_MS) : maxAgeMs);
         }
         final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
         return ProxyHealth.lastCheckFailed(meta) && CheckQueue.isFresh(System.currentTimeMillis(), meta.lastCheckAt, maxAgeMs);
@@ -732,11 +731,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
 
     /** On a proxy screen, so many proxies whose connection is known to last are enough to choose from. */
     private static final int ENOUGH_LASTING = 3;
-    /**
-     * Their connections are watched for this long: one in ten of the proxies that answered in Iran closed a connection by itself, after ten
-     * seconds or so, and passed the questions of two.
-     */
-    private static final int WATCH_MS = 30_000;
     /** The most long checks at once that nobody has asked for. */
     private static final int PROVE_AT_ONCE = 6;
     /** Those that run (since when, elapsed), those that gave no answer since the screen was opened, and how many broke off. */
@@ -747,9 +741,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     /**
      * REVIEW R250: while a proxy screen is open, the fastest proxies get a long check, by themselves and without a word on their
      * rows, until a few are known whose connection lasts: first in the list in front of the user, then in all of them. The rows
-     * of the others that broke off say so, and "Connect to the fastest" leaves them out. One that has answered all questions gets a
-     * second check, in which its connection is watched for a while. Where nothing cuts connections, that is six checks of 10 KB in
-     * half an hour. In Iran it took fourteen, on average, until one lasted.
+     * of the others that broke off say so, and "Connect to the fastest" leaves them out. Where nothing cuts connections, that is
+     * three checks of 10 KB in half an hour. In Iran it took fourteen, on average, until one lasted.
      */
     private void proveTheFastest() {
         final long now = SystemClock.elapsedRealtime();
@@ -766,7 +759,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                         || pass == 0 && !queue.isInFront(ProxyListsStore.identity(info.settings))) {
                     continue;
                 }
-                if (lasts(info) && isKnown(watched, info, DROPPING_MS)) {
+                if (lasts(info)) {
                     missing--;
                 } else if (!info.checking && !provedInVain.contains(ProxyListsStore.identity(info.settings))) {
                     some.add(info);
@@ -775,29 +768,23 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             if (missing <= 0 || some.isEmpty()) {
                 continue;
             }
-            final Set<SharedConfig.ProxyInfo> halfway = new HashSet<>();
-            for (int i = 0; i < some.size(); i++) {
-                if (lasts(some.get(i))) {
-                    halfway.add(some.get(i));
-                }
-            }
-            Collections.sort(some, (a, b) -> halfway.contains(a) != halfway.contains(b) ? halfway.contains(a) ? -1 : 1 : Long.compare(a.ping, b.ping));
+            Collections.sort(some, (a, b) -> Long.compare(a.ping, b.ping));
             // As many as are missing, and more where most of them break off. tgnet without the engine has four connections for all checks.
             final int atOnce = pace == null ? busy ? 1 : ENOUGH_LASTING : Math.min(PROVE_AT_ONCE, missing + brokeOff);
             for (int i = 0; i < some.size() && i < atOnce; i++) {
                 final Long since = proving.get(ProxyListsStore.identity(some.get(i).settings));
-                if (since == null || now - since > WATCHDOG_MS + WATCH_MS) {
-                    prove(some.get(i), halfway.contains(some.get(i)), now);
+                if (since == null || now - since > WATCHDOG_MS) {
+                    prove(some.get(i), now);
                 }
             }
             return;
         }
     }
 
-    private void prove(SharedConfig.ProxyInfo info, boolean watch, long now) {
+    private void prove(SharedConfig.ProxyInfo info, long now) {
         final String id = ProxyListsStore.identity(info.settings);
         proving.put(id, now);
-        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(info.settings, CheckAnswer.HOLD_QUESTIONS, 0, watch ? WATCH_MS : 0, answer -> AndroidUtilities.runOnUIThread(() -> {
+        ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(info.settings, CheckAnswer.HOLD_QUESTIONS, 0, answer -> AndroidUtilities.runOnUIThread(() -> {
             proving.remove(id);
             if (answer == -1 || CheckAnswer.passed(answer) && !CheckAnswer.lasts(answer)) {
                 provedInVain.add(id); // its row says what its own check said; or the link is too slow for a proof
@@ -805,8 +792,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 noteLongCheck(id, answer);
                 if (isDropping(info)) {
                     brokeOff++;
-                } else if (watch) {
-                    watched.put(id, SystemClock.elapsedRealtime());
                 }
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyCheckDone, info);
             }
@@ -1279,7 +1264,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * A long check has its first answer seconds before it ends (REVIEW R250). So another proxy's failure that looked like an outage's, as
      * nobody had answered while it was silent, may turn out to be its own: somebody had, long enough before its end.
      */
-    private void sawTheNetworkWork(long answeredAt) {
+    private void hadSeenTheNetworkWork(long answeredAt) {
         for (Iterator<Map.Entry<String, long[]>> it = silentUntil.entrySet().iterator(); it.hasNext(); ) {
             final Map.Entry<String, long[]> e = it.next();
             final long[] silent = e.getValue();
@@ -1422,10 +1407,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final Integer within = firstAnswerWithin.remove(id);
         final int timeout = within != null ? within : !worked && pace != null && pace.isQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
         if (ProxyHosts.hasName(settings)) {
-            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout, 0,
+            ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout,
                     (answer, beganAt) -> onResult(id, token, answer, beganAt));
         } else {
-            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, questions, timeout, 0,
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(settings, questions, timeout,
                     time -> AndroidUtilities.runOnUIThread(() -> onResult(id, token, time, 0)));
         }
         AndroidUtilities.runOnUIThread(() -> onWatchdog(id, token), WATCHDOG_MS);
@@ -1446,13 +1431,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final long time = breaks || answer >= 0 ? CheckAnswer.ping(answer) : -1;
         if (longCheck && time != -1) {
             noteLongCheck(id, answer);
-        } else if (time != -1 && queue.runningPriority(id) == CheckQueue.Priority.FAILOVER && pending.get(id) != null && !pending.get(id).isEmpty()) {
-            // Auto-switch has asked for it while it ran for a screen, and wants to know more: whether its connection lasts.
-            runningSince.remove(id);
-            queue.finished(id, SystemClock.elapsedRealtime(), true);
-            enqueue(id, pending.get(id).get(0).settings, CheckQueue.Priority.FAILOVER, System.currentTimeMillis(), 0, 0L);
-            pump();
-            return;
         }
         final long[] ran = runningSince.remove(id);
         final long end = SystemClock.elapsedRealtime();
@@ -1497,7 +1475,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             askForProof();
         }
         if (time != -1) {
-            sawTheNetworkWork(end - CheckAnswer.furtherMs(answer));
+            hadSeenTheNetworkWork(end - CheckAnswer.furtherMs(answer));
             onAnswer(id, infos, time);
         } else if (gone) {
             forget(id);
@@ -1708,7 +1686,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
 
     /** A failure that shows but is not stored: the network may be to blame, not the proxy. */
     private void failedUnstored(String id) {
-        unstoredFailures.put(id, new long[]{System.currentTimeMillis(), SystemClock.elapsedRealtime()});
+        final long[] last = unstoredFailures.get(id);
+        unstoredFailures.put(id, new long[]{System.currentTimeMillis(), SystemClock.elapsedRealtime(), last == null ? 1 : last[2] + 1});
         countResult(id, false);
     }
 
@@ -1870,13 +1849,17 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         lastAnswerAt = SystemClock.elapsedRealtime();
         workedFrom = lastAnswerAt - time - JUST_BEFORE_MS;
         failedInARow = 0;
-        for (long[] check : runningSince.values()) {
-            if (check[1] == 0) {
-                check[1] = lastAnswerAt;
-            }
-        }
+        sawTheNetworkWork();
         looks = 0;
         nextLookAt = 0;
+    }
+
+    private void sawTheNetworkWork() {
+        for (long[] check : runningSince.values()) {
+            if (check[1] == 0) {
+                check[1] = SystemClock.elapsedRealtime();
+            }
+        }
     }
 
     /**

@@ -374,6 +374,7 @@ public class CheckQueueTest {
         CheckQueue q = new CheckQueue(8, 4, new CheckPace(8));
         ask(q, 0, 101);
         assertEquals(8, q.dispatch(0).size());
+        assertEquals("nobody has answered yet: no look will change that", -1, q.nextLookMs(1_000));
         assertEquals("nobody has answered yet: each keeps its place", 0, q.dispatch(5_000).size());
         q.finished("p0", 5_100, false);
         assertEquals(1, q.dispatch(5_100).size());                       // p8
