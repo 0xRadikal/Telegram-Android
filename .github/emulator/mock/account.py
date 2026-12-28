@@ -578,7 +578,8 @@ def scenario_reset(lc, engines, seconds):
 
 
 def scenario_closed(lc, engines, seconds):
-    """The user closes the app while the first chats arrive, and opens it again. Nobody touches the screen then."""
+    """The user closes the app while the first chats arrive, and opens it again. Nobody touches the screen then. More than 20 of them are there:
+    with fewer the end of the list is on the screen, and Telegram goes on by itself (run 52194281674)."""
     def pages(since):
         return [(t, int(l.rsplit(' ', 1)[1])) for t, l in lc.lines_since(since, r'loaded folderId 0 loadType 0 count \d+')]
     for case in [x for x in os.environ.get('CASES', '').split(',') if x] or ['login', 'reset', 'direct']:
@@ -605,14 +606,17 @@ def scenario_closed(lc, engines, seconds):
                 if t0 is None:
                     d.step('closed', ok=False, **r)
                     continue
-                end = time.time() + 60
-                while time.time() < end and (stored().get('chats') or 0) > 200:   # its first page has a line of its own in the log
-                    time.sleep(0.5)
+                end, fell = time.time() + 90, False                      # its first page has a line of its own in the log
+                while time.time() < end:
+                    n = stored().get('chats') or 0
+                    fell = fell or n < 200
+                    if fell and n >= 45:
+                        break
             else:
                 end = time.time() + 90
-                while time.time() < end and not pages(t0):
+                while time.time() < end and sum(n for _, n in pages(t0)) < 40:
                     time.sleep(0.4)
-                time.sleep(4)
+                time.sleep(1)
             d.shell(f'am force-stop {d.PKG}')
             r['closed_with'] = stored()
             t1 = d.device_ms()

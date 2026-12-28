@@ -132,6 +132,7 @@ class Once(Exception):
 
 
 once = []
+late = {}    # the page that was ordered to be late: tgnet's own connection asks for it a second time, less than a second later
 
 
 def take(name, paged=False):
@@ -163,7 +164,9 @@ def answer(name, body):
         peer = struct.unpack('<I', body[p[0]:p[0] + 4])[0]
         p[0] += {0x7f3b18ea: 4, 0x7da07ec9: 4, 0x35a95cb9: 12, 0xdde8a54c: 20, 0x27bcbbfc: 20}.get(peer, 4)
         limit = i32()
-        ordered = take(name, paged=offset_id != 0) or {}
+        ordered = take(name, paged=offset_id != 0) or (late if offset_id and late.get('offset_id') == offset_id and time.time() < late['until'] else {})
+        if 'later' in ordered:
+            late.update(offset_id=offset_id, later=ordered['later'], until=time.time() + 3)
         if folder == 1:
             return C(0x2dfdd993) + I(0) + V([]) + V([]) + V([]) + V([]), {'folder': 1}
         r, n = dialogs(offset_date, offset_id, limit, bool(flags & 1))
