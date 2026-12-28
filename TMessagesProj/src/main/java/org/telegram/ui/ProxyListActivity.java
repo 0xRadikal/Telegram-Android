@@ -1441,8 +1441,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             return 0;
         }
         if (info.available) {
-            final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
-            return scheduler.isDropping(info) ? 3 : scheduler.lasts(info) ? 1 : 2;
+            return 2 + ProxyCheckScheduler.getInstance().standing(info);
         }
         return info.checking ? 4 : 5;
     }

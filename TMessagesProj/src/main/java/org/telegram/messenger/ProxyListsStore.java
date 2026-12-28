@@ -165,8 +165,19 @@ public final class ProxyListsStore {
         }
     }
 
-    /** SPEC §5.3 identity, from the app's own normalized settings; the same format as ProxyLink.identity(). */
+    /**
+     * SPEC §5.3 identity, from the app's own normalized settings; the same format as ProxyLink.identity(). Made once: a screen of 300
+     * proxies asks for it thousands of times with each check that ends.
+     */
     public static String identity(ProxySettings settings) {
+        String id = settings.identity;
+        if (id == null) {
+            settings.identity = id = makeIdentity(settings);
+        }
+        return id;
+    }
+
+    private static String makeIdentity(ProxySettings settings) {
         final ProxyLink.Type type;
         switch (settings.getType()) {
             case SOCKS5:

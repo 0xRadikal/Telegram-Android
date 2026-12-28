@@ -36,6 +36,8 @@ public final class ProxySettings {
     private final @NonNull String user;
     private final @NonNull String password;
     private final @NonNull String secret;
+    /** Proxy Lists: {@link org.telegram.messenger.ProxyListsStore#identity}, once it has been asked for. */
+    public String identity;
 
     private ProxySettings(Builder builder) {
         this.type = builder.type;
