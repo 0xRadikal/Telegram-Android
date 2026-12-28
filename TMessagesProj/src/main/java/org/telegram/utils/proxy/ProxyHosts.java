@@ -15,6 +15,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.lists.AddressRace;
+import org.telegram.utils.proxy.lists.CheckAnswer;
 import org.telegram.utils.proxy.lists.DnsMessage;
 import org.telegram.utils.proxy.lists.HostBook;
 
@@ -348,9 +349,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     /**
      * Checks a proxy that has a name: at each of its addresses, until one answers. On the UI thread, and so is the answer.
      * @param slowLink the link carries few checks at once: the next address waits longer for its turn
+     * @param questions so many have to be answered at one address; the delegate gets a {@link CheckAnswer}
      */
-    public void check(int account, ProxySettings settings, boolean slowLink, CheckDelegate delegate) {
-        new Check(account, settings, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
+    public void check(int account, ProxySettings settings, boolean slowLink, int questions, CheckDelegate delegate) {
+        new Check(account, settings, questions, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
     }
 
     /** Those that run. */
@@ -359,18 +361,21 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private final class Check {
         final int account;
         final ProxySettings settings;
+        final int questions;
         final CheckDelegate delegate;
         final String host;
         final int network = network();
+        long brokeOff = -1; // no address answered every question: what the best of them said
         final Map<String, Long> startedAt = new HashMap<>();
         final List<String> refused = new ArrayList<>();
         final Runnable step = this::step;
         AddressRace race;
         boolean over, lost, askingAgain;
 
-        Check(int account, ProxySettings settings, CheckDelegate delegate) {
+        Check(int account, ProxySettings settings, int questions, CheckDelegate delegate) {
             this.account = account;
             this.settings = settings;
+            this.questions = questions;
             this.delegate = delegate;
             this.host = settings.getAddress();
         }
@@ -424,10 +429,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             final long now = SystemClock.elapsedRealtime();
             for (String ip : race.start(now)) {
                 startedAt.put(ip, now);
-                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
+                ConnectionsManager.getInstance(account).checkProxyAt(settings, ip, questions, 0, time -> AndroidUtilities.runOnUIThread(() -> onAnswer(ip, time)));
             }
             if (race.isLost(now)) {
-                end(-1, now);
+                end(brokeOff, now);
             } else {
                 AndroidUtilities.runOnUIThread(step, Math.max(20, race.lookAgainAt() - now));
             }
@@ -446,6 +451,9 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 return;
             }
             if (time < 0) {
+                if (CheckAnswer.answered(time) > CheckAnswer.answered(brokeOff)) {
+                    brokeOff = time;
+                }
                 refused.add(ip);
                 race.failed(ip);
                 step();
@@ -654,7 +662,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             }
         }
         looking = true;
-        check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, (time, beganAt) -> {
+        check(UserConfig.selectedAccount, SharedConfig.currentProxy.settings, false, CheckAnswer.QUESTIONS, (time, beganAt) -> {
             looking = false;
             if (!host.equals(usedHost)) {
                 onConnectionState();

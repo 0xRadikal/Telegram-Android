@@ -36,6 +36,7 @@ class TL_config;
 class EventObject;
 class Config;
 class ProxyCheckInfo;
+class Timer;
 class JSONValue;
 class EngineHost;
 struct EngineState;
@@ -83,7 +84,7 @@ public:
     void updateDcSettings(uint32_t datacenterId, bool workaround, bool ifLoadingTryAgain);
     void setPushConnectionEnabled(bool value);
     void applyDnsConfig(NativeByteBuffer *buffer, std::string phone, int32_t date);
-    int64_t checkProxy(std::string address, uint16_t port, std::string username, std::string password, std::string secret, onRequestTimeFunc requestTimeFunc, jobject ptr1);
+    int64_t checkProxy(std::string address, uint16_t port, std::string username, std::string password, std::string secret, int32_t questions, int32_t timeout, onRequestTimeFunc requestTimeFunc, jobject ptr1);
 
 #ifdef ANDROID
     void sendRequest(TLObject *object, onCompleteFunc onComplete, onQuickAckFunc onQuickAck, onWriteToSocketFunc onWriteToSocket, onRequestClearFunc onClear, uint32_t flags, uint32_t datacenterId, ConnectionType connectionType, bool immediate, int32_t requestToken);
@@ -177,6 +178,8 @@ private:
     void engineNetworkChanged(bool available, int32_t type);
     void engineFillEnvironment(MTEnvironment &environment, std::vector<std::string> &strings, NativeByteBuffer **params, bool cdn);
     void engineCheckProxy(ProxyCheckInfo *proxyCheckInfo);
+    bool engineProceedProxyChecks(int64_t now);
+    void engineEndProxyCheck(uint64_t handle, int64_t time);
     bool engineChecksProxies();
     void engineKeepPermanentKey(Datacenter *datacenter, EngineEvent &event);
     void engineLoadTemporaryKeys();
@@ -188,6 +191,11 @@ private:
     void engineHeardFromServer(EngineSession &session);
     bool engineResolveCaptcha(int32_t requestToken, int32_t generation, std::string &token);
     void checkProxyInternal(ProxyCheckInfo *proxyCheckInfo);
+    bool onProxyCheckAnswer(ProxyCheckInfo *proxyCheckInfo, int64_t time);
+    bool proxyFellSilent(ProxyCheckInfo *proxyCheckInfo, int64_t now);
+    bool nextProxyQuestion(ProxyCheckInfo *proxyCheckInfo, int64_t now);
+    void proceedProxyChecks();
+    void endProxyCheck(int32_t connectionNum, int64_t time);
 
     int32_t instanceNum = 0;
     uint32_t configVersion = 5;
@@ -250,6 +258,7 @@ private:
     int32_t lastPingProxyId = 2000000;
     std::vector<std::unique_ptr<ProxyCheckInfo>> proxyCheckQueue;
     std::vector<std::unique_ptr<ProxyCheckInfo>> proxyActiveChecks;
+    Timer *proxyCheckTimer = nullptr; // runs while a check goes on after its first answer
 
     pthread_t networkThread;
     pthread_mutex_t mutex;

@@ -102,10 +102,9 @@ struct EngineSession {
     std::vector<std::string> addresses;
 };
 
-// A proxy check: a short-lived session through the proxy that sends one help.getConfig.
+// A proxy check: a short-lived session through the proxy that sends one help.getConfig, and then the check's further questions.
 struct EngineProxyCheck {
     std::unique_ptr<ProxyCheckInfo> info;
-    uint64_t requestId = 0;
     int64_t startTime = 0;
     uint32_t datacenterId = 0;
     // Connections the proxy refused, or answered as something else than an MTProxy with its secret

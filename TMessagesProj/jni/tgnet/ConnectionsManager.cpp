@@ -34,6 +34,7 @@
 #include "ByteArray.h"
 #include "Config.h"
 #include "ProxyCheckInfo.h"
+#include "Timer.h"
 #include "Handshake.h"
 
 #ifdef ANDROID
@@ -817,28 +818,19 @@ void ConnectionsManager::onConnectionClosed(Connection *connection, int reason) 
         lastPushPingTime = getCurrentTimeMonotonicMillis() - nextPingTimeOffset + 4000;
     } else if (connection->getConnectionType() == ConnectionTypeProxy) {
         scheduleTask([&, connection] {
-            for (auto iter = proxyActiveChecks.begin(); iter != proxyActiveChecks.end(); iter++) {
-                ProxyCheckInfo *proxyCheckInfo = iter->get();
+            for (auto &proxyActiveCheck : proxyActiveChecks) {
+                ProxyCheckInfo *proxyCheckInfo = proxyActiveCheck.get();
                 if (proxyCheckInfo->connectionNum == connection->getConnectionNum()) {
-                    bool found = false;
-                    for (auto iter2 = runningRequests.begin(); iter2 != runningRequests.end(); iter2++) {
-                        Request *request = iter2->get();
+                    bool found = proxyCheckInfo->answered > 0; // between two of its questions no request is running
+                    for (auto &runningRequest : runningRequests) {
+                        Request *request = runningRequest.get();
                         if (connection->getConnectionToken() == request->connectionToken && request->requestToken == proxyCheckInfo->requestToken && (request->connectionType & 0x0000ffff) == ConnectionTypeProxy) {
-                            request->completed = true;
-                            DEBUG_D("2) erase request %d 0x%" PRIx64, request->requestToken, request->messageId);
-                            runningRequests.erase(iter2);
-                            proxyCheckInfo->onRequestTime(-1);
                             found = true;
                             break;
                         }
                     }
                     if (found) {
-                        proxyActiveChecks.erase(iter);
-                        if (!proxyCheckQueue.empty()) {
-                            proxyCheckInfo = proxyCheckQueue[0].release();
-                            proxyCheckQueue.erase(proxyCheckQueue.begin());
-                            checkProxyInternal(proxyCheckInfo);
-                        }
+                        endProxyCheck(proxyCheckInfo->connectionNum, proxyCheckInfo->failed(getCurrentTimeMonotonicMillis()));
                     }
                     break;
                 }
@@ -1538,27 +1530,22 @@ void ConnectionsManager::processServerResponse(TLObject *message, int64_t messag
         } else {
             auto response = (TL_pong *) message;
             if (response->ping_id >= 2000000) {
-                for (auto iter = proxyActiveChecks.begin(); iter != proxyActiveChecks.end(); iter++) {
-                    ProxyCheckInfo *proxyCheckInfo = iter->get();
+                for (auto &proxyActiveCheck : proxyActiveChecks) {
+                    ProxyCheckInfo *proxyCheckInfo = proxyActiveCheck.get();
                     if (proxyCheckInfo->pingId == response->ping_id) {
                         for (auto iter2 = runningRequests.begin(); iter2 != runningRequests.end(); iter2++) {
                             Request *request = iter2->get();
-                            if (request->requestToken == proxyCheckInfo->requestToken) {
+                            if ((request->connectionType & 0x0000ffff) == ConnectionTypeProxy && request->respondsToMessageId(response->msg_id)) {
                                 int64_t ping = llabs(getCurrentTimeMonotonicMillis() - request->startTimeMillis);
                                 if (LOGS_ENABLED) DEBUG_D("got ping response for request %p, %" PRId64, request->rawRequest, ping);
                                 request->completed = true;
-                                proxyCheckInfo->onRequestTime(ping);
                                 DEBUG_D("3) erase request %d 0x%" PRIx64, request->requestToken, request->messageId);
                                 runningRequests.erase(iter2);
+                                if (onProxyCheckAnswer(proxyCheckInfo, ping)) {
+                                    endProxyCheck(proxyCheckInfo->connectionNum, proxyCheckInfo->passed(getCurrentTimeMonotonicMillis()));
+                                }
                                 break;
                             }
-                        }
-                        proxyActiveChecks.erase(iter);
-
-                        if (!proxyCheckQueue.empty()) {
-                            proxyCheckInfo = proxyCheckQueue[0].release();
-                            proxyCheckQueue.erase(proxyCheckQueue.begin());
-                            scheduleCheckProxyInternal(proxyCheckInfo);
                         }
                         break;
                     }
@@ -4118,13 +4105,15 @@ void ConnectionsManager::setIpStrategy(uint8_t value) {
     });
 }
 
-int64_t ConnectionsManager::checkProxy(std::string address, uint16_t port, std::string username, std::string password, std::string secret, onRequestTimeFunc requestTimeFunc, jobject ptr1) {
+int64_t ConnectionsManager::checkProxy(std::string address, uint16_t port, std::string username, std::string password, std::string secret, int32_t questions, int32_t timeout, onRequestTimeFunc requestTimeFunc, jobject ptr1) {
     auto proxyCheckInfo = new ProxyCheckInfo();
     proxyCheckInfo->address = address;
     proxyCheckInfo->port = port;
     proxyCheckInfo->username = username;
     proxyCheckInfo->password = password;
     proxyCheckInfo->secret = decodeSecret(secret);
+    proxyCheckInfo->questions = questions;
+    proxyCheckInfo->timeout = timeout;
     proxyCheckInfo->onRequestTime = requestTimeFunc;
     proxyCheckInfo->pingId = ++lastPingProxyId;
     proxyCheckInfo->instanceNum = instanceNum;
@@ -4182,6 +4171,115 @@ void ConnectionsManager::checkProxyInternal(ProxyCheckInfo *proxyCheckInfo) {
             }
             proxyCheckQueue.push_back(std::unique_ptr<ProxyCheckInfo>(proxyCheckInfo));
         }
+    }
+}
+
+// After the first answer, a check's other questions go out this far apart (ms), and no more than so many wait for their answers.
+static const uint32_t PROXY_QUESTION_GAP = 30;
+static const int32_t PROXY_QUESTIONS_WAITING = 16;
+// On a slow link they do not go on for ever: after this long (ms) no more are asked, and the check ends with the last answer.
+static const int64_t PROXY_QUESTIONS_TIME = 4000;
+// The connection has fallen silent when no answer comes for four times as long as the first one took, but at least and at most (ms):
+static const int64_t PROXY_SILENCE_MIN = 2000;
+static const int64_t PROXY_SILENCE_MAX = 10000;
+
+// Returns true when that was the last one.
+bool ConnectionsManager::onProxyCheckAnswer(ProxyCheckInfo *proxyCheckInfo, int64_t time) {
+    if (proxyCheckInfo->answered == 0) {
+        proxyCheckInfo->asked = 1;
+        proxyCheckInfo->ping = std::max<int64_t>(1, time);
+        proxyCheckInfo->firstAnswerAt = getCurrentTimeMonotonicMillis();
+    }
+    proxyCheckInfo->answered++;
+    proxyCheckInfo->waitingSince = getCurrentTimeMonotonicMillis();
+    if (proxyCheckInfo->waitingSince - proxyCheckInfo->firstAnswerAt >= PROXY_QUESTIONS_TIME) {
+        proxyCheckInfo->questions = proxyCheckInfo->asked;
+    }
+    if (proxyCheckInfo->answered >= proxyCheckInfo->questions) {
+        return true;
+    }
+    if (proxyCheckTimer == nullptr) {
+        proxyCheckTimer = new Timer(instanceNum, [&] {
+            proceedProxyChecks();
+        });
+        proxyCheckTimer->setTimeout(PROXY_QUESTION_GAP, true);
+    }
+    proxyCheckTimer->start();
+    return false;
+}
+
+bool ConnectionsManager::proxyFellSilent(ProxyCheckInfo *proxyCheckInfo, int64_t now) {
+    return proxyCheckInfo->asked > proxyCheckInfo->answered &&
+           now - proxyCheckInfo->waitingSince > std::min(PROXY_SILENCE_MAX, std::max(PROXY_SILENCE_MIN, 4 * proxyCheckInfo->ping));
+}
+
+bool ConnectionsManager::nextProxyQuestion(ProxyCheckInfo *proxyCheckInfo, int64_t now) {
+    if (proxyCheckInfo->asked >= proxyCheckInfo->questions || proxyCheckInfo->asked - proxyCheckInfo->answered >= PROXY_QUESTIONS_WAITING) {
+        return false;
+    }
+    if (proxyCheckInfo->asked++ == proxyCheckInfo->answered) {
+        proxyCheckInfo->waitingSince = now;
+    }
+    return true;
+}
+
+void ConnectionsManager::proceedProxyChecks() {
+    int64_t now = getCurrentTimeMonotonicMillis();
+    bool goesOn = engine != nullptr && engineProceedProxyChecks(now);
+    std::vector<ProxyCheckInfo *> checks;
+    for (auto &proxyActiveCheck : proxyActiveChecks) {
+        if (proxyActiveCheck->answered > 0) {
+            checks.push_back(proxyActiveCheck.get());
+        }
+    }
+    for (auto proxyCheckInfo : checks) {
+        int32_t connectionNum = proxyCheckInfo->connectionNum;
+        if (proxyFellSilent(proxyCheckInfo, now)) {
+            endProxyCheck(connectionNum, proxyCheckInfo->failed(now));
+            Connection *connection = getDatacenterWithId(DEFAULT_DATACENTER_ID)->getProxyConnection((uint8_t) connectionNum, false, false);
+            if (connection != nullptr) {
+                connection->suspendConnection();
+            }
+            continue;
+        }
+        goesOn = true;
+        if (nextProxyQuestion(proxyCheckInfo, now)) {
+            auto request = new TL_ping();
+            request->ping_id = proxyCheckInfo->pingId;
+            proxyCheckInfo->requestToken = sendRequest(request, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin, DEFAULT_DATACENTER_ID, (ConnectionType) (ConnectionTypeProxy | (connectionNum << 16)), true, 0);
+        }
+    }
+    if (!goesOn) {
+        proxyCheckTimer->stop();
+    }
+}
+
+// Its questions that wait for an answer go with it, and the next check gets the connection.
+void ConnectionsManager::endProxyCheck(int32_t connectionNum, int64_t time) {
+    uint32_t connectionType = ConnectionTypeProxy | (connectionNum << 16);
+    for (auto requests : {&runningRequests, &requestsQueue}) {
+        for (auto iter = requests->begin(); iter != requests->end();) {
+            Request *request = iter->get();
+            if (request->connectionType == connectionType) {
+                request->completed = true;
+                DEBUG_D("2) erase request %d 0x%" PRIx64, request->requestToken, request->messageId);
+                iter = requests->erase(iter);
+            } else {
+                iter++;
+            }
+        }
+    }
+    for (auto iter = proxyActiveChecks.begin(); iter != proxyActiveChecks.end(); iter++) {
+        if (iter->get()->connectionNum == connectionNum) {
+            iter->get()->onRequestTime(time);
+            proxyActiveChecks.erase(iter);
+            break;
+        }
+    }
+    if (!proxyCheckQueue.empty()) {
+        ProxyCheckInfo *proxyCheckInfo = proxyCheckQueue[0].release();
+        proxyCheckQueue.erase(proxyCheckQueue.begin());
+        scheduleCheckProxyInternal(proxyCheckInfo);
     }
 }
 

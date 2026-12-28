@@ -96,11 +96,13 @@ import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundPro
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import me.vkryl.android.animator.BoolAnimator;
 
@@ -352,6 +354,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             } else {
                 if (currentInfo.checking) {
                     status = getString(R.string.Checking);
+                    colorKey = Theme.key_windowBackgroundWhiteGrayText2;
+                } else if (currentInfo.available && ProxyCheckScheduler.getInstance().isDropping(currentInfo)) {
+                    status = getString(R.string.ProxyListUnstable); // it answers, and its connection does not last
+                    showPing = currentInfo.ping != 0;
                     colorKey = Theme.key_windowBackgroundWhiteGrayText2;
                 } else if (currentInfo.available) {
                     status = getString(R.string.Available);
@@ -1282,14 +1288,24 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
             boolean isChecking = checking;
             myOrderStale = false;
+            final Set<SharedConfig.ProxyInfo> unstable = new HashSet<>();
+            for (SharedConfig.ProxyInfo info : proxyList) {
+                if (ProxyCheckScheduler.getInstance().isDropping(info)) {
+                    unstable.add(info);
+                }
+            }
             Collections.sort(proxyList, (o1, o2) -> {
                 long bias1 = SharedConfig.currentProxy == o1 ? -200000 : 0;
                 if (!o1.available) {
                     bias1 += 100000;
+                } else if (unstable.contains(o1)) {
+                    bias1 += 50000;
                 }
                 long bias2 = SharedConfig.currentProxy == o2 ? -200000 : 0;
                 if (!o2.available) {
                     bias2 += 100000;
+                } else if (unstable.contains(o2)) {
+                    bias2 += 50000;
                 }
                 return Long.compare(isChecking && o1 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o1) * 10000L : o1.ping + bias1,
                         isChecking && o2 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o2) * 10000L : o2.ping + bias2);
@@ -1418,23 +1434,31 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         return out;
     }
 
-    /** The connected proxy first, then available ones by ping, then those being checked, then the rest. */
+    /** The connected proxy first, then available ones by ping (those whose connection is known to last before the others, and the
+     *  unstable ones after them), then those being checked, then the rest. */
     private static int listRank(SharedConfig.ProxyInfo info) {
         if (info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
             return 0;
         }
         if (info.available) {
-            return 1;
+            final ProxyCheckScheduler scheduler = ProxyCheckScheduler.getInstance();
+            return scheduler.isDropping(info) ? 3 : scheduler.lasts(info) ? 1 : 2;
         }
-        return info.checking ? 2 : 3;
+        return info.checking ? 4 : 5;
     }
 
-    static int compareForList(SharedConfig.ProxyInfo a, SharedConfig.ProxyInfo b) {
-        final int ra = listRank(a), rb = listRank(b);
-        if (ra != rb) {
-            return Integer.compare(ra, rb);
+    static void sortForList(List<SharedConfig.ProxyInfo> proxies) {
+        final Map<SharedConfig.ProxyInfo, Integer> ranks = new IdentityHashMap<>(); // first: what is known of a proxy has an age
+        for (int i = 0; i < proxies.size(); i++) {
+            ranks.put(proxies.get(i), listRank(proxies.get(i)));
         }
-        return ra == 1 ? Long.compare(a.ping, b.ping) : 0;
+        Collections.sort(proxies, (a, b) -> { // stable: ties keep the list's order
+            final int ra = ranks.get(a), rb = ranks.get(b);
+            if (ra != rb) {
+                return Integer.compare(ra, rb);
+            }
+            return ra >= 1 && ra <= 3 ? Long.compare(a.ping, b.ping) : 0;
+        });
     }
 
     /** Connects to the proxy the user tapped: its row, or a list's Fastest. */
