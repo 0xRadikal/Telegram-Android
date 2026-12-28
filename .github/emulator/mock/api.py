@@ -4,7 +4,8 @@
 mock-telegram (patch_server.py: the engine's own test server) speaks MTProto and asks this program for every API answer. Formats are
 those of the app's layer 236 (TLRPC.java, ApiScheme.cpp). What is not known here is answered with 400 MOCK, which the app takes.
 Control and record, JSON over HTTP on 127.0.0.1:9501: GET /calls?since=N, GET /health, and GET /once?call=NAME&code=420&error=FLOOD_WAIT_20[&paged=1]
-or /once?call=TL_updates_getDifference&too_long=1: the next such call (paged: for chats that are not the first ones) gets that answer, once.
+or /once?call=TL_updates_getDifference&too_long=1: the next such call (paged: for chats that are not the first ones) gets that answer, once;
+with later=9000 it is ready only after 9 s.
 Usage: api.py <out directory> [<number of chats>]        Standard library only."""
 import base64
 import gzip
@@ -162,11 +163,11 @@ def answer(name, body):
         peer = struct.unpack('<I', body[p[0]:p[0] + 4])[0]
         p[0] += {0x7f3b18ea: 4, 0x7da07ec9: 4, 0x35a95cb9: 12, 0xdde8a54c: 20, 0x27bcbbfc: 20}.get(peer, 4)
         limit = i32()
-        take(name, paged=offset_id != 0)
+        ordered = take(name, paged=offset_id != 0) or {}
         if folder == 1:
             return C(0x2dfdd993) + I(0) + V([]) + V([]) + V([]) + V([]), {'folder': 1}
         r, n = dialogs(offset_date, offset_id, limit, bool(flags & 1))
-        return r, {'offset_date': offset_date, 'offset_id': offset_id, 'limit': limit, 'rows': n}
+        return r, {'offset_date': offset_date, 'offset_id': offset_id, 'limit': limit, 'rows': n, **({'later': int(ordered['later'])} if 'later' in ordered else {})}
     if name == 'TL_messages_getPinnedDialogs':
         rows = [c for c in chats if c['pinned']] if i32() == 0 else []
         return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(),
@@ -178,8 +179,9 @@ def answer(name, body):
     if name == 'TL_updates_getState':
         return state(), None
     if name == 'TL_updates_getDifference':
-        if take(name):
-            return C(0x4afe8f6d) + I(100), {'too_long': True}
+        ordered = take(name)
+        if ordered:
+            return C(0x4afe8f6d) + I(100), {'too_long': True, 'later': int(ordered.get('later', 0))}
         return C(0x5d75a138) + I(int(time.time())) + I(1), None
     if name == 'TL_contacts_getContacts':
         return C(0xeae87e42) + V([]) + I(0) + V([]), None
@@ -232,6 +234,8 @@ def serve(s):
             rec['bytes'] = len(r)
             if extra:
                 rec.update(extra)
+                if extra.get('later'):
+                    r, kind = struct.pack('<I', extra['later']) + r, 3
         except Mock:
             r, kind = I(400) + b'MOCK', 1
             rec['error'] = 'MOCK'

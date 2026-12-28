@@ -43,7 +43,18 @@ one('''            help_test: HelpTestReply::Answer,
         })));''')
 one('''                                        None => api::ApiReply::Error(400, "METHOD_INVALID".into()),
 ''', '''                                        None => match external_call(options.datacenter_id, permanent, constructor, &body) {
-                                            Some(Some(reply)) => reply,
+                                            Some(Some((reply, 0))) => reply,
+                                            Some(Some((reply, later))) => {
+                                                if let api::ApiReply::Result(result) = &reply {
+                                                    delayed.push(Delayed {
+                                                        at: clock + Duration::from_millis(later),
+                                                        session_id,
+                                                        body: sp::rpc_result(message.msg_id, result),
+                                                    });
+                                                    session.answered_queries.insert(message.msg_id, 0);
+                                                }
+                                                continue;
+                                            }
                                             Some(None) => continue,
                                             None => api::ApiReply::Error(400, "METHOD_INVALID".into()),
                                         },
@@ -64,8 +75,9 @@ one('''            _ => return (None, flags),
 /// Lab: the program that answers API calls (api.py).
 pub static EXTERNAL: std::sync::OnceLock<Mutex<TcpStream>> = std::sync::OnceLock::new();
 
-/// One call: length, datacenter, key, constructor, body; the answer: length, kind (0 a result, 1 an error, 2 none at all), body.
-fn external_call(dc: i32, key: u64, constructor: u32, body: &[u8]) -> Option<Option<api::ApiReply>> {
+/// One call: length, datacenter, key, constructor, body; the answer: length, kind (0 a result, 1 an error, 2 none at all, 3 a result that
+/// is ready only after some ms, which come before it), body.
+fn external_call(dc: i32, key: u64, constructor: u32, body: &[u8]) -> Option<Option<(api::ApiReply, u64)>> {
     let mut stream = EXTERNAL.get()?.lock().unwrap();
     let mut frame = Vec::with_capacity(body.len() + 20);
     frame.extend_from_slice(&((body.len() + 16) as u32).to_le_bytes());
@@ -79,16 +91,40 @@ fn external_call(dc: i32, key: u64, constructor: u32, body: &[u8]) -> Option<Opt
     let mut answer = vec![0u8; u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize];
     stream.read_exact(&mut answer).ok()?;
     Some(match head[4] {
-        0 => Some(api::ApiReply::Result(answer)),
-        1 => Some(api::ApiReply::Error(
-            i32::from_le_bytes([answer[0], answer[1], answer[2], answer[3]]),
-            String::from_utf8_lossy(&answer[4..]).into_owned(),
+        0 => Some((api::ApiReply::Result(answer), 0)),
+        1 => Some((
+            api::ApiReply::Error(
+                i32::from_le_bytes([answer[0], answer[1], answer[2], answer[3]]),
+                String::from_utf8_lossy(&answer[4..]).into_owned(),
+            ),
+            0,
         )),
+        3 => {
+            let later = u32::from_le_bytes([answer[0], answer[1], answer[2], answer[3]]);
+            Some((api::ApiReply::Result(answer[4..].to_vec()), u64::from(later)))
+        }
         _ => None,
     })
 }
 
 /// Skips the JSONValue''')
+# A real server tells of every new session, and the app asks what it has missed then (updates.getDifference). This one did not, so nothing
+# that begins with an absence could happen in the lab (run 52194683511).
+one('''        let session = shared_ref.sessions.entry(session_id).or_insert_with(|| {
+''', '''        let mut new_session = false;
+        let session = shared_ref.sessions.entry(session_id).or_insert_with(|| {
+            new_session = true;
+''')
+one('''        session.peer.salt = salt;
+        if !http {
+''', '''        session.peer.salt = salt;
+        if new_session && EXTERNAL.get().is_some() {
+            let first_id = decoded.messages.iter().map(|m| m.msg_id).min().unwrap_or(decoded.header.msg_id);
+            let unique_id = session_id.wrapping_mul(6_364_136_223_846_793_005) | 1;
+            outgoing.push((sp::new_session_created(first_id, unique_id, salt), true));
+        }
+        if !http {
+''')
 # tgnet's own handshake derives the first salt from the nonces, as the real server does; the test server has one fixed salt and refused
 # every bind for it. Salts are not what the lab is about.
 one('''        } else if decoded.header.salt != salt

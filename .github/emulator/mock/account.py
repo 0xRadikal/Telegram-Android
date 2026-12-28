@@ -629,7 +629,7 @@ def scenario_closed(lc, engines, seconds):
 
 def scenario_gap(lc, engines, seconds):
     """The first load was interrupted; the app starts again after a long absence, and a page of the old list is still on its way when the
-    server has it throw that list away (getDifference: differenceTooLong). The page is answered last: FLOOD_WAIT, as real servers say."""
+    server has it throw that list away (getDifference: differenceTooLong). That page is ready last: a real server may take its time as well."""
     for e in engines:
         name = 'gap-' + e
         proxy, prof = CASES['edge']
@@ -646,14 +646,13 @@ def scenario_gap(lc, engines, seconds):
         d.netlab('/profile', CASES['proxy'][1])
         d.netlab('/kill', {})
         n0 = api('/health')['calls']
-        api('/once?call=TL_updates_getDifference&code=420&error=FLOOD_WAIT_9')
-        api('/once?call=TL_updates_getDifference&too_long=1')
-        api('/once?call=TL_messages_getDialogs&code=420&error=FLOOD_WAIT_25&paged=1')
+        api('/once?call=TL_updates_getDifference&too_long=1&later=9000')
+        api('/once?call=TL_messages_getDialogs&paged=1&later=25000')
         t1 = d.device_ms()
         d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
         time.sleep(1.5)
         for _ in range(14):                                         # to the end of what is there: the next page is asked for
-            if any(c['call'] == 'TL_messages_getDialogs' and c.get('error') for c in api('/calls?since=%d' % n0)):
+            if any(c['call'] == 'TL_messages_getDialogs' and c.get('later') for c in api('/calls?since=%d' % n0)):
                 break
             d.shell('input swipe %d %d %d %d 90' % (d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.8), d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.2)))
             time.sleep(0.5)
@@ -661,7 +660,7 @@ def scenario_gap(lc, engines, seconds):
         t = {}
         for c in api('/calls?since=%d' % n0):
             if c['call'] in ('TL_updates_getDifference', 'TL_messages_getDialogs', 'TL_messages_getPinnedDialogs') and c.get('folder') != 1:
-                t.setdefault('asked', []).append([round((c['t'] - t1) / 1000, 1), c['call'].split('_get')[1], c.get('offset_id'), c.get('rows'), c.get('error') or ('TOO_LONG' if c.get('too_long') else None)])
+                t.setdefault('asked', []).append([round((c['t'] - t1) / 1000, 1), c['call'].split('_get')[1], c.get('offset_id'), c.get('rows'), ('TOO_LONG ' if c.get('too_long') else '') + ('ready after %d ms' % c['later'] if c.get('later') else '')])
         r.update(t)
         r['then'] = stored()
         d.screenshot(name)
