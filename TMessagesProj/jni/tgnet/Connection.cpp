@@ -72,6 +72,7 @@ void Connection::onReceivedData(NativeByteBuffer *buffer) {
     AES_ctr128_encrypt(buffer->bytes(), buffer->bytes(), buffer->limit(), &decryptKey, decryptIv, decryptCount, &decryptNum);
     
     failedConnectionCount = 0;
+    receivedSinceConnect += buffer->limit();
 
     if (connectionType == ConnectionTypeGeneric || connectionType == ConnectionTypeTemp || connectionType == ConnectionTypeGenericMedia) {
         receivedDataAmount += buffer->limit();
@@ -671,12 +672,17 @@ void Connection::onDisconnectedInternal(int32_t reason, int32_t error) {
     }
     generation++;
     firstPacketSent = false;
+    if (connectionType == ConnectionTypeGeneric && receivedSinceConnect > 0) {
+        bool unfinished = restOfTheData != nullptr && lastPacketLength != 0;
+        ConnectionsManager::getInstance(currentDatacenter->instanceNum).noteMainConnectionEnd(this, receivedSinceConnect, unfinished ? restOfTheData->bytes() : nullptr, unfinished ? restOfTheData->position() : 0, lastPacketLength);
+    }
     if (restOfTheData != nullptr) {
         restOfTheData->reuse();
         restOfTheData = nullptr;
     }
     lastPacketLength = 0;
     receivedDataAmount = 0;
+    receivedSinceConnect = 0;
     wasConnected = false;
     if (connectionState != TcpConnectionStageSuspended && connectionState != TcpConnectionStageIdle) {
         connectionState = TcpConnectionStageIdle;

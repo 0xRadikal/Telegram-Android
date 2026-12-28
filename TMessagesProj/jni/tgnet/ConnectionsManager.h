@@ -55,6 +55,7 @@ public:
     int64_t getCurrentTimeMonotonicMillis();
     int32_t getCurrentTime();
     int32_t getCurrentPingTime();
+    int64_t takeLastConnectionBytes();
     uint32_t getCurrentDatacenterId();
     int64_t getCurrentAuthKeyId();
     bool isTestBackend();
@@ -134,6 +135,7 @@ private:
     void scheduleEvent(EventObject *eventObject, uint32_t time);
     void removeEvent(EventObject *eventObject);
     void onConnectionClosed(Connection *connection, int reason);
+    void noteMainConnectionEnd(Connection *connection, int64_t received, uint8_t *packet, uint32_t there, uint32_t length);
     void onConnectionConnected(Connection *connection);
     void onConnectionQuickAckReceived(Connection *connection, int32_t ack);
     void onConnectionDataReceived(Connection *connection, NativeByteBuffer *data, uint32_t length);
@@ -220,6 +222,8 @@ private:
     int64_t pushSessionId = 0;
     int32_t currentPingTime = 0;
     int32_t currentPingTimeLive = 0;
+    // What the account's main connection had received when it ended, the last one that did; 0: told already. In the upper half: takeLastConnectionBytes in Java
+    std::atomic<int64_t> lastConnectionBytes{0};
     bool registeringForPush = false;
     int64_t lastPushPingTime = 0;
     int32_t nextPingTimeOffset = 60000 * 3;

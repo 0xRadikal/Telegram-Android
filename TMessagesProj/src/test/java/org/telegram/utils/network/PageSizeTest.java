@@ -8,109 +8,128 @@ import org.junit.Test;
 
 public class PageSizeTest {
     private static final String A = "1 proxy.example:443", B = "0 proxy.example:443";
+    private static final int KB = 1024;
 
     private static PageSize chats() {
-        return new PageSize(100, 10, 5);
+        return new PageSize(100, 10);
     }
 
-    /** Asks for a page and gets it. */
-    private static int page(PageSize p) {
-        final int n = p.of(100, A);
-        p.arrived(n, A);
-        return n;
+    /** The connection was lost with this page on its way: is it asked for again, and how many then? */
+    private static int lost(PageSize p, PageSize.Page page, long bytes, long cut) {
+        p.lost(bytes);
+        return p.lost(page, bytes, cut) ? p.of(100, false, A).rows : 0;
     }
 
-    @Test public void asMuchAsHasCome() {
+    @Test public void asTelegramDoes() {
         PageSize p = chats();
-        final int[] sizes = {10, 10, 20, 40, 80, 100, 100};
-        for (int n : sizes) assertEquals(n, page(p));
-        p.lost();
-        assertEquals("it was carried once: that a connection is lost now and then changes nothing", 100, page(p));
-        assertEquals("a caller may want less", 7, p.of(7, A));
-        assertEquals("but not more", 100, p.of(500, A));
-    }
-
-    /** The rule must never ask for what a new connection cannot carry: whatever that is, and wherever the last one was cut. */
-    @Test public void nothingThatCannotCome() {
-        for (int limit = 10; limit <= 300; limit++) {        // chats that one connection carries
-            for (int before = 0; before <= limit; before += 5) { // it has carried other things before
-                PageSize p = chats();
-                int room = limit - before;
-                for (int i = 0; i < 30; i++) {
-                    final int n = p.of(100, A);
-                    assertTrue(n + " asked for, " + limit + " fit", n <= limit);
-                    if (n > room) {                          // cut in the middle: it comes over the next one
-                        p.lost();
-                        room = limit;
-                    }
-                    room -= n;
-                    p.arrived(n, A);
-                }
-                assertEquals("and it does not stay small for nothing", true, p.of(100, A) * 4 >= Math.min(100, limit));
-            }
+        assertEquals("the first page of an empty list is a small one", 10, p.of(100, true, A).rows);
+        for (int i = 0; i < 5; i++) {
+            PageSize.Page page = p.of(100, false, A);
+            assertEquals(100, page.rows);
+            p.arrived(page);
         }
+        assertEquals("a caller may want less", 7, p.of(7, true, A).rows);
+        assertEquals("but not more", 100, p.of(500, false, A).rows);
     }
 
-    /** 4 KB: not even ten. */
-    @Test public void aPageThatDoesNotCome() {
+    /** Iran: 50 to 140 KB a connection, and the page comes over the second or third. */
+    @Test public void whatFitsWaitsForItsTurn() {
         PageSize p = chats();
-        p.late(p.of(100, A), A);
-        assertEquals(5, p.of(100, A));
-        p.late(5, A);
-        assertEquals("the smallest is not given up", 5, p.of(100, A));
-        assertEquals(5, page(p));
-        p.lost();
-        assertEquals(5, page(p));
-        assertEquals(5, page(p));
-        assertEquals("the trouble is over", 10, page(p));
-        assertEquals(20, page(p));
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 30; i++) {
+            assertEquals("others went first", 0, lost(p, page, 60 * KB, 0));
+            assertEquals("it was cut, and would have fitted alone", 0, lost(p, page, 80 * KB, 51 * KB));
+            assertEquals("the connection had little to carry", 0, lost(p, page, 33 * KB, 0));
+            assertEquals("or nothing: an outage", 0, lost(p, page, 7 * KB, 0));
+        }
+        assertEquals(100, p.of(100, false, A).rows);
     }
 
-    @Test public void aLargeOneThatDoesNotCome() {
+    /** 40 KB: the client says how long the page is. */
+    @Test public void tooLong() {
         PageSize p = chats();
-        for (int i = 0; i < 5; i++) page(p);
-        assertEquals(100, p.of(100, A));
-        p.late(100, A);
-        assertEquals("from the start: ten had come", 10, page(p));
-        assertEquals(10, page(p));
-        assertEquals(20, page(p));
+        assertEquals("half of what the connection had carried", 39, lost(p, p.of(100, false, A), 40 * KB, 51 * KB));
+        PageSize heavy = chats();
+        assertEquals("144 KB for 100 of them", 14, lost(heavy, heavy.of(100, false, A), 40 * KB, 144_000));
     }
 
-    @Test public void late() {
+    @Test public void moreWhereThereIsRoom() {
         PageSize p = chats();
-        assertTrue(p.isLate(20, 30_000, 8_192, 1));
-        assertFalse("it may still come", p.isLate(20, 29_999, 90_000, 3));
-        assertFalse("an outage: nothing arrives", p.isLate(20, 600_000, 8_191, 9));
-        assertFalse("GPRS: the connection holds, and the page takes its time", p.isLate(100, 60_000, 300_000, 0));
-        assertFalse("there is no smaller one", p.isLate(5, 600_000, 900_000, 9));
-        assertTrue(p.canShrink(6));
-        assertFalse(p.canShrink(5));
+        assertEquals("two thirds of 90 KB", 64, lost(p, p.of(100, false, A), 90 * KB, 96_000));
+        assertEquals("the one that carried most counts, not the last", 64, lostNow(p, 20 * KB));
+        for (int i = 0; i < 8; i++) p.lost(30 * KB);
+        assertEquals("nor one of long ago", 16, p.of(100, false, A).rows);
     }
 
-    /** As the app has it: three at first, and the pinned ones beside them. A list that begins anew begins so again, whatever had come. */
-    @Test public void aNewList() {
-        PageSize p = new PageSize(100, 3, 1);
-        final int[] sizes = {3, 3, 6, 12, 24, 48, 96, 100};
-        for (int n : sizes) assertEquals(n, page(p));
-        p.restart();
-        for (int n : sizes) assertEquals(n, page(p));
-        p.late(3, A);
-        assertEquals(1, p.of(100, A));
-        p.restart();
-        assertEquals("what was too much for the last list may do for this one", 3, p.of(100, A));
+    private static int lostNow(PageSize p, long bytes) {
+        p.lost(bytes);
+        return p.of(100, false, A).rows;
+    }
+
+    /** 16 KB: the engine cannot say what was on its way. */
+    @Test public void aGuess() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        assertEquals("a page of 50 KB at least, and 16 KB came", 16, lost(p, page, 16 * KB, 0));
+        page = p.of(100, false, A);
+        assertEquals(0, lost(p, page, 16 * KB, 0));
+        assertEquals(0, lost(p, page, 16 * KB, 0));
+        assertEquals("three times in vain: they must be heavier", 8, lost(p, page, 16 * KB, 0));
+        page = p.of(100, false, A);
+        for (int i = 0; i < 2; i++) assertEquals(0, lost(p, page, 16 * KB, 0));
+        assertEquals(4, lost(p, page, 16 * KB, 0));
+        PageSize q = chats();
+        page = q.of(60, false, A);
+        assertEquals("30 KB at least, and 24 came: once may be chance", 0, lost(q, page, 24 * KB, 0));
+        assertEquals(24, lost(q, page, 24 * KB, 0));
+    }
+
+    /** It fits alone, but the pinned chats come again before it each time. */
+    @Test public void notBesideOthers() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(10, false, A);
+        assertEquals(0, lost(p, page, 20 * KB, 14_600));
+        assertEquals(0, lost(p, page, 20 * KB, 14_600));
+        assertEquals(5, lost(p, page, 20 * KB, 14_600));
+        page = p.of(100, false, A);
+        assertEquals(5, page.rows);
+        p.arrived(page);
+        assertEquals("and a little more each time one has come", 7, p.of(100, false, A).rows);
+    }
+
+    @Test public void itGrowsWithWhatHasCome() {
+        PageSize p = chats();
+        lost(p, p.of(100, false, A), 16 * KB, 0);
+        int came = 0, last = 0;
+        for (int i = 0; i < 12; i++) {
+            PageSize.Page page = p.of(100, false, A);
+            assertTrue(page.rows >= last);
+            p.arrived(page);
+            came += page.rows;
+            last = page.rows;
+        }
+        assertEquals("over one connection that lasts: it is as before", 100, last);
+        p.lost(16 * KB);
+        assertEquals("until it is lost", 16, p.of(100, false, A).rows);
+    }
+
+    @Test public void oneIsTheLeast() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 60; i++) if (lost(p, page, 9 * KB, 0) > 0) page = p.of(100, false, A);
+        assertEquals(1, page.rows);
+        for (int i = 0; i < 9; i++) assertEquals("there is no smaller one", 0, lost(p, page, 9 * KB, 20_000));
     }
 
     /** Another network, or another proxy: nothing learned holds, and what was asked for before says nothing. */
     @Test public void anotherPath() {
         PageSize p = chats();
-        for (int i = 0; i < 5; i++) page(p);
-        assertEquals(10, p.of(100, B));
-        p.arrived(100, A);
-        assertEquals(10, p.of(100, B));
-        p.late(10, A);
-        assertEquals(10, p.of(100, B));
-        p.late(10, B);
-        assertEquals(5, p.of(100, B));
-        assertEquals("back again: from the start", 10, p.of(100, A));
+        PageSize.Page page = p.of(100, false, A);
+        assertEquals(16, lost(p, page, 16 * KB, 0));
+        assertEquals(100, p.of(100, false, B).rows);
+        assertFalse(p.lost(page, 16 * KB, 0));
+        p.arrived(page);
+        assertEquals(100, p.of(100, false, B).rows);
+        assertEquals("back again: from the start", 100, p.of(100, false, A).rows);
     }
 }

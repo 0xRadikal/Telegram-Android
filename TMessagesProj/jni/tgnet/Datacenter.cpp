@@ -1278,6 +1278,35 @@ bool Datacenter::decryptServerResponse(int64_t keyId, uint8_t *key, uint8_t *dat
     return !error;
 }
 
+// The message that an encrypted answer is to, by the answer's first 104 bytes: its key's id, its message key, and 80 bytes of it. 0: they do not say.
+int64_t Datacenter::answeredMessageId(uint8_t *packet, Connection *connection) {
+    int64_t authKeyId;
+    int64_t keyId;
+    ByteArray *authKey = getAuthKey(connection->getConnectionType(), false, &authKeyId, 1);
+    memcpy(&keyId, packet, sizeof(int64_t));
+    if (authKey == nullptr || authKeyId != keyId) {
+        return 0;
+    }
+    uint8_t key[64];
+    uint8_t head[80];
+    memcpy(head, packet + 24, sizeof(head));
+    generateMessageKey(instanceNum, authKey->bytes, packet + 8, key, true, 2);
+    aesIgeEncryption(head, key, key + 32, false, false, sizeof(head));
+    // salt, session, message id, sequence number, length; then rpc_result, or a container whose first message it is
+    uint32_t position = 32;
+    uint32_t constructor;
+    memcpy(&constructor, head + position, sizeof(uint32_t));
+    if (constructor == TL_msg_container::constructor) {
+        position += 8 + 16;
+        memcpy(&constructor, head + position, sizeof(uint32_t));
+    }
+    int64_t messageId = 0;
+    if (constructor == TL_rpc_result::constructor) {
+        memcpy(&messageId, head + position + 4, sizeof(int64_t));
+    }
+    return messageId;
+}
+
 bool Datacenter::hasPermanentAuthKey() {
     return authKeyPerm != nullptr;
 }
