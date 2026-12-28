@@ -2174,23 +2174,22 @@ void ConnectionsManager::removeRequestFromGuid(int32_t requestToken) {
     }
 }
 
-// Proxy Lists (REVIEW R253): a page of chats gets a new message id with a new session, and whenever requests have to begin with initConnection again. The server keeps
-// an answer for each id, and sends them first over every new connection: where one carries 16 KB, nothing else came as long as one of them was still wanted.
+// Proxy Lists (REVIEW R253): a page of chats gets a new message id with a new session, and whenever requests have to begin with initConnection again. An answer to the
+// old id is no longer recognized, but the server keeps it, and sends it first over every new connection: where one carries 16 KB, nothing else ever came.
 void ConnectionsManager::giveMessageId(Request *request) {
     request->messageId = generateMessageId();
     if ((request->requestFlags & RequestFlagNotHeldBack) != 0) {
-        request->messageIds.push_back(request->messageId);
+        if (request->sentAs != 0) {
+            dropAnswer(request->sentAs, request->datacenterId, request->connectionType);
+        }
+        request->sentAs = request->messageId;
     }
 }
 
-void ConnectionsManager::dropAnswers(const std::vector<int64_t> &messageIds, int64_t except, uint32_t datacenterId, ConnectionType connectionType) {
-    for (int64_t messageId : messageIds) {
-        if (messageId != except) {
-            auto dropAnswer = new TL_rpc_drop_answer();
-            dropAnswer->req_msg_id = messageId;
-            sendRequest(dropAnswer, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, datacenterId, connectionType, true);
-        }
-    }
+void ConnectionsManager::dropAnswer(int64_t messageId, uint32_t datacenterId, ConnectionType connectionType) {
+    auto request = new TL_rpc_drop_answer();
+    request->req_msg_id = messageId;
+    sendRequest(request, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, datacenterId, connectionType, true);
 }
 
 bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId, bool notifyServer, bool removeFromClass, onRequestCancelDoneFunc onCancelled) {
@@ -2204,13 +2203,10 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
             request->cancelled = true;
             const char* type = request->rawRequest == nullptr ? "" : typeid(*request->rawRequest).name();
             if (LOGS_ENABLED) DEBUG_D("cancelled queued rpc request %p - %s of messageId 0x%" PRIx64, request->rawRequest, type, request->messageId);
-            std::vector<int64_t> messageIds = request->messageIds;
-            uint32_t datacenterId = request->datacenterId;
-            ConnectionType connectionType = request->connectionType;
-            requestsQueue.erase(iter);
-            if (notifyServer) {
-                dropAnswers(messageIds, 0, datacenterId, connectionType);
+            if (notifyServer && request->sentAs != 0) {
+                dropAnswer(request->sentAs, request->datacenterId, request->connectionType);
             }
+            requestsQueue.erase(iter);
             if (removeFromClass) {
                 removeRequestFromGuid(token);
             }
@@ -2275,7 +2271,7 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
             }
             if (notifyServer) {
                 auto dropAnswer = new TL_rpc_drop_answer();
-                dropAnswer->req_msg_id = request->messageId;
+                dropAnswer->req_msg_id = request->messageId != 0 ? request->messageId : request->sentAs;
                 if (onCancelled != nullptr) {
                     sendRequest(dropAnswer, ([onCancelled](TLObject *response, TL_error *error, int32_t networkType, int64_t responseTime, int64_t msgId, int32_t dcId) -> void {
                         if (onCancelled != nullptr) {
@@ -2289,7 +2285,6 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
                 } else {
                     sendRequest(dropAnswer, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, request->datacenterId, request->connectionType, true);
                 }
-                dropAnswers(request->messageIds, request->messageId, request->datacenterId, request->connectionType);
             } else if (onCancelled != nullptr) {
                 onCancelled();
             }
