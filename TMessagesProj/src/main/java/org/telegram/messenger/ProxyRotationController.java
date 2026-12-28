@@ -102,7 +102,14 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private static final long OLD_VERDICT_MS = 15_000L;
     private static final long TROUBLE_WINDOW_MS = 3 * 60_000L;
     private static final int TROUBLE_LIMIT = 3;
-    private static final long UNSTABLE_SWITCH_GAP_MS = 10 * 60_000L;
+    /**
+     * From one that keeps dropping to the next: at once, then not within a minute, then two, four ... ten. In Iran half of those whose
+     * connection passes a round's questions close it by themselves, and ten minutes on each were an hour (REVIEW R250). Where every
+     * connection drops it is the network, and to and fro would only make it worse.
+     */
+    private static final long UNSTABLE_SWITCH_GAP_MS = 60_000L, UNSTABLE_SWITCH_GAP_MAX_MS = 10 * 60_000L;
+    /** A connection that held this long: the next trouble is a new one. */
+    private static final long UNSTABLE_OVER_MS = 5 * 60_000L;
     private static final long KEPT_RECHECK_MAX_MS = 60_000L;
     /**
      * A drop counts as trouble only after this long since the proxy was chosen or the network came back: those
@@ -136,6 +143,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private long batchStartedAt;          // elapsed
     private final ArrayDeque<Long> trouble = new ArrayDeque<>(); // drops and kept-while-down rounds (elapsed)
     private long lastUnstableSwitchAt = NEVER;
+    private int unstableSwitches; // in a row
     private long keptDelayMs;             // the wait before a kept proxy that stays down is looked at again
     private boolean keptRecheck;          // the timer that runs is that later look (a connection cancels it)
     private long foundNothingAt = NEVER;  // the last round went through every candidate, and nobody answered (R194)
@@ -285,7 +293,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             somethingAnswers();
         }
         pruneTrouble(roundStartedAt);
-        unstableRound = trouble.size() >= TROUBLE_LIMIT && roundStartedAt - lastUnstableSwitchAt >= UNSTABLE_SWITCH_GAP_MS;
+        unstableRound = trouble.size() >= TROUBLE_LIMIT && roundStartedAt - lastUnstableSwitchAt >= unstableGap();
         FileLog.d("proxy lists: auto-switch round (" + (connected() ? "reconnected meanwhile" : "still connecting")
                 + (ApplicationLoader.mainInterfacePaused ? ", in the background" : "")
                 + (unstableRound ? ", unstable: " + trouble.size() + " drops in 3 min" : "") + "), "
@@ -686,6 +694,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         final boolean unstable = unstableRound, breaking = breakingRound, goOn = scheduler.breaksOff(best);
         if (unstable) {
             lastUnstableSwitchAt = now;
+            unstableSwitches++;
         }
         endRound("switching to " + ProxyCheckScheduler.tag(ProxyListsStore.identity(best.settings)) + " (" + bestPing + " ms)"
                 + (breaking ? ", away from a proxy whose connection breaks off" : unstable ? ", away from a proxy that keeps dropping" : ""));
@@ -726,6 +735,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (trouble.size() >= TROUBLE_LIMIT) {
             ProxyCheckScheduler.getInstance().noteDropping(SharedConfig.currentProxy); // also if nothing leaves it: it is not "the fastest"
         }
+    }
+
+    private long unstableGap() {
+        return unstableSwitches == 0 ? 0 : Math.min(UNSTABLE_SWITCH_GAP_MAX_MS, UNSTABLE_SWITCH_GAP_MS << Math.min(unstableSwitches - 1, 4));
     }
 
     private void pruneTrouble(long now) {
@@ -879,6 +892,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 connectedAt = now;
             } else if (!isConnected && wasConnected && now - connectedAt >= HELD_MS) {
                 heldAt = now;
+                if (now - connectedAt >= UNSTABLE_OVER_MS) {
+                    unstableSwitches = 0;
+                }
             }
 
             if (state == ConnectionsManager.ConnectionStateConnectingToProxy) {

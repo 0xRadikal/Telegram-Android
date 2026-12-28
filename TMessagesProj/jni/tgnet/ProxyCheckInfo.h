@@ -34,6 +34,7 @@ public:
     // forty packets). So a check asks more than one question on its connection, each in a packet of its own.
     int32_t questions = 1;
     int32_t timeout = 0;    // ms until the first answer; 0: as long as the connection waits
+    int32_t watch = 0;      // the check goes on for so long (ms) after the first answer, with a question now and then: some proxies close a connection
     int32_t asked = 0;
     int32_t answered = 0;
     int64_t ping = 0;       // how long the first answer took
