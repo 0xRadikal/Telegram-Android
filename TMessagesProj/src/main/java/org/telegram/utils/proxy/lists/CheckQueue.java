@@ -237,7 +237,7 @@ public final class CheckQueue {
 
     /** The running checks that hold up nobody ({@link #HOLDS_UP_MS}). */
     private int silent(long now) {
-        if (pace == null || !pace.isQuick(now)) return 0;
+        if (pace == null || !pace.staysQuick(now)) return 0;
         int n = 0;
         for (Map.Entry<String, Long> e : startedAt.entrySet()) if (now - e.getValue() >= HOLDS_UP_MS && !worked.contains(e.getKey())) n++;
         return Math.min(n, MAX_SILENT);
@@ -280,7 +280,7 @@ public final class CheckQueue {
         if (pace == null || queued.isEmpty()) return -1;
         if (!atRest(now)) return lastShownAt + TOGETHER_MS - now;
         final boolean full = pace.limit() >= maxInFlight;
-        if (full && !pace.isQuick(now)) return -1;
+        if (full && !pace.staysQuick(now)) return -1;
         final long patience = full ? HOLDS_UP_MS : patienceMs();
         long next = -1;
         for (Map.Entry<String, Long> e : startedAt.entrySet()) {

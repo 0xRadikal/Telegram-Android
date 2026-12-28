@@ -1417,7 +1417,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final ListsState.ProxyMeta meta = ProxyListsStore.meta(id, false);
         final boolean worked = meta != null && meta.lastOkAt > 0 && !ProxyHealth.lastCheckFailed(meta);
         final Integer within = firstAnswerWithin.remove(id);
-        final int timeout = within != null ? within : !worked && pace != null && pace.isQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
+        // Not with the proxy in use: auto-switch's round begins when its timeout runs out, and this very check is to tell by then (REVIEW R207).
+        final int timeout = within != null ? within : !worked && !isInUse(id) && pace != null && pace.staysQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
         if (ProxyHosts.hasName(settings)) {
             ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout,
                     (answer, beganAt) -> onResult(id, token, answer, beganAt));

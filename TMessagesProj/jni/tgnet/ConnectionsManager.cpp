@@ -2264,6 +2264,12 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
                 } else {
                     sendRequest(dropAnswer, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, request->datacenterId, request->connectionType, true);
                 }
+                // Proxy Lists (REVIEW R253): else the server sends the first page of 100 chats over every new connection, and where one carries 16 KB nothing else comes.
+                for (int64_t earlier : request->earlierMessageIds) {
+                    auto dropEarlier = new TL_rpc_drop_answer();
+                    dropEarlier->req_msg_id = earlier;
+                    sendRequest(dropEarlier, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, request->datacenterId, request->connectionType, true);
+                }
             } else if (onCancelled != nullptr) {
                 onCancelled();
             }

@@ -372,4 +372,29 @@ public class CheckPaceTest {
         p.finished(232_000, 262_000, false, PLAIN, NEW);
         assertEquals(8, p.limit());
     }
+
+    /** Half of the last eight: one lucky answer on EDGE does not show that the link carries more. REVIEW R252 */
+    @Test public void itStaysQuickOnlyIfMostAnswersAre() {
+        CheckPace p = new CheckPace(8);
+        assertFalse("nothing has proven it", p.staysQuick(0));
+        p.linkIsQuick(0);
+        assertTrue("a list that came quickly has, until somebody answers slowly", p.staysQuick(1));
+        p.finished(100, 1_000, true, PLAIN, NEW);
+        assertTrue(p.staysQuick(1_000));
+        p.finished(100, 3_000, true, PLAIN, NEW);
+        assertTrue("one and one", p.staysQuick(3_000));
+        p.finished(100, 4_000, true, PLAIN, NEW);
+        assertFalse("one quick, two slow", p.staysQuick(4_000));
+        assertTrue(p.isQuick(4_000));
+        for (int i = 0; i < 8; i++) p.finished(5_000, 5_900, true, PLAIN, NEW);
+        assertTrue("only the last eight count", p.staysQuick(5_900));
+        for (int i = 0; i < 4; i++) p.finished(6_000, 8_000, true, PLAIN, NEW);
+        assertTrue(p.staysQuick(8_000));
+        p.finished(6_000, 8_100, true, PLAIN, NEW);
+        assertFalse(p.staysQuick(8_100));
+        p.reset();
+        p.linkIsQuick(9_000);
+        assertTrue("another network", p.staysQuick(9_000));
+        assertFalse("and not for ever", p.staysQuick(9_000 + CheckPace.TRUST_MS));
+    }
 }

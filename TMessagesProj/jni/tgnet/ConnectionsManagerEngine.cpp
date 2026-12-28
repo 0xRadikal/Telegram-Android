@@ -862,10 +862,15 @@ void ConnectionsManager::engineForgetSilences() {
 
 void ConnectionsManager::engineSpare(int64_t now) {
     auto main = std::find_if(engine->sessions.begin(), engine->sessions.end(), [](const auto &iter) { return iter.second.main; });
-    if (main == engine->sessions.end() || !engine->online || engine->paused || main->second.paused || connectionState != ConnectionStateConnected) {
+    if (main == engine->sessions.end() || !engine->online || engine->paused || main->second.paused) {
         return;
     }
     EngineSession &session = main->second;
+    // Connected, or on a connection that has brought a good deal, but no whole answer yet: the engine would wait longer after each of those.
+    bool brings = engine->mainStateFlags != -1 && (engine->mainStateFlags & MTConnectionStateConnected) != 0 && session.received >= ENGINE_NEXT_TO_NOTHING;
+    if (connectionState != ConnectionStateConnected && !brings) {
+        return;
+    }
     MTEngine *mtEngine = EngineHost::getInstance()->engine();
     bool waits = std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
         return request->engineRequestId != 0 && request->engineSession == session.handle;
