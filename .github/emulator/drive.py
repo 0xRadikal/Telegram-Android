@@ -6200,8 +6200,14 @@ def scenario_changes(state, lc):
     ids = {'%s:%s' % tuple(m['id'].split('|')[1:3]): m['id'] for m in the_list(st)['members']}
     a, tried = {}, []
     for _ in range(4):
-        row = next((n for n in visible_rows() if n['text'].strip() in ids and n['text'].strip() not in tried + [in_use]
-                    and is_ip.match(n['text'].strip().split(':')[0]) and ends.count(n['text'].strip()) == 1), None)
+        for look in range(5):                                   # run 52197871967 looked once, saw no row at all, and left it at that
+            rows = visible_rows()
+            row = next((n for n in rows if n['text'].strip() in ids and n['text'].strip() not in tried + [in_use]
+                        and is_ip.match(n['text'].strip().split(':')[0]) and ends.count(n['text'].strip()) == 1), None)
+            if row is not None:
+                break
+            log('changes: no proxy to delete among', [n['text'].strip() for n in rows][:12], '| on screen:', ui_texts(ui_nodes())[:12])
+            time.sleep(2)
         if row is None:
             break
         addr = row['text'].strip()
