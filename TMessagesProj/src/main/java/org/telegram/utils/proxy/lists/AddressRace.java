@@ -15,11 +15,13 @@ public final class AddressRace {
     public static final long NEXT_MS = 1_500;
     /** On a slow link: a second exchange would only slow down the first (REVIEW R189). */
     public static final long NEXT_SLOW_MS = 4_000;
+    /** The last address has at least this long: on a slow link the third starts after 8 s and may need three (REVIEW R243). */
+    static final long LEAST_MS = 5_000;
 
     private final List<String> waiting = new ArrayList<>();
     private final Set<String> running = new LinkedHashSet<>();
     private final Set<String> known = new LinkedHashSet<>();
-    private final long nextMs, limitMs;
+    private final long nextMs, limitMs, graceMs;
     private long endsAt;
     private boolean begun;
     private long lastStart = Long.MIN_VALUE / 2;
@@ -27,11 +29,14 @@ public final class AddressRace {
 
     /**
      * @param limitMs the time the check has, from the first address on; DNS has as long before that
+     * @param graceMs so long an address that has answered may go on with further questions (REVIEW R250). One that is silent ends by
+     *                itself, and the race waits for every one that runs
      * @param moreToCome DNS has not answered yet: without an address the race waits for it
      */
-    public AddressRace(List<String> order, boolean moreToCome, long nextMs, long limitMs, long now) {
+    public AddressRace(List<String> order, boolean moreToCome, long nextMs, long limitMs, long graceMs, long now) {
         this.nextMs = nextMs;
         this.limitMs = limitMs;
+        this.graceMs = graceMs;
         this.endsAt = now + limitMs;
         this.moreToCome = moreToCome;
         add(order);
@@ -50,6 +55,7 @@ public final class AddressRace {
     /** The addresses to ask now, usually one or none. Each is given once. */
     public List<String> start(long now) {
         final List<String> out = new ArrayList<>(1);
+        if (begun && now >= endsAt) waiting.clear(); // too late for them
         while (!waiting.isEmpty() && now < endsAt && (running.isEmpty() || now - lastStart >= nextMs)) {
             final String a = waiting.remove(0);
             running.add(a);
@@ -70,11 +76,21 @@ public final class AddressRace {
 
     /** Nobody answered, and nobody will. */
     public boolean isLost(long now) {
-        return now >= endsAt || running.isEmpty() && waiting.isEmpty() && !moreToCome;
+        return now >= lastEnd() || running.isEmpty() && waiting.isEmpty() && !moreToCome;
+    }
+
+    /** The last address may start in the last moment, and answer in its last one. */
+    private long lastEnd() {
+        return running.isEmpty() ? endsAt : endsAt + LEAST_MS + graceMs;
+    }
+
+    /** How long an address that starts now may be silent: as long as the check has, but the last one has some time, too. */
+    public long leftMs(long now) {
+        return Math.max(LEAST_MS, endsAt - now);
     }
 
     /** When to look again, if nothing happens: the next start, or the end. */
     public long lookAgainAt() {
-        return waiting.isEmpty() ? endsAt : Math.min(endsAt, running.isEmpty() ? lastStart : lastStart + nextMs);
+        return waiting.isEmpty() ? lastEnd() : Math.min(endsAt, running.isEmpty() ? lastStart : lastStart + nextMs);
     }
 }

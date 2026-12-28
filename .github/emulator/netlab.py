@@ -363,6 +363,11 @@ class Lab:
             return
         transports.append(up_w.transport)
         state = {'stalled': False, 'done': False}
+        if isinstance((spec.get('stop_down') or {}).get('bytes'), list):   # [least, most]: each connection its own, as at Iran's border
+            spec = {**spec, 'stop_down': {**spec['stop_down'], 'bytes': random.randint(*spec['stop_down']['bytes'])}}
+            rec['stop_at'] = spec['stop_down']['bytes']
+        if spec.get('count'):                    # Iran, measured 2026-12-28: so many packets from the client, pure ACKs included, then silence
+            state['left'] = random.randint(*spec['count']['packets']); rec['count_at'] = state['left']
         if spec.get('die_after_s'):
             d = spec['die_after_s']   # seconds, or [min, max]: a random time for each connection
             d = random.uniform(float(d[0]), float(d[1])) if isinstance(d, list) else float(d)
@@ -431,12 +436,31 @@ class Lab:
         key = 'up' if upward else 'down'
         pending = first
         client_end = None   # upward only: how the app's side ended (eof, reset), noted when it happens (R182)
+        ahead = asyncio.Queue(maxsize=256) if 'left' in state else None   # behind the counting filter: each read by itself, with the time it came
+        def count(data):                         # one packet for what the client sends, one ACK for every two full segments it gets
+            state['left'] -= 1 if upward else max(1, -(-len(data) // 2800))
+            return state['left'] >= 0
+        async def read_ahead():
+            try:
+                while True:
+                    data = await reader.read(16384); passed = count(data) if data else True
+                    await ahead.put((data, time.monotonic(), passed, None))
+                    if not data: return
+            except (ConnectionError, OSError) as e: await ahead.put((b'', time.monotonic(), True, e))
+        task = asyncio.create_task(read_ahead()) if ahead is not None else None
         try:
             while True:
                 if state.get('client_gone') and not upward:
                     break   # nothing more reaches a client that has closed: a trickle stops here, not 8 s later
+                came, passed = None, True
                 if pending:
                     data, pending = pending, b''
+                    if ahead is not None: passed = count(data)
+                elif ahead is not None:
+                    data, came, passed, error = await ahead.get()
+                    if error is not None:
+                        client_end = 'reset' if upward else None
+                        raise error
                 else:
                     try:
                         data = await reader.read(16384)
@@ -467,6 +491,9 @@ class Lab:
                         state['stalled'] = True
                         rec['end'] = 'stalled'
                         continue
+                if not passed:
+                    state['stalled'] = True; rec['end'] = 'count'
+                    continue
                 if stop and rec['down'] + len(data) >= int(stop['bytes']):
                     data = data[:max(0, int(stop['bytes']) - rec['down'])]
                     writer.write(data)
@@ -480,7 +507,7 @@ class Lab:
                     state['stalled'] = True
                     continue
                 if delay or jitter:
-                    due = time.monotonic() + delay + (random.uniform(-jitter, jitter) if jitter else 0)
+                    due = (came or time.monotonic()) + delay + (random.uniform(-jitter, jitter) if jitter else 0)
                     due = max(due, last_due)
                     last_due = due
                     wait = due - time.monotonic()
@@ -513,6 +540,7 @@ class Lab:
         except (ConnectionError, OSError, asyncio.IncompleteReadError):
             pass
         finally:
+            if task is not None: task.cancel()
             # The moment the app closed or reset the connection, unless the lab ended it (killed, died, reset_after):
             # the end of the record itself comes only when both directions are done, up to a trickle step later.
             if client_end and not rec['end'] and rec.get('client_end') is None:
@@ -646,10 +674,17 @@ class Lab:
             name, port = it['name'], 20001 + i
             entry = {'port': port, 'link': it['link'], 'error': None}
             try:
-                p = subprocess.run([self.args.xray_knife, 'parse', '-c', it['link'], '--json'], stdin=subprocess.DEVNULL,
-                                   capture_output=True, text=True, timeout=30)
-                j = json.loads(p.stdout[p.stdout.index('{'):])
-                ob = j['outbounds'][0]
+                u = urllib.parse.urlsplit(it['link'].strip())
+                q = dict(urllib.parse.parse_qsl(u.query))
+                if u.scheme == 'vless' and q.get('encryption', 'none') != 'none':   # xray-knife does not know VLESS's own encryption
+                    ob = {'protocol': 'vless', 'settings': {'vnext': [{'address': u.hostname, 'port': u.port, 'users': [
+                        {'id': urllib.parse.unquote(u.username), 'encryption': q['encryption'], 'flow': q.get('flow', '')}]}]},
+                        'streamSettings': {'network': q.get('type', 'tcp'), 'security': q.get('security', 'none')}}
+                else:
+                    p = subprocess.run([self.args.xray_knife, 'parse', '-c', it['link'], '--json'], stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True, timeout=30)
+                    j = json.loads(p.stdout[p.stdout.index('{'):])
+                    ob = j['outbounds'][0]
                 ob['tag'] = 'out-' + name
                 # Each exit is checked alone first: Xray refuses a whole config for one outbound it does not accept
                 # (run 50785312405: v26.11.9 prohibits VLESS without TLS to a public IP, and every exit was down).
