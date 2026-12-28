@@ -189,11 +189,11 @@ public class FetchPolicyTest {
     }
 
     @Test public void onlyAListOfSomeSizeThatCameAtOnceProvesTheLink() {
-        // REVIEW R189: 8 KB in 1.5 s. The live 100-proxy list has 9,464 bytes (2026-12-21).
+        // REVIEW R189: 8 KB in 1.2 s. The live 100-proxy list has 9,464 bytes (2026-12-21).
         assertTrue(FetchPolicy.cameQuickly(200, 9_464, 400));
-        assertTrue(FetchPolicy.cameQuickly(200, 8 * 1024, 1_500));
+        assertTrue(FetchPolicy.cameQuickly(200, 8 * 1024, 1_200));
         assertTrue(!FetchPolicy.cameQuickly(200, 8 * 1024 - 1, 100));  // two packets come quickly on any link
-        assertTrue(!FetchPolicy.cameQuickly(200, 9_464, 1_501));
+        assertTrue(!FetchPolicy.cameQuickly(200, 9_464, 1_201));
         assertTrue(!FetchPolicy.cameQuickly(304, 9_464, 100));
         assertTrue(!FetchPolicy.cameQuickly(503, 9_464, 100));
     }

@@ -45,8 +45,11 @@ public final class CheckPace {
     /** An answer this fast leaves room for more. */
     public static final long FAST_MS = 3_000;
     public static final long FAST_HEAVY_MS = 5_000;
-    /** An answer this fast proves the link: eight checks like it end within 10 s. */
-    public static final long QUICK_MS = 1_500;
+    /**
+     * An answer this fast proves the link: eight checks like it end within 10 s. It was 1.5 s while a check was one question. With the further ones
+     * (R250) a check moves twice the bytes, and a single one on EDGE takes 1.4 s: 26 of 99 working proxies were called dead there (run 52385661764).
+     */
+    public static final long QUICK_MS = 1_200;
     /** A failure this late is silence (the engine's limit is 10 s); an earlier one would be a refusal, no silence. */
     public static final long SILENT_MS = 9_000;
     /** How long MIN checks at once may get no answer before the silence is not blamed on our own load. */
@@ -73,9 +76,10 @@ public final class CheckPace {
     private boolean notOurLoad;
     private long plainTakesMs;               // plain answers at the reduced pace, the slowest lately; 0: none yet
     private boolean slowly;                  // the last answer was not a quick one
-    /** Of the last answers, which were quick ones: a bit each, the last one lowest. */
+    /** Of the last answers, which were rather quick ones: a bit each, the last one lowest. */
     private int lastOnes, quickOnes;
     private static final int LAST_ONES = 8;
+    private static final long RATHER_QUICK_MS = 1_500;
     /** The latest answers, {when, weight}: as far back as a check with room to spare may have started. */
     private final ArrayDeque<long[]> answers = new ArrayDeque<>();
 
@@ -97,7 +101,7 @@ public final class CheckPace {
     }
 
     /**
-     * And it goes on being quick: at least half of the last answers were. One quick answer on EDGE, beside checks that were silent for the link's sake,
+     * And it goes on being quick: at least half of the last answers were, or nearly so. One quick answer on EDGE, beside checks that were silent for the link's sake,
      * let fourteen run at once, and 9 of 100 working proxies were called dead for a while (REVIEW R252, emulator run 52376170702).
      */
     public boolean staysQuick(long now) {
@@ -127,7 +131,7 @@ public final class CheckPace {
             notOurLoad = false;
             slowly = took > QUICK_MS;
             lastOnes = Math.min(LAST_ONES, lastOnes + 1);
-            quickOnes = (quickOnes << 1 | (slowly ? 0 : 1)) & (1 << LAST_ONES) - 1;
+            quickOnes = (quickOnes << 1 | (took > RATHER_QUICK_MS ? 0 : 1)) & (1 << LAST_ONES) - 1;
             if (!slowly) {
                 linkIsQuick(now);
                 return;

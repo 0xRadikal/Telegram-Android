@@ -111,7 +111,9 @@ public class CheckPaceTest {
         CheckPace p = new CheckPace(8);
         p.finished(0, 6_000, true, PLAIN, NEW);
         assertEquals(4, p.limit());
-        p.finished(6_000, 7_500, true, PLAIN, NEW);
+        p.finished(6_300, 7_501, true, PLAIN, NEW);
+        assertEquals("1.2 s are quick, and no more: a single check on EDGE takes 1.4 s (R250)", 4, p.limit());
+        p.finished(6_300, 7_500, true, PLAIN, NEW);
         assertEquals("full speed at once", 8, p.limit());
         silentRound(p, 177_499);                 // ends 179,999 ms after the quick answer
         assertEquals("a list full of blocked proxies keeps its speed", 8, p.limit());
@@ -200,7 +202,7 @@ public class CheckPaceTest {
         assertEquals(2, p.limit());
         p.finished(125_001, 135_001, false, PLAIN, NEW);
         assertEquals("80 s are", 8, p.limit());
-        p.finished(140_000, 141_500, true, PLAIN, NEW);   // quick: a fast link after all
+        p.finished(140_000, 141_200, true, PLAIN, NEW);   // quick: a fast link after all
         silentRound(p, 325_000);
         assertEquals(2, p.limit());
         p.finished(365_000, 375_000, false, PLAIN, NEW);
@@ -346,7 +348,7 @@ public class CheckPaceTest {
         assertFalse("three signs, whatever else has answered", p.inDoubt());
         p.finished(9_000, 19_000, false, PLAIN, WORKED);
         assertTrue("the fourth", p.inDoubt());
-        p.finished(18_000, 19_500, true, PLAIN, WORKED);
+        p.finished(18_300, 19_500, true, PLAIN, WORKED);
         assertFalse("a quick answer settles it", p.inDoubt());
     }
 
