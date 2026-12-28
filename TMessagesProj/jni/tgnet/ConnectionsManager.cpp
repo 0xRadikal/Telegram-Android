@@ -2174,6 +2174,24 @@ void ConnectionsManager::removeRequestFromGuid(int32_t requestToken) {
     }
 }
 
+// Proxy Lists (REVIEW R253): a page of chats gets a new message id with a new session, and whenever requests have to begin with initConnection again. An answer to the
+// old id is no longer recognized, but the server keeps it, and sends it first over every new connection: where one carries 16 KB, nothing else ever came.
+void ConnectionsManager::giveMessageId(Request *request) {
+    request->messageId = generateMessageId();
+    if ((request->requestFlags & RequestFlagNotHeldBack) != 0) {
+        if (request->sentAs != 0) {
+            dropAnswer(request->sentAs, request->datacenterId, request->connectionType);
+        }
+        request->sentAs = request->messageId;
+    }
+}
+
+void ConnectionsManager::dropAnswer(int64_t messageId, uint32_t datacenterId, ConnectionType connectionType) {
+    auto request = new TL_rpc_drop_answer();
+    request->req_msg_id = messageId;
+    sendRequest(request, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, datacenterId, connectionType, true);
+}
+
 bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId, bool notifyServer, bool removeFromClass, onRequestCancelDoneFunc onCancelled) {
     if (!tokensToBeCancelled.empty() && (connectionState != ConnectionStateWaitingForNetwork || tokensToBeCancelled.size() > 5000)) {
         tokensToBeCancelled.clear();
@@ -2185,6 +2203,9 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
             request->cancelled = true;
             const char* type = request->rawRequest == nullptr ? "" : typeid(*request->rawRequest).name();
             if (LOGS_ENABLED) DEBUG_D("cancelled queued rpc request %p - %s of messageId 0x%" PRIx64, request->rawRequest, type, request->messageId);
+            if (notifyServer && request->sentAs != 0) {
+                dropAnswer(request->sentAs, request->datacenterId, request->connectionType);
+            }
             requestsQueue.erase(iter);
             if (removeFromClass) {
                 removeRequestFromGuid(token);
@@ -2250,7 +2271,7 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
             }
             if (notifyServer) {
                 auto dropAnswer = new TL_rpc_drop_answer();
-                dropAnswer->req_msg_id = request->messageId;
+                dropAnswer->req_msg_id = request->messageId != 0 ? request->messageId : request->sentAs;
                 if (onCancelled != nullptr) {
                     sendRequest(dropAnswer, ([onCancelled](TLObject *response, TL_error *error, int32_t networkType, int64_t responseTime, int64_t msgId, int32_t dcId) -> void {
                         if (onCancelled != nullptr) {
@@ -2263,12 +2284,6 @@ bool ConnectionsManager::cancelRequestInternal(int32_t token, int64_t messageId,
                     }), RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, request->datacenterId, request->connectionType, true);
                 } else {
                     sendRequest(dropAnswer, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, request->datacenterId, request->connectionType, true);
-                }
-                // Proxy Lists (REVIEW R253): else the server sends the first page of 100 chats over every new connection, and where one carries 16 KB nothing else comes.
-                for (int64_t earlier : request->earlierMessageIds) {
-                    auto dropEarlier = new TL_rpc_drop_answer();
-                    dropEarlier->req_msg_id = earlier;
-                    sendRequest(dropEarlier, nullptr, nullptr, nullptr, RequestFlagEnableUnauthorized | RequestFlagWithoutLogin | RequestFlagFailOnServerErrors | RequestFlagIsCancel, request->datacenterId, request->connectionType, true);
                 }
             } else if (onCancelled != nullptr) {
                 onCancelled();
@@ -2798,7 +2813,7 @@ void ConnectionsManager::processRequestQueue(uint32_t connectionTypes, uint32_t 
 
             if (request->messageSeqNo == 0) {
                 request->messageSeqNo = connection->generateMessageSeqNo((request->connectionType & ConnectionTypeProxy) == 0);
-                request->messageId = generateMessageId();
+                giveMessageId(request);
                 if (request->rawRequest->initFunc != nullptr) {
                     request->rawRequest->initFunc(request->messageId);
                 }
@@ -3073,7 +3088,7 @@ void ConnectionsManager::processRequestQueue(uint32_t connectionTypes, uint32_t 
                 break;
         }
 
-        request->messageId = generateMessageId();
+        giveMessageId(request);
         if (request->rawRequest->initFunc != nullptr) {
             request->rawRequest->initFunc(request->messageId);
         }
