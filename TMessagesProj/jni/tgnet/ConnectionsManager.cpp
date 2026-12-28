@@ -4227,6 +4227,10 @@ void ConnectionsManager::checkProxyInternal(ProxyCheckInfo *proxyCheckInfo) {
 // After the first answer, a check's other questions go out this far apart (ms). So many may wait for their answers at first, and one
 // more with each answer: several long checks at once would fill a slow link for half a minute.
 static const uint32_t PROXY_QUESTION_GAP = 30;
+// A link whose first answer takes this long (ms) carries fewer questions: each is a third of what the whole check was before. Most connections that die at
+// once do so after one or two answers, so three tell it. With five, 26 of 99 working proxies were called dead on EDGE (REVIEW R250, emulator run 52385661764).
+static const int64_t PROXY_SLOW_ANSWER = 1000;
+static const int32_t PROXY_QUESTIONS_SLOW = 3, PROXY_QUESTIONS_SHORT = 5;
 static const int32_t PROXY_QUESTIONS_WAITING = 4;
 static const int32_t PROXY_QUESTIONS_WAITING_MAX = 24;
 // An answer that takes this much longer than twice the quickest one has waited behind others: the link has no room for more
@@ -4246,6 +4250,9 @@ bool ConnectionsManager::onProxyCheckAnswer(ProxyCheckInfo *proxyCheckInfo, int6
         proxyCheckInfo->ping = proxyCheckInfo->quickest = std::max<int64_t>(1, time);
         proxyCheckInfo->firstAnswerAt = now;
         proxyCheckInfo->mayWait = PROXY_QUESTIONS_WAITING;
+        if (proxyCheckInfo->ping > PROXY_SLOW_ANSWER && proxyCheckInfo->questions <= PROXY_QUESTIONS_SHORT) {
+            proxyCheckInfo->questions = std::min(proxyCheckInfo->questions, PROXY_QUESTIONS_SLOW);
+        }
     } else if (!proxyCheckInfo->askedAt.empty()) {
         int64_t took = now - proxyCheckInfo->askedAt.front();
         proxyCheckInfo->askedAt.pop_front();

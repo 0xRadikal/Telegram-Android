@@ -111,7 +111,7 @@ public final class FetchPolicy {
         return -1;
     }
 
-    /** A list this long that came within {@link CheckPace#QUICK_MS} proves a link of some 40 kbit/s and more. */
+    /** A list this long that came within {@link CheckPace#QUICK_MS} proves a link of some 55 kbit/s and more. */
     public static final int QUICK_LIST_BYTES = 8 * 1024;
 
     /**
