@@ -615,7 +615,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, Long> dropping = new HashMap<>();
     /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts. */
     private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>();
-    /** When a long check has ended without that, and after how many answers: not all its questions may have had their turn. */
+    /** When a long check has ended without that, after how many answers (not all its questions may have had their turn), and how often in a row. */
     private final Map<String, long[]> unbroken = new HashMap<>();
     /** The most answers that a connection has given here before it broke off. */
     private int mostBeforeBreaking;
@@ -663,7 +663,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final boolean lasts = CheckAnswer.lasts(answer);
         final int answers = CheckAnswer.answered(answer);
         if (CheckAnswer.passed(answer)) {
-            unbroken.put(id, new long[]{now, answers == 0 ? CheckAnswer.HOLD_QUESTIONS : answers});
+            final long[] before = unbroken.get(id);
+            unbroken.put(id, new long[]{now, answers == 0 ? CheckAnswer.HOLD_QUESTIONS : answers, 1 + (before != null && now - before[0] < DROPPING_MS ? before[2] : 0)});
             if (!lasts) {
                 return; // the link is too slow for so many questions, or it is a WEB proxy: nobody knows
             }
@@ -731,22 +732,15 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return isKnown(lasting, info, maxAgeMs) && !isKnown(dropping, info, DROPPING_MS);
     }
 
-    /** Its connection has not broken off in its last long check, no longer ago than this, whatever became of Telegram's own. */
-    public boolean passedLongCheck(SharedConfig.ProxyInfo info, long maxAgeMs) {
-        return answersUnbroken(info, maxAgeMs) > (theyBreakOffHere ? mostBeforeBreaking : 0);
-    }
-
     /**
-     * Nor has this one's, but one late answer has ended the questions, for the link's sake, after no more of them than others answered before they
-     * broke off. It may last or not. With five of 64 one that breaks off was taken for better than the proxy in use, which did so as well (REVIEW R250).
+     * Its connection has not broken off in its last long check, no longer ago than this, whatever became of Telegram's own. One late answer ends the questions,
+     * for the link's sake. After no more of them than others answered before they broke off here, that says nothing yet: with five of 64 one that breaks off was
+     * taken for better than the proxy in use, which did so as well (REVIEW R250). So it is asked once more. If the link has no time for more answers then either,
+     * nobody will know, and it may be the better one.
      */
-    public boolean longCheckSaidNothing(SharedConfig.ProxyInfo info, long maxAgeMs) {
-        return answersUnbroken(info, maxAgeMs) > 0 && !passedLongCheck(info, maxAgeMs);
-    }
-
-    private long answersUnbroken(SharedConfig.ProxyInfo info, long maxAgeMs) {
+    public boolean passedLongCheck(SharedConfig.ProxyInfo info, long maxAgeMs) {
         final long[] held = droppingOn != ApplicationLoader.getAutodownloadNetworkType() ? null : unbroken.get(ProxyListsStore.identity(info.settings));
-        return held != null && SystemClock.elapsedRealtime() - held[0] < maxAgeMs ? held[1] : 0;
+        return held != null && SystemClock.elapsedRealtime() - held[0] < maxAgeMs && (!theyBreakOffHere || held[1] > mostBeforeBreaking || held[2] >= 2);
     }
 
     /** It gave no answer the last time it was asked, whoever asked, no longer ago than this. */
