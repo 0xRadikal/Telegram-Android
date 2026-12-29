@@ -1797,6 +1797,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (lastAnswered != null) {
             return lastAnswered;
         }
+        if (autoTest == AUTO_TEST_OFF) {
+            return null; // nobody is asked whom the user has not asked for, not for this either (R258)
+        }
         SharedConfig.ProxyInfo best = null;
         for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
             final SharedConfig.ProxyInfo info = SharedConfig.proxyList.get(i);
