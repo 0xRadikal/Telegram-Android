@@ -1547,7 +1547,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             if (parentFragment.getChatMode() == ChatActivity.MODE_SAVED) {
                 NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.savedMessagesDialogsUpdate);
             }
-            currentConnectionState = ConnectionsManager.getInstance(currentAccount).getConnectionState();
+            currentConnectionState = ConnectionsManager.getInstance(currentAccount).getShownConnectionState();
             updateCurrentConnectionState();
         }
         if (emojiStatusDrawable != null) {
@@ -1579,7 +1579,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.didUpdateConnectionState) {
-            int state = ConnectionsManager.getInstance(currentAccount).getConnectionState();
+            int state = ConnectionsManager.getInstance(currentAccount).getShownConnectionState();
             if (currentConnectionState != state) {
                 currentConnectionState = state;
                 updateCurrentConnectionState();

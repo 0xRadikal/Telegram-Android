@@ -190,6 +190,17 @@ private:
     void engineHoldBack(Request *request, int32_t seconds);
     void engineMakeWay(EngineSession &session, int64_t began);
     void engineTellOnline();
+    bool engineHurries();
+    int32_t engineLine();
+    void engineNoteConnected(EngineSession &session);
+    void engineWatch(EngineSession &session, bool connected, int64_t now);
+    uint32_t engineConnectionType(Request *request);
+    bool engineWaitsFor(EngineSession &session);
+    bool engineIsUsedUp(EngineSession &session);
+    void engineRenew(EngineSession &session);
+    void engineFreshConnection(EngineSession &session);
+    void engineSortRequests();
+    void engineNoteAsideInVain(EngineSession &session);
     void engineSpare(int64_t now);
     void engineNoteKeySilence(EngineSession &session);
     void engineMakeKeysAgain(int64_t now);
