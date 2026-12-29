@@ -1092,6 +1092,8 @@ void ConnectionsManager::engineMakeKeysAgain(int64_t now) {
 // there. One that has brought at least half of that, not many times as much, and is silent now, is at its end: 3 s show it, and if nothing waits on it, what is asked next goes over
 // another one at once. Not on a slow line, where a live one may be silent for longer. (The titles do not show a change that takes a moment: ConnectionsManager.getShownConnectionState.)
 static const int64_t ENGINE_USED_UP_SILENT = 3000;
+// And a main connection that has brought far more than any that fell silent shows that they last again: what was learned in some bad minutes is over.
+static const int64_t ENGINE_LASTS_AGAIN = 256 * 1024;
 
 bool ConnectionsManager::engineIsUsedUp(EngineSession &session) {
     std::deque<int64_t> &carried = engine->carried;
@@ -1100,6 +1102,13 @@ bool ConnectionsManager::engineIsUsedUp(EngineSession &session) {
 }
 
 void ConnectionsManager::engineSpare(int64_t now) {
+    if (engine->sparing && !engine->carried.empty()) {
+        int64_t most = std::max(ENGINE_LASTS_AGAIN, *std::max_element(engine->carried.begin(), engine->carried.end()) * 3);
+        if (std::any_of(engine->sessions.begin(), engine->sessions.end(), [most](const auto &iter) { return iter.second.main && iter.second.received > most; })) {
+            if (LOGS_ENABLED) DEBUG_D("account%d: engine connections through this proxy last again", instanceNum);
+            engineForgetSilences();
+        }
+    }
     for (auto &iter : engine->sessions) {
         EngineSession &session = iter.second;
         if (session.main) {
