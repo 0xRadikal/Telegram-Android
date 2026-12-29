@@ -405,7 +405,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     engineFillEnvironment(storage.environment, storage.environmentStrings, &storage.params, cdn);
     setup.environment = &storage.environment;
     setup.time_difference = timeDifference;
-    setup.online = (uint8_t) (engine->online && (!engine->sparing || (main && connectionState != ConnectionStateConnected))); // engineTellOnline
+    setup.online = (uint8_t) (engine->online && (!engine->sparing || (main && engineHurries()))); // engineTellOnline
     setup.paused = (uint8_t) engineSessionSleeps(main);
     setup.keep_connected = (uint8_t) main;
     setup.idle_disconnect_after = main ? 0 : 60;
@@ -869,10 +869,21 @@ static const int64_t ENGINE_SILENT_AT_MOST = 16000;
 
 // REVIEW R267: that is about a connection that is there. While the main session has none, it is an online one all the same: an attempt that nothing answers is given up
 // after some 8 s then, and an offline session's after 40. A proxy that had been silent for three quarters of a minute worked again, and Telegram sat on such an attempt.
+//
+// But on a slow line that is full the first answer needs longer. On 12 kbit/s, while proxies were being checked, it came after 25 to 83 s: sixteen attempts in five minutes
+// were given up after 11 to 20 s each, and there was no connection until the end (REVIEW R272, emulator run 52513893785). So not where the last pings were slow; and
+// where nobody knows, every fourth attempt has its time.
+static const int32_t ENGINE_SLOW_PING = 2000;
+static const int32_t ENGINE_PATIENT_EVERY = 4;
+
+bool ConnectionsManager::engineHurries() {
+    return connectionState != ConnectionStateConnected && engine->ping < ENGINE_SLOW_PING && engine->attemptsInVain % ENGINE_PATIENT_EVERY != ENGINE_PATIENT_EVERY - 1;
+}
+
 void ConnectionsManager::engineTellOnline() {
     for (auto &iter : engine->sessions) {
         EngineSession &session = iter.second;
-        bool online = engine->online && (!engine->sparing || session.keyMaker || (session.main && connectionState != ConnectionStateConnected));
+        bool online = engine->online && (!engine->sparing || session.keyMaker || (session.main && engineHurries()));
         if (session.online != online) {
             session.online = online;
             mt_session_set_online(EngineHost::getInstance()->engine(), session.handle, (uint8_t) online);
@@ -900,6 +911,8 @@ void ConnectionsManager::engineForgetSilences() {
     engine->carried.clear();
     engine->sparing = false;
     engine->smallPieces = false;
+    engine->ping = 0;
+    engine->attemptsInVain = 0;
     engineTellOnline();
     for (auto &request : runningRequests) {
         request->answersCutOff = 0;
@@ -1876,6 +1889,9 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             // engineSetPaused shows the latest on wake.
             if (!engine->paused) {
                 engineApplyConnectionState((uint32_t) engine->mainStateFlags);
+                if (connectionState == ConnectionStateConnected) {
+                    engine->attemptsInVain = 0;
+                }
                 if (engine->sparing) {
                     engineTellOnline();
                 }
@@ -1888,6 +1904,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                 // Java takes it off download times for the bandwidth estimate, as tgnet's own ping (ms).
                 auto rtt = (int32_t) lround(event.value1 * 1000);
                 currentPingTimeLive = currentPingTimeLive == 0 ? rtt : (rtt + currentPingTimeLive) / 2;
+                engine->ping = engine->ping == 0 ? rtt : (rtt + engine->ping) / 2;
             }
             break;
         case MTEventKindNetworkUsage:
@@ -2024,6 +2041,12 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (event.kind == MTEventKindConnectionDropped) {
                 if (session.main && (event.text == "ping_timeout" || event.text == "read_timeout" || event.text == "request_timeout" || event.text == "probe_timeout")) {
                     engineNoteSilence();
+                }
+                if (session.main && connectionState != ConnectionStateConnected) {
+                    engine->attemptsInVain++;
+                    if (engine->sparing) {
+                        engineTellOnline();
+                    }
                 }
                 engineAnswerCutOff(session);
                 if (session.main) {

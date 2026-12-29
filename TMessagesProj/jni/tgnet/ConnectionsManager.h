@@ -190,6 +190,7 @@ private:
     void engineHoldBack(Request *request, int32_t seconds);
     void engineMakeWay(EngineSession &session, int64_t began);
     void engineTellOnline();
+    bool engineHurries();
     void engineSpare(int64_t now);
     void engineNoteKeySilence(EngineSession &session);
     void engineMakeKeysAgain(int64_t now);

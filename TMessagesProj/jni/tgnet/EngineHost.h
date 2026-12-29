@@ -169,6 +169,9 @@ struct EngineState {
     std::vector<int64_t> refusedPermanentKeys;
     bool online = true;
     bool paused = false;
+    // The main session's pings over this network and proxy (ms, 0: none yet), and its attempts to connect since there was a connection (engineHurries)
+    int32_t ping = 0;
+    int32_t attemptsInVain = 0;
     // datacenter id -> when the key maker made its permanent key (monotonic ms)
     std::map<uint32_t, int64_t> permanentKeysMadeAt;
     // Since when the main session has been trying to connect with the network up (monotonic ms, 0: connected or
