@@ -141,14 +141,21 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private long unansweredFrom, unansweredAt = NEVER;
     private long lastWorkedAt = NEVER;
     private int askedOn = -1; // the kind of network that this is about
+    private boolean slowLink; // the last check said so
 
     /** Who answers. They take their time on threads of their own, and call back on the UI thread. */
     interface Dns {
         /** @param done the addresses; none: there is no such name, or no answer */
         void phone(String host, Utilities.Callback<List<String>> done);
 
-        /** The first of the servers that answers. An empty list: there is no such name; {@link SecureServers#NOT_ASKED}: nobody was asked. */
-        void secure(String host, String[] servers, Utilities.Callback<List<String>> done);
+        /**
+         * The first of the servers that answers. An empty list: there is no such name; {@link SecureServers#NOT_ASKED}: nobody was asked.
+         * @param slowLink the next server waits longer for its turn
+         */
+        void secure(String host, String[] servers, boolean slowLink, Utilities.Callback<List<String>> done);
+
+        /** This server alone, and at once. */
+        void one(String host, String server, Utilities.Callback<List<String>> done);
 
         /** Another network, or another choice of the user: which server answered last says nothing any more. */
         void forget();
@@ -240,7 +247,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
     /** Asks a server for a name that everybody knows. @param done on the UI thread: whether it has answered */
     public void tryServer(String server, Utilities.Callback<Boolean> done) {
-        dns.secure("telegram.org", new String[]{server}, ips -> done.run(ips != null && !ips.isEmpty()));
+        dns.one("telegram.org", server, ips -> done.run(ips != null && !ips.isEmpty()));
     }
 
     private static String[] servers(int dns) {
@@ -301,13 +308,13 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 // without an answer, in the middle of a hundred, and for three minutes all proxies whose names are filtered were "Unavailable").
                 if (servers.length == 0 && all.length > 0 && !HostBook.isUseful(ips)) {
                     q.left++;
-                    ProxyHosts.dns.secure(host, all, more -> onNamed(host, q, more, true));
+                    ProxyHosts.dns.secure(host, all, slowLink, more -> onNamed(host, q, more, true));
                 }
                 onNamed(host, q, ips, false);
             });
         }
         if (servers.length > 0) {
-            ProxyHosts.dns.secure(host, servers, ips -> onNamed(host, q, ips, true));
+            ProxyHosts.dns.secure(host, servers, slowLink, ips -> onNamed(host, q, ips, true));
         }
     }
 
@@ -365,6 +372,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
      * @param timeoutMs how long the first answer of an address may take; 0: as long as the native client waits
      */
     public void check(int account, ProxySettings settings, boolean slowLink, int questions, int timeoutMs, CheckDelegate delegate) {
+        this.slowLink = slowLink;
         new Check(account, settings, questions, timeoutMs, delegate).begin(slowLink ? AddressRace.NEXT_SLOW_MS : AddressRace.NEXT_MS);
     }
 
@@ -724,11 +732,13 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
 
         /** After so long nobody waits for the answer any more: the questions behind it come first. */
         private static final long LOST_MS = 10_000;
-        /** So long a secure server may be silent before the next one is asked as well. */
-        private static final long NEXT_SERVER_MS = 600;
+        /** So long a secure server may be silent before the next one is asked as well: on a slow link until it is given up. */
+        private static final long NEXT_SERVER_MS = 600, NEXT_SERVER_SLOW_MS = CONNECT_MS;
+        /** When none has answered, none is asked for so long; then for twice as long ... */
+        private static final long PAUSE_MS = 3_000;
         /** The phone's DNS may hang for half a minute; that must not keep secure DNS waiting. */
         private final Executor phone = threads(16), secure = threads(8);
-        private final SecureServers servers = new SecureServers(Resolver::answer, threads(AUTOMATIC.length * 2), NEXT_SERVER_MS);
+        private final SecureServers servers = new SecureServers(Resolver::answer, threads(AUTOMATIC.length * 2), PAUSE_MS);
 
         private static Executor threads(int n) {
             final ThreadPoolExecutor e = new ThreadPoolExecutor(n, n, 20, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -756,11 +766,19 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         }
 
         @Override
-        public void secure(String host, String[] asked, Utilities.Callback<List<String>> done) {
+        public void secure(String host, String[] asked, boolean slowLink, Utilities.Callback<List<String>> done) {
             final long lostAt = SystemClock.elapsedRealtime() + LOST_MS;
             secure.execute(() -> {
                 final List<String> ips = DnsMessage.question(host) == null ? Collections.emptyList() // DNS has no such names
-                        : servers.ask(host, asked, lostAt - SystemClock.elapsedRealtime());
+                        : servers.ask(host, asked, lostAt - SystemClock.elapsedRealtime(), slowLink ? NEXT_SERVER_SLOW_MS : NEXT_SERVER_MS);
+                AndroidUtilities.runOnUIThread(() -> done.run(ips));
+            });
+        }
+
+        @Override
+        public void one(String host, String server, Utilities.Callback<List<String>> done) {
+            secure.execute(() -> {
+                final List<String> ips = answer(server, host);
                 AndroidUtilities.runOnUIThread(() -> done.run(ips));
             });
         }
