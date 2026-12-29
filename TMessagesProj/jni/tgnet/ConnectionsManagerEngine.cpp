@@ -405,7 +405,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     engineFillEnvironment(storage.environment, storage.environmentStrings, &storage.params, cdn);
     setup.environment = &storage.environment;
     setup.time_difference = timeDifference;
-    setup.online = (uint8_t) (engine->online && !engine->sparing);
+    setup.online = (uint8_t) (engine->online && (!engine->sparing || (main && connectionState != ConnectionStateConnected))); // engineTellOnline
     setup.paused = (uint8_t) engineSessionSleeps(main);
     setup.keep_connected = (uint8_t) main;
     setup.idle_disconnect_after = main ? 0 : 60;
@@ -678,6 +678,8 @@ void ConnectionsManager::engineApplyProxy() {
         EngineSetupStorage storage;
         MTProxy proxy;
         engineFillProxy(proxy, engineProxyHost(), proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+        iter.second.keySilences = 0; // another proxy: the engine begins anew as well
+        iter.second.keyAgainAt = 0;
         mt_session_set_proxy(EngineHost::getInstance()->engine(), iter.second.handle, &proxy);
     }
     // Static addresses go first through a proxy (engineCollectAddresses); what worked without it says nothing now.
@@ -865,10 +867,12 @@ static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
 static const int64_t ENGINE_SILENT_FOR = 4000;
 static const int64_t ENGINE_SILENT_AT_MOST = 16000;
 
+// REVIEW R267: that is about a connection that is there. While the main session has none, it is an online one all the same: an attempt that nothing answers is given up
+// after some 8 s then, and an offline session's after 40. A proxy that had been silent for three quarters of a minute worked again, and Telegram sat on such an attempt.
 void ConnectionsManager::engineTellOnline() {
     for (auto &iter : engine->sessions) {
         EngineSession &session = iter.second;
-        bool online = engine->online && (!engine->sparing || session.keyMaker);
+        bool online = engine->online && (!engine->sparing || session.keyMaker || (session.main && connectionState != ConnectionStateConnected));
         if (session.online != online) {
             session.online = online;
             mt_session_set_online(EngineHost::getInstance()->engine(), session.handle, (uint8_t) online);
@@ -904,6 +908,34 @@ void ConnectionsManager::engineForgetSilences() {
             request->heldBack = false;
             request->minStartTime = 0;
         }
+    }
+}
+
+// REVIEW R265: every key exchange that fails makes the engine wait twice as long for the next one, up to a minute, as a server may refuse them all. One that got no answer
+// was refused by nobody. A proxy behind a filter, or on a congested line, may answer again at any moment, and whoever has just logged in, or whose temporary key has
+// expired, has no connection until then (private runs: the first answer of one came after 22 s; beside the same proxy the pauses grew to 48 s, three minutes in all). So
+// while the app is in front of the user, the next exchange through a proxy waits no longer than this. A paused session that goes on forgets its failures.
+static const int32_t ENGINE_KEY_PAUSE_MOST = 4; // s
+
+void ConnectionsManager::engineNoteKeySilence(EngineSession &session) {
+    int32_t pause = 1 << std::min(session.keySilences++, 6); // the engine's, in seconds
+    session.keyAgainAt = !proxyAddress.empty() && pause > ENGINE_KEY_PAUSE_MOST ? getCurrentTimeMonotonicMillis() + ENGINE_KEY_PAUSE_MOST * 1000 : 0;
+}
+
+void ConnectionsManager::engineMakeKeysAgain(int64_t now) {
+    for (auto &iter : engine->sessions) {
+        EngineSession &session = iter.second;
+        if (session.keyAgainAt == 0 || now < session.keyAgainAt) {
+            continue;
+        }
+        session.keyAgainAt = 0;
+        session.keySilences = 0;
+        if (engine->paused || session.paused || !networkAvailable) {
+            continue; // it begins anew when it wakes
+        }
+        if (LOGS_ENABLED) DEBUG_D("account%d: engine key exchange with dc%u: silence is no refusal, now again", instanceNum, session.datacenterId);
+        mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 1);
+        mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 0);
     }
 }
 
@@ -1844,6 +1876,9 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             // engineSetPaused shows the latest on wake.
             if (!engine->paused) {
                 engineApplyConnectionState((uint32_t) engine->mainStateFlags);
+                if (engine->sparing) {
+                    engineTellOnline();
+                }
             }
             break;
         }
@@ -1871,6 +1906,8 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             break;
         case MTEventKindAuthKeyCreated: {
             engineHeardFromServer(session);
+            session.keySilences = 0;
+            session.keyAgainAt = 0;
             if (!session.keyMaker && (event.flags & MTAuthKeyCreatedTemporary) != 0 && event.payloadLength() == 256) {
                 // Shared once the server bound it (TemporaryKeyInUse).
                 session.madeTemporaryKey.assign(event.payloadData(), event.payloadData() + 256);
@@ -1940,6 +1977,11 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
         }
         case MTEventKindAuthKeyCreationFailed:
             engineDropPendingKey(engine, session.handle);
+            if (event.text.find("timeout") != std::string::npos) {
+                engineNoteKeySilence(session);
+            } else {
+                session.keySilences = 0;
+            }
             if (session.keyMaker) {
                 Datacenter *datacenter = getDatacenterWithId(session.datacenterId);
                 if (datacenter != nullptr && datacenter->isCdnDatacenter) {

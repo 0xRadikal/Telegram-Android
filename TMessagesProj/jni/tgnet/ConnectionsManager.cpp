@@ -210,6 +210,7 @@ void ConnectionsManager::select() {
     }
     if (engineMode && !proxyAddress.empty()) {
         engineSpare(getCurrentTimeMonotonicMillis());
+        engineMakeKeysAgain(getCurrentTimeMonotonicMillis());
     }
     int eventsCount = epoll_wait(epolFd, epollEvents, 128, callEvents(getCurrentTimeMonotonicMillis()));
     checkPendingTasks();

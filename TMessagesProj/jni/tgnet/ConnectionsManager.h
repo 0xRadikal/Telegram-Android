@@ -191,6 +191,8 @@ private:
     void engineMakeWay(EngineSession &session, int64_t began);
     void engineTellOnline();
     void engineSpare(int64_t now);
+    void engineNoteKeySilence(EngineSession &session);
+    void engineMakeKeysAgain(int64_t now);
     bool engineHoldForPages(EngineSession &session);
     void engineBeginAnew();
     void engineWakeHeld();
