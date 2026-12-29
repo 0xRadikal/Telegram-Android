@@ -506,7 +506,7 @@ public class ConnectionsManager extends BaseController {
         }
     }
 
-    /** Long answers that every start asks for, and that nobody waits for as long as there is no list of chats (ConnectionsManagerEngine.cpp, engineMakeWay). */
+    /** Long answers that every start asks for, and that nobody waits for: where connections break off, all else comes first (ConnectionsManagerEngine.cpp, engineMakeWay). */
     private static boolean isAboutStickers(TLObject object) {
         return object instanceof TLRPC.TL_messages_getStickerSet || object instanceof TLRPC.TL_messages_getStickers || object instanceof TLRPC.TL_messages_getFeaturedStickers ||
                 object instanceof TLRPC.TL_messages_getFeaturedEmojiStickers || object instanceof TLRPC.TL_messages_getAvailableReactions || object instanceof TLRPC.TL_messages_getAvailableEffects;
