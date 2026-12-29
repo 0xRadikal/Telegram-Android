@@ -635,7 +635,8 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 return;
             }
             // No answer, and no end of its check in time, or it has not even begun: that is no silence, only the connection tells.
-            failing = dead = !connected();
+            failing = !connected();
+            dead = failing && askedAt >= roundStartedAt; // else this round has not asked it at all: it works, and breaks off, and its check is one of a screen's
         } else {
             failing = false; // no answer at all (the check could not run): nothing tells it is down
         }
