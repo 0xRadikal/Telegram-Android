@@ -13,7 +13,8 @@ closed (the app is closed while its chats arrive, after the login or after a res
 gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?),
 stuck (the same differenceTooLong where every connection is cut, CASES=cut16k: does the list ever come? MOCK_WEIGHT=2: chats twice as heavy),
 silence (the answers come later and later, up to ten or twenty seconds, then the connection falls silent and something is asked for: how long until there is another?),
-folders (a login with folders and pins from far below: do the tabs, the pins and all chats come? MOCK_FOLDERS=1).
+folders (a login with folders and pins from far below: do the tabs, the pins and all chats come? MOCK_FOLDERS=1; MOCK_NEWS=163,871: messages in two pinned chats before their list),
+deadone (a new list, the proxy in use is dead, and every connection through the others is cut: how long after the first answer is it left?).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import contextlib
@@ -672,6 +673,33 @@ def scenario_leaves(lc, engines, seconds):
             said = [l.split('proxy lists: ', 1)[1][:110] for _, l in lc.lines_since(t0, r'proxy lists: (auto-switch round|.*keeps dropping)')]
             pages = [l.split('chat pages: ', 1)[1][:80] for _, l in lc.lines_since(t0, r'chat pages: ')]
             d.step('leaves', case=case, engine=e, ok=chats >= 400, left_after_s=left and round(left / 1000, 1), chats=chats, last_page_s=round(took / 1000, 1), log=said[:10], pages=pages[:6])
+
+
+def scenario_deadone(lc, engines, seconds):
+    """A new list, nobody has ever been asked, and the proxy in use is dead. One in ten works, and the filter cuts every connection through those (private run p122): how long after the first
+    answer is the dead one left, and do the chats come (REVIEW R276)?"""
+    proxies = [('203.0.113.%d' % i, 443, GOOD[2]) for i in range(100, 160)]
+    alive = [proxies[i] for i in (17, 26, 33, 41, 48, 57)]
+    for e in engines:
+        name = f'deadone-{e}'
+        rules = [{'id': 'alive', 'hosts': [p[0] for p in alive], 'action': 'direct', 'to': DOORS[GOOD[0]], 'delay_ms': 150, 'count': {'packets': [32, 45]}},
+                 {'id': 'dead', 'hosts': [p[0] for p in proxies if p not in alive], 'action': 'hang'}] + profile(name, {'delay_ms': 250})['rules']
+        d.netlab('/profile', {'name': name, 'default': {'action': 'refuse'}, 'rules': rules})
+        d.netlab('/kill', {})
+        fresh(e, proxies[0], name, proxies)
+        user = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'api.py'), 'prefs'], capture_output=True).stdout.decode()
+        d.push_prefs('userconfing', user.replace('</map>', '<boolean name="proxyRotationEnabled" value="true" />\n<int name="proxyRotationTimeout" value="0" />\n</map>').encode())
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        first = until(lambda: lc.lines_since(t0, r'proxy lists: check \w+ ok'), seconds)
+        left = first and until(lambda: lc.lines_since(t0, r'auto-switch round ended: switching to'), seconds)
+        chats = left and until(lambda: sum(int(l.rsplit(' ', 1)[1]) for _, l in lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+')) >= 100, 120)
+        d.screenshot(name)
+        s = lambda x: round((x[0][0] - t0) / 1000, 1) if x else None
+        said = ['%s %s' % (round((t - t0) / 1000, 1), l.split('proxy lists: ', 1)[1][:110]) for t, l in lc.lines_since(t0, r'proxy lists: (auto-switch|connection to the proxy|the connection through)')]
+        d.step('deadone', engine=e, ok=bool(left) and s(left) - s(first) <= 8 and bool(chats), first_answer_s=s(first), left_s=s(left), after_that_s=left and round(s(left) - s(first), 1), chats=bool(chats),
+               checks=len(lc.lines_since(t0, r'proxy lists: check \w+ started')), log=said[:16])
+        d.save_results()
 
 
 def reset_dialogs(name):
@@ -1343,6 +1371,8 @@ def main():
             scenario_verdict(lc, engines)
         if 'leaves' in d.SCENARIOS:
             scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
+        if 'deadone' in d.SCENARIOS:
+            scenario_deadone(lc, engines, int(os.environ.get('SECONDS_EACH') or 200))
         if 'reset' in d.SCENARIOS:
             scenario_reset(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
         if 'closed' in d.SCENARIOS:
