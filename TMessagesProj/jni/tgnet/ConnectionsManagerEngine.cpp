@@ -921,6 +921,7 @@ void ConnectionsManager::engineSpare(int64_t now) {
         int64_t silentFor = std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500) << std::min(session.connectedInVain, 2);
         if (now - std::max(session.heardAt, session.waitsSince) >= silentFor) {
             if (LOGS_ENABLED) DEBUG_D("account%d: engine connection is silent for %" PRId64 " ms, and requests wait: a new one", instanceNum, now - std::max(session.heardAt, session.waitsSince));
+            DEBUG_D("account%d: DIAG given up: heard %" PRId64 " ms ago, connected %" PRId64 " ms ago, ping %d, vain %d, received %" PRId64, instanceNum, now - session.heardAt, now - session.diagConnected, currentPingTimeLive, session.connectedInVain, session.received);
             session.heardAt = now;
             session.connectedInVain = session.received < ENGINE_NEXT_TO_NOTHING ? session.connectedInVain + 1 : 0;
             mt_session_set_paused(mtEngine, session.handle, 1); // closes it, and sends nothing
@@ -1385,7 +1386,17 @@ void ConnectionsManager::engineApplyConnectionState(uint32_t flags) {
     }
 }
 
+void ConnectionsManager::engineDiagHeard(EngineSession &session, const char *what, int64_t bytes) {
+    int64_t now = getCurrentTimeMonotonicMillis();
+    int64_t from = std::max(std::max(session.heardAt, session.since), session.diagConnected);
+    bool waits = std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
+        return request->engineRequestId != 0 && request->engineSession == session.handle;
+    });
+    if (now - from >= 2500) DEBUG_D("account%d: DIAG alive after %" PRId64 " ms (%s %" PRId64 "), waits %d, ping %d, sparing %d, online %d, checks %d", instanceNum, now - from, what, bytes, waits ? 1 : 0, currentPingTimeLive, engine->sparing ? 1 : 0, engine->online ? 1 : 0, (int) engine->proxyChecks.size());
+}
+
 void ConnectionsManager::engineHeardFromServer(EngineSession &session) {
+    if (session.main) engineDiagHeard(session, "event", 0);
     if (session.main || (session.keyMaker && session.datacenterId == currentDatacenterId)) {
         engine->connectingSince = 0;
         engine->lastSignOfLife = session.heardAt = getCurrentTimeMonotonicMillis();
@@ -1819,6 +1830,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (!session.main && !homeKeyMaker) {
                 break;
             }
+            if ((event.flags & MTConnectionStateConnected) != 0 && (engine->mainStateFlags == -1 || (engine->mainStateFlags & MTConnectionStateConnected) == 0)) session.diagConnected = getCurrentTimeMonotonicMillis();
             engine->mainStateFlags = event.flags;
             if (!engine->paused && networkAvailable) {
                 // A session that sleeps says there is none. This one does for the moment that another connection takes (engineSpare, engineHoldForPages): auto-switch
@@ -1837,12 +1849,14 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (session.main && event.value1 > 0) {
                 // Java takes it off download times for the bandwidth estimate, as tgnet's own ping (ms).
                 auto rtt = (int32_t) lround(event.value1 * 1000);
+                DEBUG_D("account%d: DIAG pong after %d ms (kept %d), %" PRId64 " ms after connecting", instanceNum, rtt, currentPingTimeLive, getCurrentTimeMonotonicMillis() - session.diagConnected);
                 currentPingTimeLive = currentPingTimeLive == 0 ? rtt : (rtt + currentPingTimeLive) / 2;
             }
             break;
         case MTEventKindNetworkUsage:
             session.received += (int64_t) event.integer1;
             if (event.integer1 > 0) {
+                if (session.main) engineDiagHeard(session, "bytes", event.integer1);
                 session.heardAt = getCurrentTimeMonotonicMillis();
             }
             if (delegate != nullptr) {
@@ -1965,6 +1979,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             engineDropPendingKey(engine, session.handle);
         case MTEventKindConnectionDropped:
             if (event.kind == MTEventKindConnectionDropped) {
+                if (session.main) DEBUG_D("account%d: DIAG end %s: nothing for %" PRId64 " ms, connected %" PRId64 " ms, ping %d, sparing %d, received %" PRId64, instanceNum, event.text.c_str(), getCurrentTimeMonotonicMillis() - std::max(session.heardAt, session.diagConnected), getCurrentTimeMonotonicMillis() - session.diagConnected, currentPingTimeLive, engine->sparing ? 1 : 0, session.received);
                 if (session.main && (event.text == "ping_timeout" || event.text == "read_timeout" || event.text == "request_timeout" || event.text == "probe_timeout")) {
                     engineNoteSilence();
                 }

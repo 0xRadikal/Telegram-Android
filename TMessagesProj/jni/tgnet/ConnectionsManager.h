@@ -203,6 +203,7 @@ private:
     void engineCheckProxyTimeouts();
     void engineCheckReachability();
     void engineApplyConnectionState(uint32_t flags);
+    void engineDiagHeard(EngineSession &session, const char *what, int64_t bytes);
     void engineHeardFromServer(EngineSession &session);
     bool engineResolveCaptcha(int32_t requestToken, int32_t generation, std::string &token);
     void checkProxyInternal(ProxyCheckInfo *proxyCheckInfo);
