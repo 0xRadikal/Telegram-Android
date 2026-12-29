@@ -17,7 +17,7 @@ import java.util.Arrays;
  * What was learned holds for the network and the proxy it was learned on, the path.
  */
 public final class PageSize {
-    /** A chat's bytes, packed, at least: 100 of a real account were 51 KB. With long posts and link previews it is two or three times as much. */
+    /** A chat's bytes, packed: the first 100 of two real accounts had 55 KB, their heaviest 100 had 75, those far below 20 to 30; the heaviest chat had 8. */
     static final int LIGHT = 500, HEAVIEST = 4_000;
     /** A connection that had carried less than this when it was lost had been idle, or there is no network: that says nothing. */
     static final long NEXT_TO_NOTHING = 8 * 1024;
@@ -32,12 +32,19 @@ public final class PageSize {
      */
     static final int CROWDED = 3;
     static final long ROOM_FOR_BOTH = 48 * 1024;
+    /** So many connections that nobody can say anything about, and a page is taken for too long, though it might have fitted (REVIEW R259, R271). */
+    static final int UNTOLD = 4;
+    /**
+     * So many pages in a row have to come before a larger one is asked for again, and twice as many each time that was too much (REVIEW R271).
+     * Half of what does not fit fills most of a connection: there is little to gain, and what is lost by asking are some connections.
+     */
+    static final int CALM = 8, CALMEST = 64;
 
     /** A page that is waited for. */
     public static final class Page {
         public final int rows;
         final Object path;
-        private int lost, cut;
+        private int lost, cut, untold;
 
         Page(int rows, Object path) {
             this.rows = rows;
@@ -55,6 +62,8 @@ public final class PageSize {
     private int next;
     private long since; // has come over the present one, in pages alone
     private int atMost; // for now, after a page that would have fitted alone
+    private int came, calm = CALM; // since then
+    private boolean grown;
 
     /** @param first so many when nothing is there yet */
     public PageSize(int max, int first) {
@@ -75,6 +84,9 @@ public final class PageSize {
             Arrays.fill(carried, 0);
             since = 0;
             atMost = max;
+            came = 0;
+            calm = CALM;
+            grown = false;
         }
         return new Page(Math.max(1, Math.min(Math.min(wanted, empty ? first : atMost), fitting(weight))), path);
     }
@@ -99,7 +111,11 @@ public final class PageSize {
     public synchronized void arrived(Page page) {
         if (page.path.equals(path)) {
             since += (long) page.rows * weight;
-            atMost = Math.min(max, 2 * atMost);
+            if (atMost < max && ++came >= calm) {
+                came = 0;
+                grown = true;
+                atMost = Math.min(max, 2 * atMost);
+            }
         }
     }
 
@@ -115,9 +131,10 @@ public final class PageSize {
     /**
      * @param bytes what the connection had carried
      * @param cut   the size of the page, if the connection has ended in the middle of it, and the client knows; else 0
+     * @param knows the client would know, whatever else was in the packet: tgnet's own connection does, the MTProto engine does not
      * @return whether this page should be asked for again, smaller
      */
-    public synchronized boolean lost(Page page, long bytes, long cut) {
+    public synchronized boolean lost(Page page, long bytes, long cut, boolean knows) {
         if (!page.path.equals(path) || bytes < NEXT_TO_NOTHING) {
             return false;
         }
@@ -128,14 +145,28 @@ public final class PageSize {
                 return false;
             }
             if (cut <= bytes) {
-                atMost = Math.max(1, page.rows / 2);
+                half(page);
             }
             return tooLong(page);
         }
-        if (bytes >= TOLD_FROM) {
-            return false; // others went first
-        }
         final long needs = (long) page.rows * weight;
+        if (bytes >= TOLD_FROM) {
+            if (knows) {
+                return false; // others went first
+            }
+            // Others went first, or the server sends the page before all else over every connection, in one packet with whatever it has kept, and
+            // the engine cannot say what was on its way (REVIEW R259: a page of 100 was asked for again and again, and 63 chats were all there
+            // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if some did not bring it: of 100 real
+            // chats many weigh more than a connection carries, and it was a dozen for each of them.
+            final boolean never = needs > best();
+            if (++page.untold < (never ? 2 : UNTOLD)) {
+                return false;
+            }
+            if (!never) {
+                half(page);
+            }
+            return tooLong(page);
+        }
         if (needs > 2 * bytes || needs > bytes && page.lost >= 2) {
             return tooLong(page);
         }
@@ -144,6 +175,21 @@ public final class PageSize {
             return tooLong(page);
         }
         return false;
+    }
+
+    private long best() {
+        long best = 0;
+        for (long bytes : carried) best = Math.max(best, bytes);
+        return best;
+    }
+
+    private void half(Page page) {
+        if (grown) {
+            calm = Math.min(CALMEST, 2 * calm);
+        }
+        grown = false;
+        came = 0;
+        atMost = Math.max(1, page.rows / 2);
     }
 
     private boolean tooLong(Page page) {

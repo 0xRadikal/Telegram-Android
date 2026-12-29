@@ -17,7 +17,7 @@ public class PageSizeTest {
     /** The connection was lost with this page on its way: is it asked for again, and how many then? */
     private static int lost(PageSize p, PageSize.Page page, long bytes, long cut) {
         p.lost(bytes);
-        return p.lost(page, bytes, cut) ? p.of(100, false, A).rows : 0;
+        return p.lost(page, bytes, cut, false) ? p.of(100, false, A).rows : 0;
     }
 
     @Test public void asTelegramDoes() {
@@ -37,13 +37,106 @@ public class PageSizeTest {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
         for (int i = 0; i < 11; i++) {
-            assertEquals("others went first", 0, lost(p, page, 60 * KB, 0));
             assertEquals("it was cut, and would have fitted alone", 0, lost(p, page, 80 * KB, 51 * KB));
-            assertEquals("the connection had little to carry", 0, lost(p, page, 33 * KB, 0));
+            if (i % 4 == 0) assertEquals("others went first, three times", 0, lost(p, page, 60 * KB, 0));
             assertEquals("or nothing: an outage", 0, lost(p, page, 7 * KB, 0));
         }
         assertEquals(100, p.of(100, false, A).rows);
         assertEquals("a dozen times: with what comes beside it, it does not fit, by a hair", 50, lost(p, page, 80 * KB, 51 * KB));
+    }
+
+    /** The server sends it first over every connection, in one packet with other answers: nobody knows that the connection ended in the middle of it. */
+    @Test public void nobodyKnowsWhatWasOnItsWay() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        assertEquals("others may have gone first", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("100 chats weigh 49 KB at least, and no connection has carried that", 39, lost(p, page, 39 * KB, 0));
+        page = p.of(100, false, A);
+        assertEquals(39, page.rows);
+        for (int i = 0; i < 3; i++) assertEquals("these would fit, if they are light", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("four connections did not bring them: they are not", 19, lost(p, page, 39 * KB, 0));
+
+        p = chats();
+        page = p.of(100, false, A);
+        assertEquals(0, lost(p, page, 80 * KB, 0));
+        for (int i = 0; i < 2; i++) assertEquals("one has carried more: these may have had little to bring", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("but it was four now, and most carry 39 KB", 39, lost(p, page, 39 * KB, 0));
+    }
+
+    /** REVIEW R271: heavy chats. 50 come, 100 never do, and to try cost four connections each time. */
+    @Test public void whatWasTooMuchIsNotTriedAgainAtOnce() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        int next = 0;
+        for (int i = 0; i < 4; i++) next = lost(p, page, 90 * KB, 0);
+        assertEquals(50, next);
+        for (int calm : new int[] {8, 16, 32, 64, 64}) {
+            for (int i = 0; i < calm; i++) {
+                page = p.of(100, false, A);
+                assertEquals("page " + i + " of " + calm, 50, page.rows);
+                p.arrived(page);
+            }
+            page = p.of(100, false, A);
+            assertEquals("after " + calm, 100, page.rows);
+            for (int i = 0; i < 4; i++) next = lost(p, page, 90 * KB, 0);
+            assertEquals(50, next);
+        }
+    }
+
+    /** From 100 to 12 at one go: that nothing larger fits was learned once, not three times. */
+    @Test public void onlyAStepBackCounts() {
+        PageSize p = chats();
+        for (int rows : new int[] {50, 25, 12}) {
+            final PageSize.Page page = p.of(100, false, A);
+            int next = 0;
+            for (int i = 0; i < 4; i++) next = lost(p, page, 90 * KB, 0);
+            assertEquals(rows, next);
+        }
+        for (int rows : new int[] {12, 24, 48, 96, 100}) {
+            for (int i = 0; i < 8; i++) {
+                final PageSize.Page page = p.of(100, false, A);
+                assertEquals(rows, page.rows);
+                p.arrived(page);
+            }
+        }
+    }
+
+    /** @param tooMuch it had grown there, and that was too much; else it had only just grown */
+    private static void anotherPathBeginsAnew(boolean tooMuch) {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 4; i++) lost(p, page, 90 * KB, 0);
+        for (int i = 0; i < 8; i++) p.arrived(p.of(100, false, A));
+        page = p.of(100, false, A);
+        assertEquals(100, page.rows);
+        if (tooMuch) for (int i = 0; i < 4; i++) lost(p, page, 90 * KB, 0);
+        assertEquals(100, p.of(100, false, B).rows);
+        page = p.of(100, false, A);
+        assertEquals(100, page.rows);
+        for (int i = 0; i < 4; i++) lost(p, page, 90 * KB, 0);
+        for (int i = 0; i < 8; i++) {
+            assertEquals(50, p.of(100, false, A).rows);
+            p.arrived(p.of(100, false, A));
+        }
+        assertEquals("after eight, not after sixteen", 100, p.of(100, false, A).rows);
+    }
+
+    @Test public void anotherPathBeginsAnew() {
+        anotherPathBeginsAnew(true);
+        anotherPathBeginsAnew(false);
+    }
+
+    /** tgnet's own connection sees from its first bytes which answer comes: if it says nothing, the page had not begun. */
+    @Test public void whoKnowsIsBelieved() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 50; i++) {
+            p.lost(39 * KB);
+            assertFalse("others went first", p.lost(page, 39 * KB, 0, true));
+        }
+        p.lost(39 * KB);
+        assertTrue("and what it says counts", p.lost(page, 39 * KB, 51 * KB, true));
+        assertEquals(38, p.of(100, false, A).rows);
     }
 
     @Test public void anOutageSaysNothing() {
@@ -114,8 +207,11 @@ public class PageSizeTest {
         assertEquals(5, lost(p, page, 20 * KB, 14_600));
         page = p.of(100, false, A);
         assertEquals(5, page.rows);
-        p.arrived(page);
-        assertEquals("and a little more each time one has come", 7, p.of(100, false, A).rows);
+        for (int i = 0; i < 8; i++) {
+            assertEquals(5, p.of(100, false, A).rows);
+            p.arrived(page);
+        }
+        assertTrue("and more once some have come", p.of(100, false, A).rows >= 7);
     }
 
     @Test public void itGrowsWithWhatHasCome() {
@@ -148,7 +244,7 @@ public class PageSizeTest {
         PageSize.Page page = p.of(100, false, A);
         assertEquals(16, lost(p, page, 16 * KB, 0));
         assertEquals(100, p.of(100, false, B).rows);
-        assertFalse(p.lost(page, 16 * KB, 0));
+        assertFalse(p.lost(page, 16 * KB, 0, false));
         p.arrived(page);
         assertEquals(100, p.of(100, false, B).rows);
         assertEquals("back again: from the start", 100, p.of(100, false, A).rows);
