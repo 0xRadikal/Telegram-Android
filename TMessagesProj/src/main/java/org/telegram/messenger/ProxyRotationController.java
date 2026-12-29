@@ -153,6 +153,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
     private final Set<SharedConfig.ProxyInfo> askedInVain = new HashSet<>(); // the candidates since then: others are new
     private long connectedAt = NEVER;
     private long heldAt = NEVER;          // when a connection that had held for HELD_MS dropped
+    private long droppedAt = NEVER;       // when Telegram's connection last dropped, however long it had held
     private int lastState = -1;
     private long settledAt = NEVER;       // elapsed time from which drops count (see SETTLE_MS)
 
@@ -622,7 +623,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             // A silent one's ends by itself, in time. If it runs for longer it has been answered, and goes on with its questions (R250).
             final long silentUntil = Math.min(verdictWaitMs, CHECK_MS) + END_MS;
             final long most = running > silentUntil ? verdictWaitMs + CheckAnswer.FURTHER_MS : Math.max(verdictWaitMs, silentUntil + 1);
-            final long left = Math.max(verdictWaitMs - (now - askedAt), running > 0 ? most - running : 0);
+            // Telegram was connected through it a moment ago, after the outage in which it had failed: then its time begins with that drop, once (REVIEW R276).
+            final long since = Math.max(askedAt, Math.min(droppedAt, askedAt + verdictWaitMs));
+            final long left = Math.max(verdictWaitMs - (now - since), running > 0 ? most - running : 0);
             if (left > 0) {
                 AndroidUtilities.cancelRunOnUIThread(verdictDeadline);
                 AndroidUtilities.runOnUIThread(verdictDeadline, left);
@@ -919,7 +922,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             final boolean isConnected = state == ConnectionsManager.ConnectionStateConnected || state == ConnectionsManager.ConnectionStateUpdating;
             if (isConnected && !wasConnected) {
                 connectedAt = now;
-            } else if (!isConnected && wasConnected && now - connectedAt >= HELD_MS) {
+            }
+            if (!isConnected && wasConnected) {
+                droppedAt = now;
+            }
+            if (!isConnected && wasConnected && now - connectedAt >= HELD_MS) {
                 heldAt = now;
                 keptDelayMs = 0;
                 if (now - connectedAt >= UNSTABLE_OVER_MS) {
