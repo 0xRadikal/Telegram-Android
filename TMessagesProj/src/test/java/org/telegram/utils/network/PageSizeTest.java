@@ -37,9 +37,8 @@ public class PageSizeTest {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
         for (int i = 0; i < 11; i++) {
-            if (i % 2 == 0) assertEquals("others went first", 0, lost(p, page, 60 * KB, 0));
             assertEquals("it was cut, and would have fitted alone", 0, lost(p, page, 80 * KB, 51 * KB));
-            if (i % 3 == 0) assertEquals("the connection had little to carry", 0, lost(p, page, 33 * KB, 0));
+            if (i % 4 == 0) assertEquals("others went first, three times", 0, lost(p, page, 60 * KB, 0));
             assertEquals("or nothing: an outage", 0, lost(p, page, 7 * KB, 0));
         }
         assertEquals(100, p.of(100, false, A).rows);
@@ -62,19 +61,6 @@ public class PageSizeTest {
         assertEquals(0, lost(p, page, 80 * KB, 0));
         for (int i = 0; i < 2; i++) assertEquals("one has carried more: these may have had little to bring", 0, lost(p, page, 39 * KB, 0));
         assertEquals("but it was four now, and most carry 39 KB", 39, lost(p, page, 39 * KB, 0));
-    }
-
-    /** The engine has said it once, and so what 100 chats weigh: they fit, and wait for their turn. */
-    @Test public void aKnownWeightIsNoGuess() {
-        PageSize p = chats();
-        PageSize.Page page = p.of(100, false, A);
-        assertEquals(0, lost(p, page, 90 * KB, 51 * KB));
-        for (int i = 0; i < 11; i++) assertEquals("others went first", 0, lost(p, page, 90 * KB, 0));
-        assertEquals("a dozen times", 50, lost(p, page, 90 * KB, 0));
-        p.of(100, false, B);
-        page = p.of(100, false, A);
-        for (int i = 0; i < 3; i++) assertEquals(0, lost(p, page, 90 * KB, 0));
-        assertEquals("another path, and back: it is a guess again", 50, lost(p, page, 90 * KB, 0));
     }
 
     /** REVIEW R271: heavy chats. 50 come, 100 never do, and to try cost four connections each time. */

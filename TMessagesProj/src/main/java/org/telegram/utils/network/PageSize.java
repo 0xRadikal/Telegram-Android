@@ -17,7 +17,7 @@ import java.util.Arrays;
  * What was learned holds for the network and the proxy it was learned on, the path.
  */
 public final class PageSize {
-    /** A chat's bytes, packed, at least: 100 of a real account were 51 KB. With long posts and link previews it is two or three times as much. */
+    /** A chat's bytes, packed: the first 100 of two real accounts had 55 KB, their heaviest 100 had 75, those far below 20 to 30; the heaviest chat had 8. */
     static final int LIGHT = 500, HEAVIEST = 4_000;
     /** A connection that had carried less than this when it was lost had been idle, or there is no network: that says nothing. */
     static final long NEXT_TO_NOTHING = 8 * 1024;
@@ -32,7 +32,7 @@ public final class PageSize {
      */
     static final int CROWDED = 3;
     static final long ROOM_FOR_BOTH = 48 * 1024;
-    /** So many connections that nobody can say anything about, and a page of unknown weight is taken for too long, though it might have fitted (REVIEW R259). */
+    /** So many connections that nobody can say anything about, and a page is taken for too long, though it might have fitted (REVIEW R259, R271). */
     static final int UNTOLD = 4;
     /**
      * So many pages in a row have to come before a larger one is asked for again, and twice as many each time that was too much (REVIEW R271).
@@ -55,7 +55,6 @@ public final class PageSize {
     private final int max, first;
     private Object path;
     private int weight = LIGHT;
-    private boolean weighed; // it was told, and is no guess
     /** A page was too long for a connection. Until then there is no limit. */
     private boolean limited;
     /** What the last connections had carried that were lost. Some had little to carry: the best show what fits. */
@@ -81,7 +80,6 @@ public final class PageSize {
         if (!path.equals(this.path)) {
             this.path = path;
             weight = LIGHT;
-            weighed = false;
             limited = false;
             Arrays.fill(carried, 0);
             since = 0;
@@ -143,7 +141,6 @@ public final class PageSize {
         page.lost++;
         if (cut > 0) {
             weight = (int) Math.max(LIGHT, Math.min(HEAVIEST, cut / page.rows));
-            weighed = true;
             if (cut <= bytes && ++page.cut < (bytes >= ROOM_FOR_BOTH ? 4 * CROWDED : CROWDED)) {
                 return false;
             }
@@ -162,7 +159,7 @@ public final class PageSize {
             // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if some did not bring it: of 100 real
             // chats many weigh more than a connection carries, and it was a dozen for each of them.
             final boolean never = needs > best();
-            if (++page.untold < (never ? 2 : weighed ? 4 * CROWDED : UNTOLD)) {
+            if (++page.untold < (never ? 2 : UNTOLD)) {
                 return false;
             }
             if (!never) {
