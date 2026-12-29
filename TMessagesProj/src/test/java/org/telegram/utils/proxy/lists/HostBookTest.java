@@ -94,11 +94,13 @@ public class HostBookTest {
     /** A filter's DNS answers with an address of a local network; secure DNS has the right one. */
     @Test public void aLieDoesNotReplaceWhatIsKnown() {
         HostBook b = new HostBook();
-        assertTrue(b.named(H, l(LIE), false, T));
-        assertEquals("nobody else has spoken: it may be a proxy in the user's own network", l(LIE), b.order(H, WIFI, T));
+        final String home = "10.10.35.35";
+        assertTrue(b.named(H, l(home), false, T));
+        assertEquals("nobody else has spoken: it may be a proxy in the user's own network", l(home), b.order(H, WIFI, T));
         assertTrue(b.named(H, l(A), true, T + 1));
         assertEquals(l(A), b.order(H, WIFI, T + 1));
         assertFalse(b.named(H, l(LIE), false, T + 2));
+        assertFalse(b.named(H, l(home), false, T + 2));
         assertEquals(l(A), b.order(H, WIFI, T + 2));
         assertTrue("a lie next to a right answer", new HostBook().named(H, l(LIE, B), false, T));
         HostBook c = new HostBook();
@@ -178,7 +180,7 @@ public class HostBookTest {
         assertTrue(b.order("h1.example.org", WIFI, T).isEmpty());
     }
 
-    /** For a day when no DNS answers: only what has worked, and for a week. */
+    /** For a day when no DNS answers: what has worked, and what secure DNS has named, for a week. */
     @Test public void savedAndRead() {
         HostBook b = new HostBook();
         b.named(H, l(A, B, C), true, T);
@@ -186,12 +188,19 @@ public class HostBookTest {
         b.worked(H, B, MOBILE, T + 2);
         b.worked(H, C, MOBILE, T + 3);
         b.named("only.named.example.org", l(D), true, T);
+        b.named("by.the.network.example.org", l(D), false, T);
         b.named("v6.example.org", l("2001:db8:1::1"), true, T);
         b.worked("v6.example.org", "2001:db8:1::1", WIFI, T + 4);
         HostBook r = HostBook.load(b.save(), T + 5);
-        assertEquals(2, r.size());
-        assertEquals(l(B, C), r.order(H, WIFI, T + 5));
-        assertEquals(l(C, B), r.order(H, MOBILE, T + 5));
+        assertEquals("the network's own DNS may have lied: that is not kept", 3, r.size());
+        assertEquals("what has worked comes first", l(B, C, A), r.order(H, WIFI, T + 5));
+        assertEquals(l(C, B, A), r.order(H, MOBILE, T + 5));
+        assertEquals("nobody has tried it yet", l(D), r.order("only.named.example.org", WIFI, T + 5));
+        assertEquals("and once more", new java.util.TreeSet<>(Arrays.asList(b.save().split("\n"))), new java.util.TreeSet<>(Arrays.asList((r.save() + "by.the").split("by.the")[0].split("\n"))));
+        r.named("only.named.example.org", l(A), false, T + 6);
+        assertEquals("the network's DNS says something else: behind it", l(D, A), r.order("only.named.example.org", WIFI, T + 7));
+        r.named(H, l(D), true, T + DAY);
+        assertEquals("DNS answers again: what it names no more and never worked is gone", l(B, C, D), r.order(H, WIFI, T + DAY));
         assertEquals(l("2001:db8:1::1"), r.order("v6.example.org", WIFI, T + 5));
         assertFalse("DNS is asked all the same", r.isFresh(H, false, T + 5));
         assertEquals("only what is young enough", 0, HostBook.load(b.save(), T + 4 + HostBook.KEPT_MS + 1).size());
@@ -206,6 +215,24 @@ public class HostBookTest {
         for (String s : bad) assertEquals(s, 0, HostBook.load(s, T).size());
         final HostBook b = HostBook.load(bad.get(3) + "\n" + H + " " + A + " 1 " + T + "\n\n", T);
         assertEquals(l(A), b.order(H, WIFI, T));
+    }
+
+    /** REVIEW R262: nobody is asked at the filter's own address, also when it is all that anybody has said. */
+    @Test public void whatAFilterAnswersIsNoAddress() {
+        final List<String> lies = l("10.10.34.34", "10.10.34.35", "10.10.34.36", "0.0.0.0", "::", "2001:4188:2:600:10:10:34:36");
+        HostBook b = new HostBook();
+        for (String lie : lies) {
+            assertFalse(lie, HostBook.isUseful(l(lie)));
+            assertFalse(lie, b.named(H, l(lie), false, T));
+        }
+        assertEquals("then nothing is known", 0, b.size());
+        assertFalse("so DNS is asked again", b.isFresh(H, false, T));
+        assertTrue(b.named(H, l(LIE, A), false, T));
+        assertEquals(l(A), b.order(H, WIFI, T));
+        for (String ip : l("10.10.34.33", "10.10.34.37", "192.168.1.5", "127.0.0.1", "1.0.0.1", A)) assertTrue(ip, HostBook.isUseful(l(LIE, ip)));
+        assertTrue("a proxy at home", b.named("home.example.org", l("192.168.1.5"), false, T));
+        assertFalse(HostBook.isUseful(null));
+        assertFalse(HostBook.isUseful(l()));
     }
 
     @Test public void unknownHostsAndAddressesAreIgnored() {

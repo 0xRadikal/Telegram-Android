@@ -34,7 +34,7 @@ public final class HostBook {
     private static final class Address {
         final String ip;
         boolean secure;             // named by secure DNS
-        long namedAt;
+        long namedAt, secureAt;     // the last time, by anybody and by secure DNS
         final Map<Integer, Long> worked = new LinkedHashMap<>(); // network -> when
         final Map<Integer, Long> failed = new LinkedHashMap<>();
         final Map<Integer, Long> vain = new LinkedHashMap<>();   // network -> how often it was asked when nobody answered
@@ -71,13 +71,28 @@ public final class HostBook {
         return h.endsWith(".") && h.length() > 1 ? h.substring(0, h.length() - 1) : h;
     }
 
+    /**
+     * What filters answer instead of an address (REVIEW R262): in Iran the state's own servers, 10.10.34.34 to 36, which are silent; and "none",
+     * 0.0.0.0. Nobody is asked there. (Before, such an address was asked first for as long as nobody had named another one: 5 to 12 s each time.)
+     */
+    static boolean isLie(String ip) {
+        final long v4 = ip == null ? -1 : IpLiteralPolicy.parseStrictIpv4(ip);
+        return v4 >= 0x0A0A2222L && v4 <= 0x0A0A2224L || v4 >= 0 && v4 < 0x01000000L || "::".equals(ip) || ip != null && ip.startsWith("2001:4188:2:600:10:10:34:3");
+    }
+
+    /** Whether there is an address among them that a proxy may have. If the network's DNS says none, only secure DNS can help. */
+    public static boolean isUseful(Collection<String> ips) {
+        if (ips != null) for (String ip : ips) if (isAddress(ip)) return true;
+        return false;
+    }
+
     private static boolean isAddress(String ip) {
-        return ip != null && (IpLiteralPolicy.parseStrictIpv4(ip) >= 0 || ip.indexOf(':') >= 0 && IpLiteralPolicy.parseIpv6(ip) != null);
+        return ip != null && !isLie(ip) && (IpLiteralPolicy.parseStrictIpv4(ip) >= 0 || ip.indexOf(':') >= 0 && IpLiteralPolicy.parseIpv6(ip) != null);
     }
 
     /**
-     * What DNS says about a name. An address of a local network is not one of a public proxy: it is what a filter answers (in Iran
-     * 10.10.34.34 to 36). It is kept only if nobody has ever named another one, since a proxy may stand in the user's own network.
+     * What DNS says about a name. An address of a local network is not one of a public proxy: a filter may answer with one. It is kept only if
+     * nobody has ever named another one, since a proxy may stand in the user's own network. What is known to be a lie is never kept.
      * @param secure from secure DNS (DNS over HTTPS), which no network on the way can change
      * @return true if there is an address now that was not known
      */
@@ -104,6 +119,7 @@ public final class HostBook {
             }
             a.secure |= secure;
             a.namedAt = now;
+            if (secure) a.secureAt = now;
         }
         for (Iterator<Address> it = h.addresses.iterator(); it.hasNext(); ) {
             final Address a = it.next();
@@ -213,9 +229,12 @@ public final class HostBook {
         return hosts.size();
     }
 
-    // ---- saved: the addresses that have worked, for a day when no DNS answers
+    // ---- saved: the addresses that have worked, and those that secure DNS has named, for a day when no DNS answers
 
-    /** One line per host: name, then "ip network when" for every success. Failures and mere answers are not kept. */
+    /** In the place of a network: named by secure DNS, then. */
+    private static final int NAMED = -1;
+
+    /** One line per host: name, then "ip network when" for every success, and for the last time that secure DNS named it. */
     public String save() {
         final StringBuilder b = new StringBuilder();
         for (Map.Entry<String, Host> e : hosts.entrySet()) {
@@ -224,6 +243,7 @@ public final class HostBook {
                 for (Map.Entry<Integer, Long> w : a.worked.entrySet()) {
                     b.append(b.length() == from ? e.getKey() : "").append(' ').append(a.ip).append(' ').append(w.getKey()).append(' ').append(w.getValue());
                 }
+                if (a.secure && a.secureAt > 0) b.append(b.length() == from ? e.getKey() : "").append(' ').append(a.ip).append(' ').append(NAMED).append(' ').append(a.secureAt);
             }
             if (b.length() > from) b.append('\n');
         }
@@ -247,7 +267,13 @@ public final class HostBook {
                         if (h.addresses.size() >= MAX_ADDRESSES) continue;
                         h.addresses.add(a = new Address(f[i]));
                     }
-                    a.worked.put(Integer.parseInt(f[i + 1]), at);
+                    final int network = Integer.parseInt(f[i + 1]);
+                    if (network == NAMED) {
+                        a.secure = true;
+                        a.namedAt = a.secureAt = at;
+                    } else {
+                        a.worked.put(network, at);
+                    }
                 }
             } catch (NumberFormatException e) {
                 continue;

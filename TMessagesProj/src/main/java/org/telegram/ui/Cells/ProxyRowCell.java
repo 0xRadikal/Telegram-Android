@@ -231,6 +231,10 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
         } else if (info.checking) {
             key = Theme.key_windowBackgroundWhiteGrayText2;
             status = getString(R.string.Checking);
+        } else if (info.available && ProxyCheckScheduler.getInstance().isDropping(info)) {
+            key = Theme.key_windowBackgroundWhiteGrayText2;
+            status = getString(R.string.ProxyListUnstable); // it answers, and its connection does not last
+            showPing = info.ping != 0;
         } else if (info.available) {
             key = Theme.key_windowBackgroundWhiteGreenText;
             status = getString(R.string.Available);

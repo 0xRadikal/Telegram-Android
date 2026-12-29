@@ -3,6 +3,7 @@ package org.telegram.messenger;
 import android.os.SystemClock;
 
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.utils.proxy.ProxyHosts;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.utils.proxy.lists.CheckAnswer;
@@ -65,6 +66,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * tgnet's own connection waits. On ordinary networks 0.2 % of the proxies that work needed more. The engine's 10 s are for the others.
      */
     private static final int IMPATIENT_MS = 5_000;
+    /** An answer over Telegram's own connection that took longer may have come after a reconnection, and says nothing about a ping. */
+    private static final long OVER_THE_CONNECTION_MS = 10_000;
     /** The screen asks for a sweep on every change of its rows: one pass over the proxies per this time is enough. */
     private static final long SWEEP_DEBOUNCE_MS = 30_000;
     /** A second try comes at least this long after the first failure (a lost packet, a moment without network). */
@@ -394,6 +397,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         } else if (id == NotificationCenter.proxySettingsChanged) {
             onProxiesChanged(); // it may have been edited
             up = false; // the user or auto-switch has chosen a proxy: the connection there is, if any, is the last one's
+            inUseSince = SystemClock.elapsedRealtime();
             newAttempt(!inTrouble());
         } else if (id == NotificationCenter.didUpdateConnectionState && account == UserConfig.selectedAccount) {
             onConnectionState();
@@ -500,6 +504,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (up) {
             if (!wasUp) {
                 upSince = now;
+                AndroidUtilities.cancelRunOnUIThread(compareWithTheConnection);
+                AndroidUtilities.runOnUIThread(compareWithTheConnection, ProxyRotationController.HELD_MS);
             }
         } else if (!connectingToProxy()) {
             troubleSince = 0; // no network, or no proxy: that says nothing about the proxy in use
@@ -658,7 +664,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 connected = info; // it works, whatever becomes of its check
                 continue;
             }
-            final int itsDoubt = standing > 0 ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse ? bestStanding() : standing; // the one in use has its 10 s
+            final int itsDoubt = standing > 0 ? 2 + standing : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse ? bestStanding() : standing; // the one in use has its 10 s
             if ((best == null || itsDoubt < bestDoubt || itsDoubt == bestDoubt && info.ping < best.ping) && !hasFailedOnce(info)) {
                 best = info;
                 bestDoubt = itsDoubt;
@@ -675,6 +681,14 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, Long> dropping = new HashMap<>();
     /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts. */
     private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>();
+    /** Those that answer, and whose connection does not even get through a plain check (REVIEW R263). */
+    private final Map<String, Long> weak = new HashMap<>();
+    /** Those of them that wait for their second try: the first answer's time, and when that was. */
+    private final Map<String, long[]> answeredABit = new HashMap<>();
+    /** What has been answered over Telegram's own connection: when, and how long it took (REVIEW R264). */
+    private final Map<String, long[]> answeredOver = new HashMap<>();
+    private long inUseSince = NEVER; // the proxy, as far as is known
+    private final Runnable compareWithTheConnection = this::compareWithTheConnection;
     /** When a long check has ended without that, after how many answers (not all its questions may have had their turn), and how often in a row. */
     private final Map<String, long[]> unbroken = new HashMap<>();
     /** The most answers that a connection has given here before it broke off. */
@@ -708,6 +722,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             droppingOn = network;
             dropping.clear();
             breaking.clear();
+            weak.clear();
             lasting.clear();
             unbroken.clear();
             mostBeforeBreaking = 0;
@@ -756,12 +771,13 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             final String id = ProxyListsStore.identity(info.settings);
             dropping.remove(id);
             breaking.remove(id);
+            weak.remove(id);
         }
     }
 
     /** It answers, but its connection does not last: Telegram's own kept dropping lately, or a long check's broke off. */
     public boolean isDropping(SharedConfig.ProxyInfo info) {
-        return isKnown(dropping, info, DROPPING_MS) || isKnown(breaking, info, DROPPING_MS);
+        return isKnown(dropping, info, DROPPING_MS) || isKnown(breaking, info, DROPPING_MS) || isWeak(info);
     }
 
     /**
@@ -770,16 +786,21 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * with that the sixteenth in speed was "the fastest" (REVIEW R255).
      */
     public int standing(SharedConfig.ProxyInfo info) {
-        return isDropping(info) ? 1 : lasts(info) ? bestStanding() : 0;
+        return isWeak(info) ? 2 : isDropping(info) ? 1 : lasts(info) ? bestStanding() : 0;
     }
 
     private int bestStanding() {
         return theyBreakOffHere && SystemClock.elapsedRealtime() - brokeOffAt < DROPPING_MS ? -1 : 0;
     }
 
-    /** Its connection does not last, says a long check (REVIEW R250): not what became of Telegram's own. */
+    /** Its connection does not last, says a long check (REVIEW R250), or even a plain one: not what became of Telegram's own. */
     public boolean breaksOff(SharedConfig.ProxyInfo info) {
-        return isKnown(breaking, info, DROPPING_MS);
+        return isKnown(breaking, info, DROPPING_MS) || isWeak(info);
+    }
+
+    /** It answers, and falls silent after a few answers, each time: the last choice, and not one of those that are "online" (REVIEW R263). */
+    public boolean isWeak(SharedConfig.ProxyInfo info) {
+        return isKnown(weak, info, DROPPING_MS);
     }
 
     /** A long check has shown lately that its connection lasts. */
@@ -1496,6 +1517,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")" + (secondTries.contains(id) ? ", second try" : ""));
         final ProxySettings settings = infos.get(0).settings;
+        if (queue.runningPriority(id) != CheckQueue.Priority.FAILOVER && isInUse(id) && connectionUp()) {
+            askTheConnection(id, null);
+        }
         final boolean longCheck = askedAtLength.remove(id) | queue.runningPriority(id) == CheckQueue.Priority.FAILOVER | checkNowPending.contains(id);
         if (longCheck) {
             longChecks.add(id);
@@ -1507,7 +1531,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final boolean worked = meta != null && meta.lastOkAt > 0 && !ProxyHealth.lastCheckFailed(meta);
         final Integer within = firstAnswerWithin.remove(id);
         // Not with the proxy in use: auto-switch's round begins when its timeout runs out, and this very check is to tell by then (REVIEW R207).
-        final int timeout = within != null ? within : !worked && !isInUse(id) && pace != null && pace.staysQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
+        // Nor when the user asks for this one, nor for the try that decides (REVIEW R263): some need 7 s until their port opens, and are quick from then on.
+        final boolean patient = worked || isInUse(id) || checkNowPending.contains(id) || secondTries.contains(id);
+        final int timeout = within != null ? within : !patient && pace != null && pace.staysQuick(SystemClock.elapsedRealtime()) ? IMPATIENT_MS : 0;
         if (ProxyHosts.hasName(settings)) {
             ProxyHosts.getInstance().check(UserConfig.selectedAccount, settings, pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE, questions, timeout,
                     (answer, beganAt) -> onResult(id, token, answer, beganAt));
@@ -1529,9 +1555,16 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             return; // answered after the watchdog freed the slot
         }
         tokens.remove(id);
+        // Failover may have asked for it while it ran for a screen: then its answer is failover's, with no second try.
+        final CheckQueue.Priority priority = queue.runningPriority(id), others = othersAsked.remove(id);
+        final boolean secondTry = secondTries.remove(id);
         final boolean longCheck = longChecks.remove(id), breaks = CheckAnswer.breaks(answer);
-        final long time = breaks || answer >= 0 ? CheckAnswer.ping(answer) : -1;
-        if (longCheck && time != -1) {
+        final long weakPing = priority == CheckQueue.Priority.FAILOVER || answer >= 0 || breaks ? -1 : weakPing(id, answer, secondTry); // failover has no use for it
+        final long time = weakPing != -1 ? weakPing : breaks || answer >= 0 ? CheckAnswer.ping(answer) : -1;
+        if (time != -1 && weakPing == -1) {
+            weak.remove(id);
+        }
+        if (longCheck && time != -1 && weakPing == -1) {
             noteLongCheck(id, answer);
         }
         final long[] ran = runningSince.remove(id);
@@ -1553,9 +1586,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         } else {
             silentTogether.remove(id);
         }
-        // Failover may have asked for it while it ran for a screen: then its answer is failover's, with no second try.
-        final CheckQueue.Priority priority = queue.runningPriority(id), others = othersAsked.remove(id);
-        final boolean secondTry = secondTries.remove(id);
         if (time == -1) {
             failedInARow++;
         }
@@ -1564,7 +1594,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final boolean silent = time == -1 && ran != null && end - ran[0] >= NETWORK_PROOF_MS; // else it was refused, or there is no such name
         final long attempt = attemptSince;
         final boolean answeredBefore = inUseAnswered && isInUse(id);
-        final boolean inUseFailed = time == -1 && id.equals(askedInUse) && (answeredBefore || doubt == Doubt.NOBODYS && (isInUse(id) || !connectionUp()));
+        final boolean worksAllTheSame = time == -1 && priority != CheckQueue.Priority.FAILOVER && ran != null && overTheConnection(id, ran[0]) > 0;
+        final boolean inUseFailed = time == -1 && !worksAllTheSame && id.equals(askedInUse) && (answeredBefore || doubt == Doubt.NOBODYS && (isInUse(id) || !connectionUp()));
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
         final boolean gone = infos == null || infos.isEmpty(); // deleted while its check ran
         final int before = pace != null ? pace.limit() : 0;
@@ -1579,6 +1610,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (time != -1) {
             sawTheNetworkWork(end - CheckAnswer.furtherMs(answer));
             onAnswer(id, infos, time);
+        } else if (worksAllTheSame && !gone) {
+            FileLog.d("proxy lists: check " + tag(id) + " failed, and Telegram's own connection through it answers");
+            maybeOutage.remove(id);
+            silentUntil.remove(id);
+            silentTogether.remove(id);
+            onAnswer(id, infos, overTheConnection(id, ran[0]));
         } else if (gone) {
             forget(id);
         } else if (priority != CheckQueue.Priority.FAILOVER && !secondTry && !knownToFail(id)) {
@@ -1612,7 +1649,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         if (!retries.isEmpty() && queue.runningCount() == 0 && queue.queuedCount() == 0) {
             scheduleRetryPoll(0); // nothing left that could show the network works: look for it now (R192)
         }
-        if (time == -1 && priority != CheckQueue.Priority.FAILOVER && nothingAnswers()) {
+        if (time == -1 && !worksAllTheSame && priority != CheckQueue.Priority.FAILOVER && nothingAnswers()) {
             // R195: the lists' sources may have others. (Auto-switch, off unless turned on, does this by rules of its own.)
             if (autoTest == AUTO_TEST_ALL_LISTS) {
                 ProxyListsController.getInstance().onNothingAnswers(false);
@@ -1632,6 +1669,86 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         askOnceMore();
         proveTheFastest();
+    }
+
+    /**
+     * REVIEW R264: Telegram's own connection is a witness, too. A check makes a connection of its own, and there are proxies and networks that let
+     * nobody have a second one, or lose the first packets of every new one: then "No answer" was said of the very proxy that Telegram was connected
+     * through. So while that one is checked, a small question goes over the connection that is there, and if only that is answered, the proxy works.
+     * The same when the connection has held for half a minute, and the row says something else.
+     */
+    private void askTheConnection(String id, Runnable whenAnswered) {
+        final int account = UserConfig.selectedAccount;
+        if (!UserConfig.getInstance(account).isClientActivated()) {
+            return;
+        }
+        final long asked = SystemClock.elapsedRealtime();
+        ConnectionsManager.getInstance(account).sendRequest(new TLRPC.TL_help_getNearestDc(), (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            final long now = SystemClock.elapsedRealtime();
+            if (response == null || now - asked > OVER_THE_CONNECTION_MS || asked < inUseSince || !isInUse(id)) {
+                return; // another proxy may have brought it
+            }
+            answeredOver.put(id, new long[]{now, now - asked});
+            if (whenAnswered != null) {
+                whenAnswered.run();
+            }
+        }));
+    }
+
+    /**
+     * @return the ping to show for a proxy that has answered over Telegram's own connection since then, or 0. A check opens a connection first: its time is
+     * that of two round trips, or of three with fake TLS; this one has to stand beside those of the others.
+     */
+    private long overTheConnection(String id, long since) {
+        final long[] answer = answeredOver.get(id);
+        if (answer == null || answer[0] < since || !isInUse(id)) {
+            return 0;
+        }
+        final ProxySettings settings = SharedConfig.currentProxy.settings;
+        return Math.max(1, answer[1] * (settings.getType() == ProxySettings.Type.MTPROTO && ProxyLink.isFakeTls(settings.getSecret()) ? 3 : 2));
+    }
+
+    /** Telegram's connection has held for a while. Does the row of the proxy in use still say that it does not work? */
+    private void compareWithTheConnection() {
+        final SharedConfig.ProxyInfo inUse = SharedConfig.isProxyEnabled() ? SharedConfig.currentProxy : null;
+        if (inUse == null || inUse.available || inUse.checking || !connectionHolds()) {
+            return;
+        }
+        final String id = ProxyListsStore.identity(inUse.settings);
+        final long since = SystemClock.elapsedRealtime();
+        askTheConnection(id, () -> {
+            if (!inUse.available && !inUse.checking && !isWaitedFor(id) && inUse == SharedConfig.currentProxy) {
+                FileLog.d("proxy lists: " + tag(id) + " was Unavailable, and Telegram's connection through it holds");
+                maybeOutage.remove(id);
+                onAnswer(id, new ArrayList<>(Collections.singletonList(inUse)), overTheConnection(id, since));
+            }
+        });
+    }
+
+    /**
+     * A check has failed, though not without an answer: one to four came, now or at the first try a moment ago (REVIEW R263). That may
+     * happen to any proxy once, so it has its second try as others do. If that is no better, it is a weak one, and not one that does not answer.
+     * @return its ping, if that is the verdict; -1: it is not, or not yet
+     */
+    private long weakPing(String id, long answer, boolean secondTry) {
+        final long now = SystemClock.elapsedRealtime();
+        final long[] before = answeredABit.remove(id);
+        final Long known = weak.get(id);
+        final boolean again = secondTry && before != null && now - before[1] < WATCHDOG_MS;
+        if (!CheckAnswer.isWeak(answer) && !again) {
+            return -1;
+        }
+        final long ping = CheckAnswer.isWeak(answer) ? CheckAnswer.ping(answer) : before[0];
+        if (!secondTry && !knownToFail(id) && (known == null || now - known >= DROPPING_MS)) {
+            answeredABit.put(id, new long[]{ping, now});
+            return -1;
+        }
+        forgetWhatWasOnAnother();
+        weak.put(id, now);
+        lasting.remove(id);
+        unbroken.remove(id);
+        FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + Math.max(1, CheckAnswer.answered(answer)) + " answers: it is weak");
+        return ping;
     }
 
     private void onAnswer(String id, List<SharedConfig.ProxyInfo> infos, long time) {

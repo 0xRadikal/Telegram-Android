@@ -1457,7 +1457,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         if (info.available) {
             return 2 + ProxyCheckScheduler.getInstance().standing(info);
         }
-        return info.checking ? 4 : ProxyCheckScheduler.getInstance().isUntested(info) ? 5 : 6;
+        return info.checking ? 5 : ProxyCheckScheduler.getInstance().isUntested(info) ? 6 : 7;
     }
 
     static void sortForList(List<SharedConfig.ProxyInfo> proxies) {
@@ -1470,7 +1470,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (ra != rb) {
                 return Integer.compare(ra, rb);
             }
-            return ra >= 1 && ra <= 3 ? Long.compare(a.ping, b.ping) : 0;
+            return ra >= 1 && ra <= 4 ? Long.compare(a.ping, b.ping) : 0;
         });
     }
 

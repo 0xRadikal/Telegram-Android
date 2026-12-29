@@ -18,6 +18,7 @@ import org.telegram.utils.proxy.lists.AddressRace;
 import org.telegram.utils.proxy.lists.CheckAnswer;
 import org.telegram.utils.proxy.lists.DnsMessage;
 import org.telegram.utils.proxy.lists.HostBook;
+import org.telegram.utils.proxy.lists.SecureServers;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -56,11 +57,13 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     /**
      * By address: where names are filtered, the names of the DNS servers are the first to go. Of seven Iranian home and mobile networks
      * (December 2026) 162.159.36.1, which is Cloudflare's as well, answered on all, 45.11.45.11 (DNS.SB) too, 1.1.1.1 on four or five, and
-     * Google's on none.
+     * Google's on none; on an eighth network, of a data center, all of these did but for 1.1.1.1. AdGuard's here is the one that filters nothing.
+     * One company's servers may be blocked together, so the next one is always another's (REVIEW R262).
      */
-    private static final String[] CLOUDFLARE = {"https://162.159.36.1/dns-query", "https://1.1.1.1/dns-query", "https://cloudflare-dns.com/dns-query"};
-    private static final String[] GOOGLE = {"https://dns.google/dns-query", "https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query"};
-    private static final String[] AUTOMATIC = {"https://162.159.36.1/dns-query", "https://45.11.45.11/dns-query", "https://1.1.1.1/dns-query", "https://dns.google/dns-query"};
+    private static final String[] CLOUDFLARE = {"https://162.159.36.1/dns-query", "https://1.1.1.1/dns-query", "https://162.159.46.1/dns-query", "https://cloudflare-dns.com/dns-query"};
+    private static final String[] GOOGLE = {"https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query", "https://dns.google/dns-query"};
+    private static final String[] AUTOMATIC = {"https://162.159.36.1/dns-query", "https://45.11.45.11/dns-query", "https://94.140.14.140/dns-query",
+            "https://8.8.8.8/dns-query", "https://208.67.222.222/dns-query", "https://1.1.1.1/dns-query"};
 
     /** The time a check has: a little more than tgnet's own 10 s, so that an answer in the last moment counts here as well. */
     private static final long CHECK_MS = 10_500;
@@ -72,7 +75,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     private static final long ASK_AGAIN_MS = 2_000;
     /** A check that has no address yet asks DNS again after so long: the network may have come back since the first time. */
     private static final long NO_ADDRESS_MS = 3_000;
-    /** Where no secure server answers though the network works, none is asked for so long; the phone's DNS is, all the same. */
+    /** Where no secure server answers though the network works, none is asked for so long, but about names of which the phone's DNS has no address. */
     private static final long SECURE_AGAIN_MS = 3 * 60_000L;
     /** A connection that has held for so long worked: when it is lost, something has changed. */
     private static final long HELD_MS = 30_000;
@@ -144,14 +147,12 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         /** @param done the addresses; none: there is no such name, or no answer */
         void phone(String host, Utilities.Callback<List<String>> done);
 
-        /** The first of the servers that answers. An empty list: there is no such name; {@link #NOT_ASKED}: nobody was asked. */
+        /** The first of the servers that answers. An empty list: there is no such name; {@link SecureServers#NOT_ASKED}: nobody was asked. */
         void secure(String host, String[] servers, Utilities.Callback<List<String>> done);
 
         /** Another network, or another choice of the user: which server answered last says nothing any more. */
         void forget();
     }
-
-    static final List<String> NOT_ASKED = new ArrayList<>(0);
 
     static Dns dns = new Resolver(); // tests put their own here
 
@@ -287,7 +288,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             ProxyHosts.dns.forget();
             unansweredAt = NEVER;
         }
-        final String[] servers = secureIsBlocked() ? new String[0] : servers(dns);
+        final String[] all = servers(dns), servers = secureIsBlocked() ? new String[0] : all;
         // The phone's DNS is left out only where the user has chosen another one, and that one can be asked.
         final boolean askPhone = dns == DNS_AUTOMATIC || servers.length == 0;
         final Question q = new Question();
@@ -295,7 +296,15 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         q.left = (askPhone ? 1 : 0) + (servers.length > 0 ? 1 : 0);
         questions.put(host, q);
         if (askPhone) {
-            ProxyHosts.dns.phone(host, ips -> onNamed(host, q, ips, false));
+            ProxyHosts.dns.phone(host, ips -> {
+                // It has no address, or the filter's own: nobody but secure DNS can help, though it was silent a minute ago (REVIEW R262: one question
+                // without an answer, in the middle of a hundred, and for three minutes all proxies whose names are filtered were "Unavailable").
+                if (servers.length == 0 && all.length > 0 && !HostBook.isUseful(ips)) {
+                    q.left++;
+                    ProxyHosts.dns.secure(host, all, more -> onNamed(host, q, more, true));
+                }
+                onNamed(host, q, ips, false);
+            });
         }
         if (servers.length > 0) {
             ProxyHosts.dns.secure(host, servers, ips -> onNamed(host, q, ips, true));
@@ -321,9 +330,12 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
                 book.named(host, ips, secure, now());
                 known = book.order(host, network(), now()).size();
             }
-            FileLog.d("proxy names: " + tag(host) + " has " + ips.size() + " addresses, says " + (secure ? "secure DNS" : "the network's DNS") + "; " + known + " known");
+            FileLog.d("proxy names: " + tag(host) + " has " + ips.size() + " addresses, says " + (secure ? "secure DNS" : "the network's DNS") + (HostBook.isUseful(ips) ? "" : ": a filter's") + "; " + known + " known");
+            if (secure) {
+                scheduleSave();
+            }
         }
-        if (secure && ips != NOT_ASKED) {
+        if (secure && ips != SecureServers.NOT_ASKED) {
             if (ips != null) {
                 unansweredAt = NEVER;
             } else {
@@ -336,7 +348,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             questions.remove(host);
         }
         for (Answered a : new ArrayList<>(q.waiting)) {
-            a.run(last, secure && ips != null && ips != NOT_ASKED && ips.isEmpty());
+            a.run(last, secure && ips != null && ips != SecureServers.NOT_ASKED && ips.isEmpty());
         }
     }
 
@@ -488,6 +500,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         synchronized (book) {
             book.worked(host, ip, network, now());
         }
+        scheduleSave();
+    }
+
+    private void scheduleSave() {
         if (!savePending) {
             savePending = true;
             AndroidUtilities.runOnUIThread(() -> {
@@ -696,11 +712,13 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     /** The phone's DNS, and DNS over HTTPS (RFC 8484). */
     private static final class Resolver implements Dns {
 
-        /** The phone's DNS may hang for half a minute; that must not keep secure DNS waiting. */
-        private final Executor phone = threads(16), secure = threads(8);
         /** After so long nobody waits for the answer any more: the questions behind it come first. */
         private static final long LOST_MS = 10_000;
-        private volatile String server; // the one that answered last
+        /** So long a secure server may be silent before the next one is asked as well. */
+        private static final long NEXT_SERVER_MS = 600;
+        /** The phone's DNS may hang for half a minute; that must not keep secure DNS waiting. */
+        private final Executor phone = threads(16), secure = threads(8);
+        private final SecureServers servers = new SecureServers(Resolver::answer, threads(AUTOMATIC.length * 2), NEXT_SERVER_MS);
 
         private static Executor threads(int n) {
             final ThreadPoolExecutor e = new ThreadPoolExecutor(n, n, 20, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -728,48 +746,23 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         }
 
         @Override
-        public void secure(String host, String[] servers, Utilities.Callback<List<String>> done) {
+        public void secure(String host, String[] asked, Utilities.Callback<List<String>> done) {
             final long lostAt = SystemClock.elapsedRealtime() + LOST_MS;
             secure.execute(() -> {
-                final List<String> ips = firstAnswer(host, servers, lostAt);
+                final List<String> ips = DnsMessage.question(host) == null ? Collections.emptyList() // DNS has no such names
+                        : servers.ask(host, asked, lostAt - SystemClock.elapsedRealtime());
                 AndroidUtilities.runOnUIThread(() -> done.run(ips));
             });
         }
 
         @Override
         public void forget() {
-            server = null;
+            servers.forget();
         }
 
-        /**
-         * The one that answered last is asked before the others.
-         * @return empty: DNS has no address; null: none answers
-         */
-        private List<String> firstAnswer(String host, String[] servers, long lostAt) {
-            if (SystemClock.elapsedRealtime() >= lostAt) {
-                return NOT_ASKED;
-            }
-            final byte[] question = DnsMessage.question(host);
-            if (question == null) {
-                return Collections.emptyList(); // DNS has no such names
-            }
-            final List<String> order = new ArrayList<>(servers.length);
-            Collections.addAll(order, servers);
-            final String last = server;
-            if (last != null && order.remove(last)) {
-                order.add(0, last);
-            }
-            for (String s : order) {
-                if (SystemClock.elapsedRealtime() >= lostAt) {
-                    break;
-                }
-                final List<String> ips = answer(s, question);
-                if (ips != null) {
-                    server = s;
-                    return ips;
-                }
-            }
-            return null;
+        /** @return empty: DNS has no address; null: this server does not answer */
+        private static List<String> answer(String server, String host) {
+            return answer(server, DnsMessage.question(host));
         }
 
         private static List<String> answer(String server, byte[] question) {
