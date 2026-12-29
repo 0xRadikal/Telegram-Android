@@ -795,9 +795,6 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     if (!engine->sparing || carried.empty()) {
         return;
     }
-    bool loadsChats = std::any_of(runningRequests.begin(), runningRequests.end(), [](const std::unique_ptr<Request> &request) {
-        return request->engineRequestId != 0 && !request->cancelled && (request->requestFlags & RequestFlagNotHeldBack) != 0;
-    });
     if (session.main) {
         engineMakeWay(session, began);
     }
@@ -810,11 +807,11 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
         return;
     }
     bool waitedFor = (request->requestFlags & RequestFlagWaitedFor) != 0 || guidsByRequests.find(request->requestToken) != guidsByRequests.end();
-    bool makesWay = loadsChats && !waitedFor;
+    bool makesWay = carriesPages && !waitedFor;
     int64_t average = averageOf(carried);
     int64_t most = *std::max_element(carried.begin(), carried.end());
     int32_t times = request->timesHeldBack > 0 || (!waitedFor && (request->requestFlags & RequestFlagMakesWay) != 0) ? 1 : session.arrivingBytes <= (makesWay ? average : most) ? 3 : makesWay ? 1 : 2;
-    if (LOGS_ENABLED) DEBUG_D("account%d: engine connection ended after %" PRId64 " KB, in the middle of %" PRId64 " KB (token %d); on average they carried %" PRId64 " KB, at most %" PRId64 "%s%s", instanceNum, received / 1024, session.arrivingBytes / 1024, request->requestToken, average / 1024, most / 1024, loadsChats ? "; chats are loading" : "", waitedFor ? "; waited for" : "");
+    if (LOGS_ENABLED) DEBUG_D("account%d: engine connection ended after %" PRId64 " KB, in the middle of %" PRId64 " KB (token %d); on average they carried %" PRId64 " KB, at most %" PRId64 "%s%s", instanceNum, received / 1024, session.arrivingBytes / 1024, request->requestToken, average / 1024, most / 1024, carriesPages ? "; chats are loading" : "", waitedFor ? "; waited for" : "");
     if (++request->answersCutOff < times) {
         return;
     }
@@ -905,6 +902,7 @@ void ConnectionsManager::engineNoteSilence() {
     silences.erase(std::remove_if(silences.begin(), silences.end(), [now](int64_t at) { return now - at > ENGINE_SILENCES_WITHIN; }), silences.end());
     silences.push_back(now);
     if (engine->sparing || silences.size() < ENGINE_SILENCES || proxyAddress.empty()) {
+        engineSortRequests();
         return;
     }
     if (LOGS_ENABLED) DEBUG_D("account%d: engine connections through this proxy do not last: fewer pings", instanceNum);
@@ -918,16 +916,21 @@ void ConnectionsManager::engineNoteSilence() {
 // there after 200 s behind the filter in Iran (private run p116): each connection of the main session brought 10 to 60 updates and some small answers within a second or two,
 // was silent then, and never brought a page of chats. Alone on a fresh connection the same 100 chats, 52 KB, came every time, within a second: 63 times, through five proxies, of
 // which four let no connection last. So where connections do not last, such requests go beside the main session: over sessions of their own, which get no updates, and each over
-// a connection that has carried nothing yet. The pages of chats over one of them, the pinned chats over the other.
+// a connection that has carried nothing yet. The pages of chats over one of them, the pinned chats over the other. For that one silence is sign enough, if the line is not slow:
+// the second one was noticed 14 s after the first, and until then nobody had seen a chat (private run p117).
 //
 // Where connections last nothing changes. And if a proxy does not let another connection through beside the main one, all goes over that again, for some minutes.
 static const int32_t ENGINE_ASIDE_IN_VAIN = 3;
 static const int64_t ENGINE_ASIDE_AGAIN = 180000;
 
 uint32_t ConnectionsManager::engineConnectionType(Request *request) {
-    if (!engine->sparing || (request->requestFlags & RequestFlagAside) == 0 || request->connectionType != ConnectionTypeGeneric ||
-        (request->datacenterId != DEFAULT_DATACENTER_ID && request->datacenterId != currentDatacenterId) ||
-        (engine->asideInVain >= ENGINE_ASIDE_IN_VAIN && getCurrentTimeMonotonicMillis() - engine->asideInVainAt < ENGINE_ASIDE_AGAIN)) {
+    if (proxyAddress.empty() || (request->requestFlags & RequestFlagAside) == 0 || request->connectionType != ConnectionTypeGeneric ||
+        (request->datacenterId != DEFAULT_DATACENTER_ID && request->datacenterId != currentDatacenterId)) {
+        return request->connectionType;
+    }
+    int64_t now = getCurrentTimeMonotonicMillis();
+    bool silence = !engine->silences.empty() && now - engine->silences.back() < ENGINE_SILENCES_WITHIN && engine->ping < ENGINE_SLOW_PING;
+    if ((!engine->sparing && !silence) || (engine->asideInVain >= ENGINE_ASIDE_IN_VAIN && now - engine->asideInVainAt < ENGINE_ASIDE_AGAIN)) {
         return request->connectionType;
     }
     return ConnectionTypeGeneric | (((request->requestFlags & RequestFlagNotHeldBack) != 0 ? 1u : 2u) << 16);
