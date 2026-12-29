@@ -544,7 +544,7 @@ class Lab:
             if task is not None: task.cancel()
             # The moment the app closed or reset the connection, unless the lab ended it (killed, died, reset_after):
             # the end of the record itself comes only when both directions are done, up to a trickle step later.
-            if client_end and not rec['end'] and rec.get('client_end') is None:
+            if client_end and (not rec['end'] or rec.get('cut_ms') is not None) and rec.get('client_end') is None:   # behind a silent cut too: how soon did the app give it up?
                 rec['client_end'], rec['client_end_ms'] = client_end, now_ms() - rec['t0']
                 state['client_gone'] = True
             state['done'] = True
