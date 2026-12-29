@@ -113,6 +113,8 @@ struct EngineSession {
     int64_t heardAt = 0;
     int64_t waitsSince = 0;
     int32_t connectedInVain = 0;
+    // When this connection began, as far as the last one's end tells it
+    int64_t since = 0;
     // engineBeginAnew: whether this connection has brought anything whole that was new, and how many in a row have not, though they brought a good deal
     bool brought = false;
     int32_t broughtNothing = 0;

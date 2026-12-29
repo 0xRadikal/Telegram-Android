@@ -187,6 +187,8 @@ private:
     bool engineRefusePiece(Request *request);
     void engineNoteSilence();
     void engineForgetSilences();
+    void engineHoldBack(Request *request, int32_t seconds);
+    void engineMakeWay(EngineSession &session, int64_t began);
     void engineTellOnline();
     void engineSpare(int64_t now);
     bool engineHoldForPages(EngineSession &session);

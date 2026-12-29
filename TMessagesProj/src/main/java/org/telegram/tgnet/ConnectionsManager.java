@@ -115,6 +115,7 @@ public class ConnectionsManager extends BaseController {
     public final static int RequestFlagNotHeldBack = 524288;
     public final static int RequestFlagWaitedFor = 1048576;
     public final static int RequestFlagInSmallerPieces = 2097152;
+    public final static int RequestFlagMakesWay = 4194304;
 
     public final static int ConnectionStateConnecting = 1;
     public final static int ConnectionStateWaitingForNetwork = 2;
@@ -499,10 +500,16 @@ public class ConnectionsManager extends BaseController {
                     downloadSize = ((TLRPC.TL_upload_getCdnFile) object).limit;
                 }
             }
-            native_sendRequest(currentAccount, buffer.address, waitedFor ? flags | RequestFlagWaitedFor : flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
+            native_sendRequest(currentAccount, buffer.address, waitedFor ? flags | RequestFlagWaitedFor : isAboutStickers(object) ? flags | RequestFlagMakesWay : flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
         } catch (Exception e) {
             FileLog.e(e);
         }
+    }
+
+    /** Long answers that every start asks for, and that nobody waits for as long as there is no list of chats (ConnectionsManagerEngine.cpp, engineMakeWay). */
+    private static boolean isAboutStickers(TLObject object) {
+        return object instanceof TLRPC.TL_messages_getStickerSet || object instanceof TLRPC.TL_messages_getStickers || object instanceof TLRPC.TL_messages_getFeaturedStickers ||
+                object instanceof TLRPC.TL_messages_getFeaturedEmojiStickers || object instanceof TLRPC.TL_messages_getAvailableReactions || object instanceof TLRPC.TL_messages_getAvailableEffects;
     }
 
     private final ConcurrentHashMap<Integer, RequestCallbacks> requestCallbacks = new ConcurrentHashMap<>();
