@@ -1186,6 +1186,34 @@ def scenario_recovers(lc, engines):
             d.save_results()
 
 
+def scenario_crawl(lc):
+    """A weak line that is full (REVIEW R272, emulator run 52513893785): the connection ends, and from then on an answer takes 24 s. Is there a connection again, and when? `known`: the
+    pings had been slow before that; else nobody knows. Only the engine: tgnet's own connection gives an attempt 16 s at most, in Telegram without our changes as well."""
+    good, weak, full = CASES['proxy'][1], profile('weak', {'delay_ms': 1500}), profile('full', {'delay_ms': 12_000})
+    for known in (True, False):
+        name = 'crawl-' + ('known' if known else 'unknown')
+        d.netlab('/profile', weak if known else good)
+        d.netlab('/kill', {})
+        fresh('rust', GOOD, name)
+        t0 = d.device_ms()
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        until(lambda: lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'), 90)
+        time.sleep(25)
+        since = d.netlab('/log?since=0')['next'] - 1
+        d.netlab('/profile', full)
+        d.netlab('/kill', {})
+        t1 = d.device_ms()
+        time.sleep(3)
+        up = lambda: [t for t, l in lc.lines_since(t1 + 3_000, UP)]
+        until(up, 240)
+        got = up()
+        tries = sorted(c['t0'] for c in d.lab_since(since)[0] if c.get('host') == GOOD[0])
+        d.step('crawl', known=known, ok=bool(got) and got[0] - t1 <= 150_000, back_after_s=round((got[0] - t1) / 1000, 1) if got else None, attempts=len(tries),
+               pauses=[round((b - a) / 1000, 1) for a, b in zip(tries, tries[1:])][:16],
+               ends=[re.sub(r'.*code \d+ ', '', l)[:20] for _, l in lc.lines_since(t1, r'account0: engine dc\d type 0x1 event 29')][:16])
+        d.save_results()
+
+
 def scenario_autotest(lc, engines):
     """Which proxies are tested by themselves (REVIEW R258). Three lists come while it is off: nobody is asked, and the rows say so. "Connect to the fastest" tests the list
     that is open, and that one alone. "Open list": the next tab is tested when it is opened, the third is not. "All lists": now that one is, too. After a restart the choice is there."""
@@ -1294,6 +1322,8 @@ def main():
             scenario_dnsmenu(lc, engines)
         if 'recovers' in d.SCENARIOS:
             scenario_recovers(lc, engines)
+        if 'crawl' in d.SCENARIOS:
+            scenario_crawl(lc)
         if 'autotest' in d.SCENARIOS:
             scenario_autotest(lc, engines)
         if 'verdict' in d.SCENARIOS:
