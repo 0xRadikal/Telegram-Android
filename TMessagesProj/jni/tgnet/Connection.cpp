@@ -683,6 +683,9 @@ void Connection::onDisconnectedInternal(int32_t reason, int32_t error) {
     lastPacketLength = 0;
     receivedDataAmount = 0;
     receivedSinceConnect = 0;
+    if (!ConnectionsManager::getInstance(currentDatacenter->instanceNum).proxyAddress.empty()) {
+        confirmAgain();
+    }
     wasConnected = false;
     if (connectionState != TcpConnectionStageSuspended && connectionState != TcpConnectionStageIdle) {
         connectionState = TcpConnectionStageIdle;

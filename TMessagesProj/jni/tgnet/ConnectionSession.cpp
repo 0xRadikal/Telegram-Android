@@ -20,6 +20,7 @@ ConnectionSession::ConnectionSession(int32_t instance) {
 void ConnectionSession::recreateSession() {
     processedMessageIds.clear();
     messagesIdsForConfirmation.clear();
+    confirmedMessageIds.clear();
     processedSessionChanges.clear();
     nextSeqNo = 0;
 
@@ -99,10 +100,23 @@ NetworkMessage *ConnectionSession::generateConfirmationRequest() {
         networkMessage->message->seqno = generateMessageSeqNo(false);
         networkMessage->message->bytes = os->capacity();
         networkMessage->message->body = std::unique_ptr<TLObject>(msgAck);
+        confirmedMessageIds.insert(confirmedMessageIds.end(), messagesIdsForConfirmation.begin(), messagesIdsForConfirmation.end());
+        if (confirmedMessageIds.size() > 64) {
+            confirmedMessageIds.erase(confirmedMessageIds.begin(), confirmedMessageIds.end() - 64);
+        }
         messagesIdsForConfirmation.clear();
     }
 
     return networkMessage;
+}
+
+// The connection has ended. Where a filter lets only so much through and then nothing more, what was confirmed over it may have been said into the silence.
+// The server would send those answers again, before anything else, and fill every new connection with them. So the first packet of the next one says it once more.
+void ConnectionSession::confirmAgain() {
+    for (int64_t messageId : confirmedMessageIds) {
+        addMessageToConfirm(messageId);
+    }
+    confirmedMessageIds.clear();
 }
 
 bool ConnectionSession::isSessionProcessed(int64_t sessionId) {

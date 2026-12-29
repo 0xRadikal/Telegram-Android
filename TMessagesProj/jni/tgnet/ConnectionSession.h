@@ -27,6 +27,7 @@ public:
     bool hasMessagesToConfirm();
     void addMessageToConfirm(int64_t messageId);
     NetworkMessage *generateConfirmationRequest();
+    void confirmAgain();
     bool isSessionProcessed(int64_t sessionId);
     void addProcessedSession(int64_t sessionId);
 
@@ -38,6 +39,7 @@ private:
 
     std::vector<int64_t> processedMessageIds;
     std::vector<int64_t> messagesIdsForConfirmation;
+    std::vector<int64_t> confirmedMessageIds;
     std::vector<int64_t> processedSessionChanges;
 };
 
