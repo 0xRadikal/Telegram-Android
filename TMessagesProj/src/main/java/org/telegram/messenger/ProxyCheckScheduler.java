@@ -1265,6 +1265,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                     info.checking = false;
                 }
                 secondTries.remove(e.getKey());
+                oneMoreTry.remove(e.getKey()); // it has not had that one
                 answerWaiters.remove(e.getKey()); // the screen that waited for it is gone
                 checkNowPending.remove(e.getKey());
                 it.remove();
