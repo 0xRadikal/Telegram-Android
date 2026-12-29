@@ -151,15 +151,13 @@ public final class PageSize {
         }
         final long needs = (long) page.rows * weight;
         if (bytes >= TOLD_FROM) {
-            if (knows) {
-                return false; // others went first
-            }
             // Others went first, or the server sends the page before all else over every connection, in one packet with whatever it has kept, and
             // the engine cannot say what was on its way (REVIEW R259: a page of 100 was asked for again and again, and 63 chats were all there
             // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if some did not bring it: of 100 real
             // chats many weigh more than a connection carries, and it was a dozen for each of them.
+            // Who knows is believed that others went first, but not for ever: a server might pack the page together with them.
             final boolean never = needs > best();
-            if (++page.untold < (never ? 2 : UNTOLD)) {
+            if (++page.untold < (knows ? 4 * CROWDED : never ? 2 : UNTOLD)) {
                 return false;
             }
             if (!never) {

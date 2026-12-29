@@ -130,13 +130,26 @@ public class PageSizeTest {
     @Test public void whoKnowsIsBelieved() {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
-        for (int i = 0; i < 50; i++) {
+        for (int i = 0; i < 11; i++) {
             p.lost(39 * KB);
             assertFalse("others went first", p.lost(page, 39 * KB, 0, true));
         }
         p.lost(39 * KB);
         assertTrue("and what it says counts", p.lost(page, 39 * KB, 51 * KB, true));
         assertEquals(38, p.of(100, false, A).rows);
+    }
+
+    /** But not for ever: in a packet with others the page is not seen, and one of 400 random runs stood still (REVIEW R259). */
+    @Test public void nobodyIsBelievedForEver() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 11; i++) {
+            p.lost(80 * KB);
+            assertFalse(p.lost(page, 80 * KB, 0, true));
+        }
+        p.lost(80 * KB);
+        assertTrue(p.lost(page, 80 * KB, 0, true));
+        assertEquals(50, p.of(100, false, A).rows);
     }
 
     @Test public void anOutageSaysNothing() {
