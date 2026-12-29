@@ -15,7 +15,8 @@ connection is matched against the current profile, which decides what the app se
 and, on a path that carries data: delay_ms/jitter_ms per chunk (order kept), bps (both directions), stall_after (bytes
 from the client: after them nothing more passes either way, the sockets stay open), reset_after (then both sides are
 reset), stop_down {bytes, how} (so many bytes from the server, then silent or reset: a filter that lets a connection carry
-only so much), to [host, port] (the connection goes there instead: a mock server), trickle (after `after_down` bytes from the server, `bytes` every `every_s` seconds), die_after_s.
+only so much), lag {from_s, to_s, ms, rate} (what comes from the server while the connection is that old arrives later and later, `rate` seconds more for every
+second, up to `ms`: a queue that fills), to [host, port] (the connection goes there instead: a mock server), trickle (after `after_down` bytes from the server, `bytes` every `every_s` seconds), die_after_s.
 
 Rules can match the destination at CONNECT time (cidr, ports, hosts) or its first bytes (sni, proto: tls/opaque/http),
 which needs the connection accepted first, as a DPI box sees it. A catch-all rule can spread destinations over several
@@ -436,8 +437,11 @@ class Lab:
         key = 'up' if upward else 'down'
         pending = first
         client_end = None   # upward only: how the app's side ended (eof, reset), noted when it happens (R182)
-        ahead = asyncio.Queue(maxsize=256) if 'left' in state else None   # behind the counting filter: each read by itself, with the time it came
+        lag = spec.get('lag') if not upward else None
+        opened = time.monotonic()
+        ahead = asyncio.Queue(maxsize=256) if 'left' in state or lag else None   # behind the counting filter: each read by itself, with the time it came
         def count(data):                         # one packet for what the client sends, one ACK for every two full segments it gets
+            if 'left' not in state: return True
             state['left'] -= 1 if upward else max(1, -(-len(data) // 2800))
             return state['left'] >= 0
         async def read_ahead():
@@ -507,8 +511,10 @@ class Lab:
                         return
                     state['stalled'] = True
                     continue
-                if delay or jitter:
-                    due = (came or time.monotonic()) + delay + (random.uniform(-jitter, jitter) if jitter else 0)
+                if delay or jitter or lag:
+                    came = came or time.monotonic()
+                    late = min(lag['ms'] / 1000, (came - opened - lag['from_s']) * lag['rate']) if lag and lag['from_s'] <= came - opened < lag['to_s'] else 0
+                    due = came + delay + late + (random.uniform(-jitter, jitter) if jitter else 0)
                     due = max(due, last_due)
                     last_due = due
                     wait = due - time.monotonic()
