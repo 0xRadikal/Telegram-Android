@@ -405,7 +405,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     engineFillEnvironment(storage.environment, storage.environmentStrings, &storage.params, cdn);
     setup.environment = &storage.environment;
     setup.time_difference = timeDifference;
-    setup.online = (uint8_t) (engine->online && !engine->sparing);
+    setup.online = (uint8_t) (engine->online && (!engine->sparing || (main && connectionState != ConnectionStateConnected))); // engineTellOnline
     setup.paused = (uint8_t) engineSessionSleeps(main);
     setup.keep_connected = (uint8_t) main;
     setup.idle_disconnect_after = main ? 0 : 60;
@@ -867,10 +867,12 @@ static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
 static const int64_t ENGINE_SILENT_FOR = 4000;
 static const int64_t ENGINE_SILENT_AT_MOST = 16000;
 
+// REVIEW R267: that is about a connection that is there. While the main session has none, it is an online one all the same: an attempt that nothing answers is given up
+// after some 8 s then, and an offline session's after 40. A proxy that had been silent for three quarters of a minute worked again, and Telegram sat on such an attempt.
 void ConnectionsManager::engineTellOnline() {
     for (auto &iter : engine->sessions) {
         EngineSession &session = iter.second;
-        bool online = engine->online && (!engine->sparing || session.keyMaker);
+        bool online = engine->online && (!engine->sparing || session.keyMaker || (session.main && connectionState != ConnectionStateConnected));
         if (session.online != online) {
             session.online = online;
             mt_session_set_online(EngineHost::getInstance()->engine(), session.handle, (uint8_t) online);
@@ -1874,6 +1876,9 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             // engineSetPaused shows the latest on wake.
             if (!engine->paused) {
                 engineApplyConnectionState((uint32_t) engine->mainStateFlags);
+                if (engine->sparing) {
+                    engineTellOnline();
+                }
             }
             break;
         }
