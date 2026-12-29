@@ -12,7 +12,8 @@ update (this version is installed over an older one, BASELINE_RUN_ID, in which n
 closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?),
 gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?),
 stuck (the same differenceTooLong where every connection is cut, CASES=cut16k: does the list ever come? MOCK_WEIGHT=2: chats twice as heavy),
-silence (the answers come later and later, up to ten or twenty seconds, then the connection falls silent and something is asked for: how long until there is another?).
+silence (the answers come later and later, up to ten or twenty seconds, then the connection falls silent and something is asked for: how long until there is another?),
+folders (a login with folders and pins from far below: do the tabs, the pins and all chats come? MOCK_FOLDERS=1).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -698,6 +699,72 @@ def scenario_silence(lc, engines):
             d.save_results()
 
 
+def in_folders(truth):
+    """The app's store against the server's folders: the pins and their order, how many of a folder's chats are there, and the gaps in the list (a folder's pins come by themselves, from far below)."""
+    path, r = os.path.join(d.OUT, 'folders.db'), {}
+    for part in ('', '-wal', '-shm'):
+        with open(path + part, 'wb') as f:
+            f.write(d.adb('exec-out', f'run-as {d.PKG} cat files/cache4.db{part}', timeout=60).stdout)
+    try:
+        c = sqlite3.connect(path)
+        there = {x[0] - 6000000000 for x in c.execute('select did from dialogs')}
+        pins = {i: [p - 6000000000 for _, p in sorted((n, p) for j, p, n in c.execute('select id, peer, pin from dialog_filter_pin_v2') if j == i)] for i in (2, 3)}
+        r = {'chats': len(there), 'tabs': c.execute('select count(*) from dialog_filter where id > 1').fetchone()[0]}
+        c.close()
+        apart = set(PINNED) | {i for f in truth for i in f['pins']}
+        plain = {i for i in there if 0 <= i < 100000 and i not in apart}
+        r['gaps'] = len([i for i in range(max(plain) + 1) if i not in there and i not in apart]) if plain else 0
+        for f in truth:
+            r[f['title']] = {'members': '%d of %d' % (len(there & set(f['members'])), len(f['members'])), 'pins': 'all, in order' if pins[f['id']] == f['pins'] else '%d of %d' % (len(set(pins[f['id']]) & set(f['pins'])), len(f['pins'])),
+                             'pinned chats there': '%d of %d' % (len(there & set(f['pins'])), len(f['pins']))}
+    except sqlite3.Error as e:
+        r['error'] = str(e)
+    finally:
+        for part in ('', '-wal', '-shm'):
+            if os.path.exists(path + part):
+                os.remove(path + part)
+    return r
+
+
+def scenario_folders(lc, engines, nets, seconds):
+    """A login into an account with folders, as a real one with 4,435 chats has them (round 23): private chats are rare among the first 400, and pinned from far below; some chats show a message that is much older
+    than their place. When are the tabs there, with their pins in order? Then the user opens the tab of the people and scrolls: do its chats come, and does the list have no gap? (MOCK_FOLDERS=1)"""
+    truth = api('/folders')
+    for net in nets:
+        for e in engines:
+            name = f'folders-{net}-{e}'
+            proxy, prof = CASES[net]
+            d.netlab('/profile', prof)
+            d.netlab('/kill', {})
+            fresh(e, proxy, name)
+            t0, n0 = d.device_ms(), api('/health')['calls']
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            tab = lambda: next((n for n in d.ui_nodes() if (n['desc'] or '').split('\n')[0].strip() == 'People'), None)
+            there = until(tab, 180)
+            r = {'net': net, 'engine': e, 'tabs_after_s': round((d.device_ms() - t0) / 1000) if there else None, 'at_first': in_folders(truth)}
+            d.screenshot(name + '-tabs')
+            course = []
+            if there:
+                d.tap_timed(there)
+                time.sleep(3)
+                d.screenshot(name + '-people')
+                t1, (w, h) = d.device_ms(), d.SCREEN
+                while (d.device_ms() - t1) / 1000 < seconds:
+                    for _ in range(5):
+                        d.shell(f'input swipe {w // 2} {int(h * .8)} {w // 2} {int(h * .2)} 120')
+                    time.sleep(3)
+                    x = in_folders(truth)
+                    course.append([round((d.device_ms() - t1) / 1000), x.get('chats'), x.get('gaps'), x.get('People', {}).get('members')])
+                    if x.get('chats', 0) >= api('/health')['chats']:
+                        break
+                d.screenshot(name + '-end')
+            r['at_the_end'] = x = in_folders(truth)
+            asked = [(c.get('limit'), c.get('rows')) for c in api('/calls?since=%d' % n0) if c['call'] == 'TL_messages_getDialogs' and c.get('folder') != 1]
+            d.step('folders', ok=bool(there) and x.get('gaps') == 0 and x.get('People', {}).get('pins') == 'all, in order' and x.get('Bots', {}).get('pins') == 'all, in order' and x.get('chats', 0) >= (900 if net in ('proxy', 'direct', 'far') else 450),
+                   course=course[:40], pages=len(asked), asked=asked[:60], **r)
+            d.save_results()
+
+
 def scenario_gap(lc, engines, seconds):
     """The first load was interrupted; the app starts again after a long absence, and a page of the old list is still on its way when the
     server has it throw that list away (getDifference: differenceTooLong). That page is ready last: a real server may take its time as well."""
@@ -987,6 +1054,8 @@ def main():
             scenario_closed(lc, engines, int(os.environ.get('SECONDS_EACH') or 200))
         if 'gap' in d.SCENARIOS:
             scenario_gap(lc, engines, int(os.environ.get('SECONDS_EACH') or 60))
+        if 'folders' in d.SCENARIOS:
+            scenario_folders(lc, engines, cases, int(os.environ.get('SECONDS_EACH') or 180))
         if 'silence' in d.SCENARIOS:
             scenario_silence(lc, engines)
         if 'stuck' in d.SCENARIOS:

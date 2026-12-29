@@ -27,6 +27,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = json.load(open(os.path.join(HERE, 'names.json')))
 SELF_ID = 5000000001
 PINNED = [2, 57, 163, 412, 871]          # places by date: only messages.getPinnedDialogs brings them all early
+FOLDERS = os.environ.get('MOCK_FOLDERS') == '1'      # two folders: people, who are rare among the first 400 chats, and bots; with pins from far below
+# Chats that show a message which is months older than their place in the list, as the real server has them (round 23: 21 of the first 400 chats of a real account, all
+# groups and channels, 35 of 4,426, two of them side by side). The server goes on from the message's date. 110 and 111 are the last ones of the app's second page.
+OUT_OF_ORDER = () if os.environ.get('MOCK_ORDER') == 'plain' else (12, 41, 42, 51, 64, 75, 99, 110, 111, 139, 161, 187, 209, 226, 248, 262, 287, 308, 331, 352, 377, 519, 640, 777, 905)
 BOT = 2                                  # this chat is a bot with a main mini app: the first one, as it is pinned
 START = int(time.time())
 # A real page of chats does not pack well: thumbs, hashes, texts of all kinds. This one weighs what they weigh (about 55 KB packed).
@@ -78,16 +82,24 @@ PEER = lambda uid: C(0x59511722) + L(uid)
 rnd = random.Random(236)
 chats = []
 for i in range(CHATS):
-    chats.append({'i': i, 'uid': 6000000000 + i, 'name': 'Chat %04d' % i, 'date': START - 60 - i * 1800, 'msg': 2000000 - i * 3, 'pinned': i in PINNED,
+    at, late = START - 60 - i * 1800, i in OUT_OF_ORDER          # its place in the list, and whether its message is older than that
+    chats.append({'i': i, 'uid': 6000000000 + i, 'name': 'Chat %04d' % i, 'at': at, 'date': at - (90 + i % 60) * 86400 if late else at, 'msg': 1000000 - i * 3 if late else 2000000 - i * 3, 'pinned': i in PINNED,
                   'text': ' '.join(rnd.choice(WORDS) for _ in range(rnd.randint(3, 25))) + ' ' + base64.b64encode(rnd.randbytes(rnd.randint(20, 260) + 480 * (WEIGHT - 1))).decode(),
                   'thumb': rnd.randbytes(rnd.randint(180, 320)), 'unread': rnd.choice([0, 0, 0, 1, 4])})
 
 
 chats[BOT]['unread'] = 0                 # the counter has the place of the button that opens the app
+rnd = random.Random(23)
+for c in chats:
+    c['bot'] = c['i'] == BOT or FOLDERS and c['i'] not in PINNED and rnd.random() > (.08 if c['i'] < 400 else .75)
+people, bots = [[c for c in chats if c['bot'] == b and c['i'] != BOT] for b in (False, True)]
+deep = [c for c in people if c['i'] >= 300]
+FILTERS = [{'id': 2, 'title': 'People', 'flags': 3, 'pins': [deep[k * len(deep) // 9] for k in (5, 2, 7, 1, 8, 3, 6, 4)], 'include': [bots[k * len(bots) // 22] for k in range(1, 21)]},
+           {'id': 3, 'title': 'Bots', 'flags': 16, 'pins': [bots[k * len(bots) // 41] for k in range(40, 0, -1)], 'include': []}] if FOLDERS else []
 
 
 def a_user(c):
-    return user(c['uid'], 'Mini App Bot' if c['i'] == BOT else c['name'], bot=c['i'] == BOT, photo=c['thumb'])
+    return user(c['uid'], 'Mini App Bot' if c['i'] == BOT else c['name'], bot=c['bot'], photo=c['thumb'])
 
 
 def message(c):
@@ -106,7 +118,7 @@ def state():
 def dialogs(offset_date, offset_id, limit, exclude_pinned):
     rows = [c for c in chats if not (exclude_pinned and c['pinned'])]
     if offset_date or offset_id:
-        rows = [c for c in rows if (c['date'], c['msg']) < (offset_date or 1 << 31, offset_id or 1 << 31)]
+        rows = [c for c in rows if (c['at'], c['msg']) < (offset_date or 1 << 31, offset_id or 1 << 31)]
     page = rows[:min(limit, 100)]
     body = V([dialog(c) for c in page]) + V([message(c) for c in page]) + V([]) + V([a_user(c) for c in page])
     if len(rows) > len(page) or offset_date:
@@ -177,7 +189,20 @@ def answer(name, body):
         return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(),
                 {'rows': len(rows)})
     if name == 'TL_messages_getDialogFilters':
-        return C(0x2ad93719) + I(0) + V([]), None
+        peer = lambda c: C(0xdde8a54c) + L(c['uid']) + L(c['uid'] * 7919 % (1 << 62))
+        return C(0x2ad93719) + I(0) + V(([C(0x363293ae)] if FILTERS else []) + [C(0xaa472651) + I(f['flags']) + I(f['id']) + C(0x751f3146) + S(f['title']) + V([])
+                                         + V([peer(c) for c in f['pins']]) + V([peer(c) for c in f['include']]) + V([]) for f in FILTERS]), None
+    if name in ('TL_messages_getPeerDialogs', 'TL_users_getUsers'):
+        body = body[4:]                  # the vector's own number
+        n, uids = i32(), []
+        for _ in range(n):               # inputDialogPeer with an inputPeerUser, or an inputUser
+            p[0] += 8 if name.endswith('Dialogs') else 4
+            uids.append(struct.unpack('<q', body[p[0]:p[0] + 8])[0])
+            p[0] += 16
+        rows = [chats[u - 6000000000] for u in uids if 0 <= u - 6000000000 < CHATS]
+        if name == 'TL_users_getUsers':
+            return V([a_user(c) for c in rows]), {'rows': len(rows)}
+        return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(), {'rows': len(rows)})
     if name == 'TL_upload_getFile':      # an avatar, 8 KB
         return C(0x096a18d5) + C(0x7efe0e) + I(START) + S(JPEG + random.randbytes(8192 - len(JPEG))), None
     if name == 'TL_updates_getState':
@@ -261,6 +286,8 @@ class Control(http.server.BaseHTTPRequestHandler):
             once.append({k: v[0] for k, v in q.items()})
         with lock:
             body = calls[int(q.get('since', ['0'])[0]):] if u.path == '/calls' else {'ok': True, 'chats': CHATS, 'calls': len(calls)}
+            if u.path == '/folders':     # by their places in the list
+                body = [{'id': f['id'], 'title': f['title'], 'pins': [c['i'] for c in f['pins']], 'members': sorted({c['i'] for c in (people if f['id'] == 2 else bots) + f['include'] + f['pins']} | ({BOT} if f['id'] == 3 else set()))} for f in FILTERS]
         b = json.dumps(body).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(b)))
