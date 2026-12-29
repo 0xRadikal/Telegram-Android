@@ -152,19 +152,163 @@ one('''                    ids::RPC_DROP_ANSWER => {}
                         });
                     }
 ''')
+# What the real server does when a session comes back over another connection (measured on 2026-12-29 with a session of an account of its own, REVIEW R273): the receipts
+# in the first packet count at once; short messages without one are sent again; of a long answer that it has begun to send it only says that there is one (msg_detailed_info),
+# and sends it when it is asked to. The test server sent everything again, first of all, what the very packet confirmed as well.
+one('''                resend =
+                    session.unacked.iter().filter(|(id, _, _)| !resent_for.answers.contains(id)).cloned().collect();
+                resent_for.answers.extend(resend.iter().map(|(id, _, _)| *id));
+''', '''                resend =
+                    session.unacked.iter().filter(|(id, _, _)| !resent_for.answers.contains(id)).cloned().collect();
+                resent_for.answers.extend(resend.iter().map(|(id, _, _)| *id));
+                if EXTERNAL.get().is_some() {
+                    kept = std::mem::take(&mut resend);
+                }
+''')
+one('''        let salt = shared_ref.salt;
+        let mut new_session = false;
+''', '''        let salt = shared_ref.salt;
+        let mut kept: Vec<(i64, i32, Vec<u8>)> = Vec::new();
+        let mut new_session = false;
+''')
+one('''                        session.answered_queries.insert(message.msg_id, 0);
+                    }
+                }
+            }
+        }
+    }
+    Reaction {
+''', '''                        session.answered_queries.insert(message.msg_id, 0);
+                    }
+                }
+            }
+        }
+        for (id, seq, body) in kept {
+            if !session.unacked.iter().any(|(other, _, _)| *other == id) || resend.iter().any(|(other, _, _)| *other == id) {
+                continue;
+            }
+            if body.len() > 1024 && u32::from_le_bytes(body[..4].try_into().unwrap()) == ids::RPC_RESULT {
+                let mut info = Vec::with_capacity(28);
+                info.extend_from_slice(&0x276d_3ec6u32.to_le_bytes());
+                info.extend_from_slice(&body[4..12]);
+                info.extend_from_slice(&id.to_le_bytes());
+                info.extend_from_slice(&(body.len() as i32).to_le_bytes());
+                info.extend_from_slice(&0i32.to_le_bytes());
+                outgoing.push((info, false));
+            } else {
+                resend.push((id, seq, body));
+            }
+        }
+    }
+    Reaction {
+''')
+# And its updates: so many a second, so many bytes each (MOCK_UPDATES="5,700"), to every session that has asked anything without invokeWithoutUpdates. They wait while
+# there is no connection. A big account gets five or six a second, and behind the filter in Iran they filled the main connection (private run p116).
+one('''    sent_packets: VecDeque<Vec<u8>>,
+}
+''', '''    sent_packets: VecDeque<Vec<u8>>,
+    wants_updates: bool,
+    updated_at: Option<Instant>,
+}
+
+/// Lab: how often an update comes, and what it says.
+pub static UPDATES: std::sync::OnceLock<(Duration, Vec<u8>)> = std::sync::OnceLock::new();
+''')
+one('''                sent_packets: VecDeque::new(),
+            }
+        });
+''', '''                sent_packets: VecDeque::new(),
+                wants_updates: false,
+                updated_at: None,
+            }
+        });
+''')
+one('''                        stats.without_updates += usize::from(flags.without_updates);
+''', '''                        stats.without_updates += usize::from(flags.without_updates);
+                        session.wants_updates |= !flags.without_updates;
+''')
+one('''    let mut encrypted_packets = 0usize;
+''', '''    let mut encrypted_packets = 0usize;
+    let mut last_session: Option<i64> = None;
+''')
+one('''        let (packet, quick_ack) = match decoder.decode_client_frame(&mut wire.plain) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                if !wire.read_some(&stop)? {
+''', '''        if let (Some(id), Some((every, body))) = (last_session, UPDATES.get()) {
+            let mut packets = Vec::new();
+            if let Some(session) = shared.lock().unwrap().sessions.get_mut(&id)
+                && session.wants_updates
+            {
+                let now = Instant::now();
+                let mut at = session.updated_at.unwrap_or(now);
+                while now >= at + *every && packets.len() < 300 {
+                    at += *every;
+                    session.peer.server_time = server_now(session.clock_offset);
+                    let msg_id = session.peer.next_msg_id(false);
+                    session.unacked.push((msg_id, 1, body.clone()));
+                    packets.push(session.peer.seal(msg_id, 1, body));
+                    resent_for.answers.insert(msg_id);
+                }
+                session.updated_at = Some(at);
+            }
+            for packet in packets {
+                wire.send_frame(&packet)?;
+            }
+        }
+
+        let (packet, quick_ack) = match decoder.decode_client_frame(&mut wire.plain) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                if !wire.read_some(&stop)? {
+''')
+one('''        if kill_now {
+            let _ = wire.stream.shutdown(Shutdown::Both);
+            return Ok(());
+        }
+        if let Some(mode) = trickle {
+''', '''        last_session = Some(session_id);
+        if kill_now {
+            let _ = wire.stream.shutdown(Shutdown::Both);
+            return Ok(());
+        }
+        if let Some(mode) = trickle {
+''')
 open(path, 'w', encoding='utf-8').write(s)
 
 open(root + 'src/bin/mock-telegram.rs', 'w', encoding='utf-8').write('''//! mock-telegram <address of the datacenter> <address of api.py> [<address of a door> <its secret, hex>]...
 use std::net::TcpStream;
 use std::sync::Mutex;
 
-use mtproto_testserver::{EXTERNAL, ServerOptions, TestServer};
+use mtproto_testserver::{EXTERNAL, ServerOptions, TestServer, UPDATES};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let api = TcpStream::connect(&a[2]).expect("api.py");
     api.set_nodelay(true).expect("nodelay");
     assert!(EXTERNAL.set(Mutex::new(api)).is_ok());
+    if let Some((rate, size)) = std::env::var("MOCK_UPDATES").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.to_owned(), b.to_owned()))) {
+        // updates: so many times that somebody nobody knows was seen just now
+        let count = (size.trim().parse::<usize>().expect("bytes").saturating_sub(36) / 20).max(1);
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x74ae_4240u32.to_le_bytes());
+        body.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+        body.extend_from_slice(&(count as i32).to_le_bytes());
+        for i in 0..count {
+            body.extend_from_slice(&0xe5bd_f8deu32.to_le_bytes());
+            body.extend_from_slice(&(5_000_000_000i64 + i as i64).to_le_bytes());
+            body.extend_from_slice(&0x008c_703fu32.to_le_bytes());
+            body.extend_from_slice(&(1_700_000_000i32 + i as i32).to_le_bytes());
+        }
+        for _ in 0..2 {
+            body.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+            body.extend_from_slice(&0i32.to_le_bytes());
+        }
+        body.extend_from_slice(&1_700_000_000i32.to_le_bytes());
+        body.extend_from_slice(&0i32.to_le_bytes());
+        let every = std::time::Duration::from_secs_f64(1.0 / rate.trim().parse::<f64>().expect("a second"));
+        assert!(UPDATES.set((every, body)).is_ok());
+    }
     let mut options = ServerOptions { datacenter_id: 2, ..ServerOptions::default() };
     options.handshake.live_time = true;
     let server = TestServer::start_on(&a[1], options.clone());
