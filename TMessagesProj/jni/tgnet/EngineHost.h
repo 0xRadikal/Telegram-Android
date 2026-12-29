@@ -99,6 +99,9 @@ struct EngineSession {
     std::vector<uint8_t> madeTemporaryKey;
     int32_t madeTemporaryKeyExpiresAt = 0;
     std::vector<MTSaltEntry> salts;
+    // Key exchanges in a row that got no answer, and when the next one is not to wait any longer; 0: the engine's own time is short enough
+    int32_t keySilences = 0;
+    int64_t keyAgainAt = 0;
     // The address list the session was given ("host:port"), for AddressResult's index.
     std::vector<std::string> addresses;
     // The long answer that is arriving (MTEventKindProgress): the engine's request id, and its bytes in all
