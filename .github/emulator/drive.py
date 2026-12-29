@@ -2310,7 +2310,7 @@ def list_members(state, list_id):
 
 def scenario_jump(state, lc):
     """The first row of a list is deleted, brought back with Undo, and deleted again, over and over: does the list stay where it is? After the second Delete of run lab973 the
-    page was near the list's end. The rows before and after, and a video of each round in which they are others."""
+    page was near the list's end. The rows before and after. (No video: it makes the emulator so slow that Undo comes too late.)"""
     list_title, out = 'Raydikalx Top 100', []
     for k in range(9):
         tap_tab(list_title)
@@ -2325,16 +2325,14 @@ def scenario_jump(state, lc):
             out.append({'k': k, 'error': 'no rows'})
             continue
         title = cand[0]['text'].strip()
-        film = f'/sdcard/jump-{k}.mp4'
-        rec = subprocess.Popen(['adb', 'shell', f'screenrecord --time-limit 60 --bit-rate 1500000 --size 540x1200 {film}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1)
         r = {'k': k, 'title': title, 'before': titles[:4]}
         long_press(cand[0])
         if tap_label('Delete', attempts=2, exact=True) is not None:
             r['bulletin'], r['undo'] = undo_now(f'jump-{k}-bulletin')
             time.sleep(2.5)
-            r['after_undo'] = row_titles()[0][:4]
-            n = next((x for x in ui_nodes() if (x['text'] or '').strip() == title), None)
+            shown, now = row_titles()
+            r['after_undo'], r['came_back'] = shown[:4], title in shown
+            n = next((x for x in now if (x['text'] or '').strip() == title), None)
             if n is not None:
                 long_press(n)
                 if tap_label('Delete', attempts=2, exact=True) is not None:
@@ -2344,12 +2342,8 @@ def scenario_jump(state, lc):
                     r['later'] = row_titles()[0][:4]
         rest = set(titles) - {title}
         r['jumped'] = [key for key in ('after_undo', 'after_delete', 'later') if key in r and not rest & set(r[key])]
-        shell('pkill -INT screenrecord')
-        time.sleep(1.5)
-        rec.wait(timeout=30)
         if r['jumped']:
-            adb('pull', film, os.path.join(OUT, f'jump-{k}.mp4'), timeout=60)
-        shell(f'rm -f {film}')
+            screenshot(f'jump-{k}')
         log('jump', k, r['jumped'] or 'no', r.get('later'))
         out.append(r)
     done = [r for r in out if 'later' in r]
