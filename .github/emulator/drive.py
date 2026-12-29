@@ -2308,6 +2308,54 @@ def list_members(state, list_id):
     return [m['id'] for m in l.get('members', [])], l
 
 
+def scenario_jump(state, lc):
+    """The first row of a list is deleted, brought back with Undo, and deleted again, over and over: does the list stay where it is? After the second Delete of run lab973 the
+    page was near the list's end. The rows before and after, and a video of each round in which they are others."""
+    list_title, out = 'Raydikalx Top 100', []
+    for k in range(9):
+        tap_tab(list_title)
+        page_to_top()
+        page_to_top()
+        swipe_up()
+        time.sleep(1)
+        cur = ':'.join(current_key().split(':')[:2])
+        titles, rows = row_titles()
+        cand = [n for n in rows if (n['text'] or '').strip() != cur]
+        if not cand:
+            out.append({'k': k, 'error': 'no rows'})
+            continue
+        title = cand[0]['text'].strip()
+        film = f'/sdcard/jump-{k}.mp4'
+        rec = subprocess.Popen(['adb', 'shell', f'screenrecord --time-limit 60 --bit-rate 1500000 --size 540x1200 {film}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        r = {'k': k, 'title': title, 'before': titles[:4]}
+        long_press(cand[0])
+        if tap_label('Delete', attempts=2, exact=True) is not None:
+            r['bulletin'], r['undo'] = undo_now(f'jump-{k}-bulletin')
+            time.sleep(2.5)
+            r['after_undo'] = row_titles()[0][:4]
+            n = next((x for x in ui_nodes() if (x['text'] or '').strip() == title), None)
+            if n is not None:
+                long_press(n)
+                if tap_label('Delete', attempts=2, exact=True) is not None:
+                    time.sleep(1)
+                    r['after_delete'] = row_titles()[0][:4]
+                    time.sleep(6)
+                    r['later'] = row_titles()[0][:4]
+        rest = set(titles) - {title}
+        r['jumped'] = [key for key in ('after_undo', 'after_delete', 'later') if key in r and not rest & set(r[key])]
+        shell('pkill -INT screenrecord')
+        time.sleep(1.5)
+        rec.wait(timeout=30)
+        if r['jumped']:
+            adb('pull', film, os.path.join(OUT, f'jump-{k}.mp4'), timeout=60)
+        shell(f'rm -f {film}')
+        log('jump', k, r['jumped'] or 'no', r.get('later'))
+        out.append(r)
+    done = [r for r in out if 'later' in r]
+    step('jump', ok=bool(done) and not any(r['jumped'] for r in done), rounds=len(done), jumped=[r['k'] for r in done if r['jumped']], anr=len(APP_ANRS), all=out)
+
+
 def scenario_round12(state, lc):
     """Round 12 on the screen: the one-row Auto-switch and its menu; a pin moves the row to the top of its list and
     the list shows it; Delete (with Undo) on a list's proxy, kept out of the list's updates, and Restore in Edit List;
@@ -6869,6 +6917,8 @@ def main():
             state = scenario_round14(state, lc)
         if 'round13' in SCENARIOS:
             state = scenario_round13(state, lc)
+        if 'jump' in SCENARIOS:
+            scenario_jump(state, lc)
         if 'round12' in SCENARIOS:
             state = scenario_round12(state, lc)
         if 'menustress' in SCENARIOS:
