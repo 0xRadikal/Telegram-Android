@@ -615,8 +615,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, Long> dropping = new HashMap<>();
     /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts. */
     private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>();
-    /** When a long check has ended without that, though not all its questions may have had their turn. */
-    private final Map<String, Long> unbroken = new HashMap<>();
+    /** When a long check has ended without that, after how many answers (not all its questions may have had their turn), and how often in a row. */
+    private final Map<String, long[]> unbroken = new HashMap<>();
+    /** The most answers that a connection has given here before it broke off. */
+    private int mostBeforeBreaking;
     private int droppingOn = -1;
     /** The last time a long check's connection broke off, and whether as many do as last: else it was that proxy's own doing. */
     private long brokeOffAt = NEVER;
@@ -648,6 +650,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             breaking.clear();
             lasting.clear();
             unbroken.clear();
+            mostBeforeBreaking = 0;
+            theyBreakOffHere = false;
             brokeOffAt = NEVER;
         }
     }
@@ -657,8 +661,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         forgetWhatWasOnAnother();
         final long now = SystemClock.elapsedRealtime();
         final boolean lasts = CheckAnswer.lasts(answer);
+        final int answers = CheckAnswer.answered(answer);
         if (CheckAnswer.passed(answer)) {
-            unbroken.put(id, now);
+            final long[] before = unbroken.get(id);
+            unbroken.put(id, new long[]{now, answers == 0 ? CheckAnswer.HOLD_QUESTIONS : answers, 1 + (before != null && now - before[0] < DROPPING_MS ? before[2] : 0)});
             if (!lasts) {
                 return; // the link is too slow for so many questions, or it is a WEB proxy: nobody knows
             }
@@ -667,8 +673,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         (lasts ? breaking : lasting).remove(id);
         if (!lasts) {
             unbroken.remove(id);
+            mostBeforeBreaking = Math.max(mostBeforeBreaking, answers);
             brokeOffAt = now;
-            FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + CheckAnswer.answered(answer) + " answers");
+            FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + answers + " answers");
         }
         theyBreakOffHere = known(breaking, now) >= known(lasting, now);
     }
@@ -725,9 +732,15 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         return isKnown(lasting, info, maxAgeMs) && !isKnown(dropping, info, DROPPING_MS);
     }
 
-    /** Its connection has not broken off in its last long check, no longer ago than this, whatever became of Telegram's own. */
+    /**
+     * Its connection has not broken off in its last long check, no longer ago than this, whatever became of Telegram's own. One late answer ends the questions,
+     * for the link's sake. After no more of them than others answered before they broke off here, that says nothing yet: with five of 64 one that breaks off was
+     * taken for better than the proxy in use, which did so as well (REVIEW R250). So it is asked once more. If the link has no time for more answers then either,
+     * nobody will know, and it may be the better one.
+     */
     public boolean passedLongCheck(SharedConfig.ProxyInfo info, long maxAgeMs) {
-        return isKnown(unbroken, info, maxAgeMs);
+        final long[] held = droppingOn != ApplicationLoader.getAutodownloadNetworkType() ? null : unbroken.get(ProxyListsStore.identity(info.settings));
+        return held != null && SystemClock.elapsedRealtime() - held[0] < maxAgeMs && (!theyBreakOffHere || held[1] > mostBeforeBreaking || held[2] >= 2);
     }
 
     /** It gave no answer the last time it was asked, whoever asked, no longer ago than this. */
