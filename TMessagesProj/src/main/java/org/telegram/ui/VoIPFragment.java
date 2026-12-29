@@ -29,6 +29,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.Image;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.TextPaint;
@@ -224,6 +225,36 @@ public class VoIPFragment implements
     private int previousState;
     private WindowInsets lastInsets;
     private boolean wasEstablished;
+
+    /**
+     * Proxy Lists (REVIEW R266): a call finds a way of its own, from this phone to the other one or to Telegram's relays. No proxy carries it, neither MTProto nor
+     * SOCKS5. Where the network lets nothing out, the screen said "Connecting" for as long as anybody looked, while the chats, through the proxy, worked.
+     */
+    private static final long LOOKING_LONG_MS = 12_000;
+    private long lookingSince;
+    private final Runnable sayWhy = this::lookAgainWhyItDoesNotConnect;
+
+    private void lookAgainWhyItDoesNotConnect() {
+        if (windowView != null) {
+            updateViewState();
+        }
+    }
+
+    private void sayWhyItDoesNotConnect(boolean animated) {
+        final boolean looking = !wasEstablished && (currentState == VoIPService.STATE_WAIT_INIT || currentState == VoIPService.STATE_WAIT_INIT_ACK || currentState == VoIPService.STATE_RECONNECTING);
+        if (!looking) {
+            if (lookingSince != 0) {
+                lookingSince = 0;
+                AndroidUtilities.cancelRunOnUIThread(sayWhy);
+                notificationsLayout.removeNotification("no-proxy");
+            }
+        } else if (lookingSince == 0) {
+            lookingSince = SystemClock.elapsedRealtime();
+            AndroidUtilities.runOnUIThread(sayWhy, LOOKING_LONG_MS);
+        } else if (SystemClock.elapsedRealtime() - lookingSince >= LOOKING_LONG_MS && SharedConfig.isProxyEnabled()) {
+            notificationsLayout.addNotification(R.drawable.calls_decline, LocaleController.getString(R.string.VoipNotThroughProxy), "no-proxy", animated);
+        }
+    }
 
     float touchSlop;
 
@@ -546,6 +577,7 @@ public class VoIPFragment implements
     }
 
     private void destroy() {
+        AndroidUtilities.cancelRunOnUIThread(sayWhy);
         if (VoIPService.getSharedInstance() != null) {
             VoIPService.getSharedInstance().unregisterStateListener(this);
         }
@@ -2136,6 +2168,7 @@ public class VoIPFragment implements
             if (animated) {
                 notificationsLayout.beforeLayoutChanges();
             }
+            sayWhyItDoesNotConnect(animated);
             if (service.isMicMute()) {
                 notificationsLayout.addNotification(R.drawable.calls_mute_mini, LocaleController.getString(R.string.VoipMyMicrophoneState), "self-muted", animated);
             } else {
