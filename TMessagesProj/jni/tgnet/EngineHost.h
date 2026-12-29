@@ -118,6 +118,10 @@ struct EngineSession {
     int32_t connectedInVain = 0;
     // When this connection began, as far as the last one's end tells it
     int64_t since = 0;
+    // engineConnectionType: a session beside the main one; whether it has a connection, and whether anything has been asked over that
+    bool aside = false;
+    bool connected = false;
+    bool used = false;
     // engineBeginAnew: whether this connection has brought anything whole that was new, and how many in a row have not, though they brought a good deal
     bool brought = false;
     int32_t broughtNothing = 0;
@@ -169,9 +173,11 @@ struct EngineState {
     std::vector<int64_t> refusedPermanentKeys;
     bool online = true;
     bool paused = false;
-    // The main session's pings over this network and proxy (ms, 0: none yet), and its attempts to connect since there was a connection (engineHurries)
+    // The main session's pings over this network and proxy (ms, 0: none yet; engineHurries)
     int32_t ping = 0;
-    int32_t attemptsInVain = 0;
+    // Connections of the sessions beside it that brought nothing, in a row, while it had one, and when that was (engineConnectionType)
+    int32_t asideInVain = 0;
+    int64_t asideInVainAt = 0;
     // datacenter id -> when the key maker made its permanent key (monotonic ms)
     std::map<uint32_t, int64_t> permanentKeysMadeAt;
     // Since when the main session has been trying to connect with the network up (monotonic ms, 0: connected or

@@ -191,6 +191,11 @@ private:
     void engineMakeWay(EngineSession &session, int64_t began);
     void engineTellOnline();
     bool engineHurries();
+    void engineWatch(EngineSession &session, bool connected, int64_t now);
+    uint32_t engineConnectionType(Request *request);
+    void engineFreshConnection(EngineSession &session);
+    void engineSortRequests();
+    void engineNoteAsideInVain(EngineSession &session);
     void engineSpare(int64_t now);
     void engineNoteKeySilence(EngineSession &session);
     void engineMakeKeysAgain(int64_t now);

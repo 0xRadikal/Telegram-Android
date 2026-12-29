@@ -116,6 +116,7 @@ public class ConnectionsManager extends BaseController {
     public final static int RequestFlagWaitedFor = 1048576;
     public final static int RequestFlagInSmallerPieces = 2097152;
     public final static int RequestFlagMakesWay = 4194304;
+    public final static int RequestFlagAside = 8388608;
 
     public final static int ConnectionStateConnecting = 1;
     public final static int ConnectionStateWaitingForNetwork = 2;
@@ -500,7 +501,7 @@ public class ConnectionsManager extends BaseController {
                     downloadSize = ((TLRPC.TL_upload_getCdnFile) object).limit;
                 }
             }
-            native_sendRequest(currentAccount, buffer.address, waitedFor ? flags | RequestFlagWaitedFor : isAboutStickers(object) ? flags | RequestFlagMakesWay : flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
+            native_sendRequest(currentAccount, buffer.address, waitedFor ? flags | RequestFlagWaitedFor : isAboutStickers(object) ? flags | RequestFlagMakesWay : isLookedAtFirst(object) ? flags | RequestFlagAside : flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -510,6 +511,12 @@ public class ConnectionsManager extends BaseController {
     private static boolean isAboutStickers(TLObject object) {
         return object instanceof TLRPC.TL_messages_getStickerSet || object instanceof TLRPC.TL_messages_getStickers || object instanceof TLRPC.TL_messages_getFeaturedStickers ||
                 object instanceof TLRPC.TL_messages_getFeaturedEmojiStickers || object instanceof TLRPC.TL_messages_getAvailableReactions || object instanceof TLRPC.TL_messages_getAvailableEffects;
+    }
+
+    /** The list of chats, the folders, the messages of a chat: where connections break off, each comes over one of its own (ConnectionsManagerEngine.cpp, engineConnectionType). */
+    private static boolean isLookedAtFirst(TLObject object) {
+        return object instanceof TLRPC.TL_messages_getDialogs || object instanceof TLRPC.TL_messages_getPinnedDialogs || object instanceof TLRPC.TL_messages_getDialogFilters ||
+                object instanceof TLRPC.TL_messages_getPeerDialogs && ((TLRPC.TL_messages_getPeerDialogs) object).peers.size() > 1 || object instanceof TLRPC.TL_messages_getHistory;
     }
 
     private final ConcurrentHashMap<Integer, RequestCallbacks> requestCallbacks = new ConcurrentHashMap<>();
@@ -778,7 +785,7 @@ public class ConnectionsManager extends BaseController {
     }
 
     /**
-     * What the account's main connection had received when it ended: that shows how much fits into one. 0: none has ended since this was asked last. In the
+     * What the connection had received that the pages of chats come over, when it ended: that shows how much fits into one. 0: none has ended since this was asked last. In the
      * upper half the size of the answer that it ended in the middle of, if that was one of {@link #RequestFlagNotHeldBack}, and the client knows (the engine does).
      */
     public long takeLastConnectionBytes() {

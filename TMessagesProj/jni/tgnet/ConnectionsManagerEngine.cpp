@@ -316,7 +316,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
         return nullptr;
     }
     uint32_t datacenterId = datacenter->getDatacenterId();
-    bool main = baseType == ConnectionTypeGeneric && datacenterId == currentDatacenterId && movingToDatacenterId == DEFAULT_DATACENTER_ID;
+    bool main = connectionType == ConnectionTypeGeneric && datacenterId == currentDatacenterId && movingToDatacenterId == DEFAULT_DATACENTER_ID;
     uint64_t key = engineSessionKey(datacenterId, connectionType);
     auto iter = engine->sessions.find(key);
     if (iter != engine->sessions.end()) {
@@ -428,6 +428,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     session.connectionType = connectionType;
     session.main = main;
     session.media = media;
+    session.aside = baseType == ConnectionTypeGeneric && connectionType != ConnectionTypeGeneric;
     session.online = setup.online != 0;
     session.paused = setup.paused != 0;
     session.permanentKeyId = datacenter->getPermanentAuthKeyId();
@@ -522,6 +523,9 @@ void ConnectionsManager::engineSendRequest(Request *request, EngineSession *sess
         lastMonotonicPauseTime = lastPauseTime = getCurrentTimeMonotonicMillis();
         lastSystemPauseTime = getCurrentTime();
         engineSetPaused(false);
+    }
+    if (session->aside) {
+        engineFreshConnection(*session);
     }
     TLObject *body = request->rpcRequest.get();
     NativeByteBuffer *buffer = BuffersStorage::getInstance().getFreeBuffer(body->getObjectSize());
@@ -751,11 +755,17 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     session.arriving = 0;
     session.received = 0;
     session.since = getCurrentTimeMonotonicMillis();
-    if (session.main && received > 0) {
+    // For ChatPages.java: the connection that the pages of chats come over, the main one or the one beside it
+    bool carriesPages = std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
+        return request->engineRequestId != 0 && request->engineSession == session.handle && !request->cancelled && (request->requestFlags & RequestFlagNotHeldBack) != 0;
+    });
+    if (carriesPages && received > 0) {
         bool notHeldBack = id != 0 && std::any_of(runningRequests.begin(), runningRequests.end(), [id](const std::unique_ptr<Request> &request) {
             return request->engineRequestId == id && (request->requestFlags & RequestFlagNotHeldBack) != 0;
         });
         lastConnectionBytes = std::min<int64_t>(received, INT32_MAX) + (notHeldBack ? std::min<int64_t>(session.arrivingBytes, INT32_MAX) << 32 : 0);
+    }
+    if (session.main && received > 0) {
         if (session.brought) {
             session.broughtNothing = 0;
         } else if (received >= ENGINE_NEXT_TO_NOTHING && ++session.broughtNothing == ENGINE_BROUGHT_NOTHING && !proxyAddress.empty()) {
@@ -791,7 +801,7 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     if (session.main) {
         engineMakeWay(session, began);
     }
-    if (cutOff == runningRequests.end() || (*cutOff)->heldBack) {
+    if (cutOff == runningRequests.end() || (*cutOff)->heldBack || session.aside) {
         return;
     }
     Request *request = cutOff->get();
@@ -871,13 +881,11 @@ static const int64_t ENGINE_SILENT_AT_MOST = 16000;
 // after some 8 s then, and an offline session's after 40. A proxy that had been silent for three quarters of a minute worked again, and Telegram sat on such an attempt.
 //
 // But on a slow line that is full the first answer needs longer. On 12 kbit/s, while proxies were being checked, it came after 25 to 83 s: sixteen attempts in five minutes
-// were given up after 11 to 20 s each, and there was no connection until the end (REVIEW R272, emulator run 52513893785). So not where the last pings were slow; and
-// where nobody knows, every fourth attempt has its time.
+// were given up after 11 to 20 s each, and there was no connection until the end (REVIEW R272, emulator run 52513893785). So not where the last pings were slow.
 static const int32_t ENGINE_SLOW_PING = 2000;
-static const int32_t ENGINE_PATIENT_EVERY = 4;
 
 bool ConnectionsManager::engineHurries() {
-    return connectionState != ConnectionStateConnected && engine->ping < ENGINE_SLOW_PING && engine->attemptsInVain % ENGINE_PATIENT_EVERY != ENGINE_PATIENT_EVERY - 1;
+    return connectionState != ConnectionStateConnected && engine->ping < ENGINE_SLOW_PING;
 }
 
 void ConnectionsManager::engineTellOnline() {
@@ -903,6 +911,80 @@ void ConnectionsManager::engineNoteSilence() {
     engine->sparing = true;
     engine->lastSignOfLife = now;
     engineTellOnline();
+    engineSortRequests();
+}
+
+// REVIEW R273. A connection that carries 30 to 130 KB has to carry everything, and the updates of a big account alone may fill it. Of an account with 4,435 chats 106 were
+// there after 200 s behind the filter in Iran (private run p116): each connection of the main session brought 10 to 60 updates and some small answers within a second or two,
+// was silent then, and never brought a page of chats. Alone on a fresh connection the same 100 chats, 52 KB, came every time, within a second: 63 times, through five proxies, of
+// which four let no connection last. So where connections do not last, such requests go beside the main session: over sessions of their own, which get no updates, and each over
+// a connection that has carried nothing yet. The pages of chats over one of them, the pinned chats over the other.
+//
+// Where connections last nothing changes. And if a proxy does not let another connection through beside the main one, all goes over that again, for some minutes.
+static const int32_t ENGINE_ASIDE_IN_VAIN = 3;
+static const int64_t ENGINE_ASIDE_AGAIN = 180000;
+
+uint32_t ConnectionsManager::engineConnectionType(Request *request) {
+    if (!engine->sparing || (request->requestFlags & RequestFlagAside) == 0 || request->connectionType != ConnectionTypeGeneric ||
+        (request->datacenterId != DEFAULT_DATACENTER_ID && request->datacenterId != currentDatacenterId) ||
+        (engine->asideInVain >= ENGINE_ASIDE_IN_VAIN && getCurrentTimeMonotonicMillis() - engine->asideInVainAt < ENGINE_ASIDE_AGAIN)) {
+        return request->connectionType;
+    }
+    return ConnectionTypeGeneric | (((request->requestFlags & RequestFlagNotHeldBack) != 0 ? 1u : 2u) << 16);
+}
+
+// Before something is asked beside the main session: over a connection that nothing has been asked over, unless others wait for their answers there.
+void ConnectionsManager::engineFreshConnection(EngineSession &session) {
+    bool waits = std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
+        return request->engineRequestId != 0 && request->engineSession == session.handle && !request->cancelled;
+    });
+    if (session.used && session.connected && !waits && !session.paused && engine->heldSession != session.handle) {
+        mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 1);
+        mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 0);
+        session.connected = false;
+        session.received = 0;
+        session.arriving = 0;
+        session.since = getCurrentTimeMonotonicMillis();
+    }
+    session.used = true;
+}
+
+// What waits and goes another way from now on is asked for again there.
+void ConnectionsManager::engineSortRequests() {
+    bool moved = false;
+    for (auto &request : runningRequests) {
+        if (request->engineRequestId == 0 || request->cancelled || (request->requestFlags & RequestFlagAside) == 0) {
+            continue;
+        }
+        auto key = engine->keysByHandle.find(request->engineSession);
+        if (key != engine->keysByHandle.end() && key->second != engineSessionKey(currentDatacenterId, engineConnectionType(request.get()))) {
+            engineCancelRequest(request.get());
+            moved = true;
+        }
+    }
+    if (moved) {
+        scheduleTask([&] {
+            processRequestQueue(0, 0);
+        });
+    }
+}
+
+// A connection beside the main one has ended and had brought next to nothing, though the main one has heard from the server a moment ago.
+void ConnectionsManager::engineNoteAsideInVain(EngineSession &session) {
+    int64_t now = getCurrentTimeMonotonicMillis();
+    if (session.received >= ENGINE_NEXT_TO_NOTHING || now - engine->lastSignOfLife > 10000) {
+        return;
+    }
+    if (engine->asideInVain >= ENGINE_ASIDE_IN_VAIN) {
+        engine->asideInVain = 0; // those three were minutes ago
+    }
+    engine->asideInVainAt = now;
+    if (++engine->asideInVain == ENGINE_ASIDE_IN_VAIN) {
+        if (LOGS_ENABLED) DEBUG_D("account%d: engine nothing comes beside the main connection: all over that one again", instanceNum);
+        scheduleTask([&] {
+            engineSortRequests();
+        });
+    }
 }
 
 // Another proxy, or another network: nothing learned about the last one holds.
@@ -912,7 +994,7 @@ void ConnectionsManager::engineForgetSilences() {
     engine->sparing = false;
     engine->smallPieces = false;
     engine->ping = 0;
-    engine->attemptsInVain = 0;
+    engine->asideInVain = 0;
     engineTellOnline();
     for (auto &request : runningRequests) {
         request->answersCutOff = 0;
@@ -953,14 +1035,20 @@ void ConnectionsManager::engineMakeKeysAgain(int64_t now) {
 }
 
 void ConnectionsManager::engineSpare(int64_t now) {
-    auto main = std::find_if(engine->sessions.begin(), engine->sessions.end(), [](const auto &iter) { return iter.second.main; });
-    if (main == engine->sessions.end()) {
-        return;
+    for (auto &iter : engine->sessions) {
+        EngineSession &session = iter.second;
+        if (session.main) {
+            // Connected, or on a connection that has brought a good deal, but no whole answer yet: the engine would wait longer after each of those.
+            bool brings = engine->mainStateFlags != -1 && (engine->mainStateFlags & MTConnectionStateConnected) != 0 && session.received >= ENGINE_NEXT_TO_NOTHING;
+            engineWatch(session, connectionState == ConnectionStateConnected || brings, now);
+        } else if (session.aside) {
+            engineWatch(session, session.connected, now);
+        }
     }
-    EngineSession &session = main->second;
-    // Connected, or on a connection that has brought a good deal, but no whole answer yet: the engine would wait longer after each of those.
-    bool brings = engine->mainStateFlags != -1 && (engine->mainStateFlags & MTConnectionStateConnected) != 0 && session.received >= ENGINE_NEXT_TO_NOTHING;
-    if (!engine->online || engine->paused || session.paused || (connectionState != ConnectionStateConnected && !brings)) {
+}
+
+void ConnectionsManager::engineWatch(EngineSession &session, bool connected, int64_t now) {
+    if (!engine->online || engine->paused || session.paused || !connected) {
         // Counted anew when it is there again. The word that the user is gone is on its way when the app is left: when the user came back, minutes later, that would
         // have been a silence of minutes, and the end of a connection that was alive.
         session.waitsSince = 0;
@@ -981,13 +1069,17 @@ void ConnectionsManager::engineSpare(int64_t now) {
             session.heardAt = now;
             session.connectedInVain = session.received < ENGINE_NEXT_TO_NOTHING ? session.connectedInVain + 1 : 0;
             mt_session_set_paused(mtEngine, session.handle, 1); // closes it, and sends nothing
+            session.connected = false;
             engineNoteSilence();
+            if (session.aside) {
+                engineNoteAsideInVain(session);
+            }
             engineAnswerCutOff(session);
             if (!engineHoldForPages(session)) {
                 mt_session_set_paused(mtEngine, session.handle, 0);
             }
         }
-    } else if (engine->sparing && now - engine->lastSignOfLife >= ENGINE_SIGN_OF_LIFE) {
+    } else if (session.main && engine->sparing && now - engine->lastSignOfLife >= ENGINE_SIGN_OF_LIFE) {
         engine->lastSignOfLife = now;
         MTRequest value{};
         value.id = EngineHost::getInstance()->nextRequestId();
@@ -1570,7 +1662,7 @@ void ConnectionsManager::processRequestQueueEngine() {
 
         // The error policy (processRequestResult) let it go again.
         Datacenter *datacenter = admit(request, datacenterId);
-        EngineSession *session = datacenter != nullptr ? getEngineSession(datacenter, request->connectionType) : nullptr;
+        EngineSession *session = datacenter != nullptr ? getEngineSession(datacenter, engineConnectionType(request)) : nullptr;
         if (session != nullptr) {
             request->retryCount++;
             if ((request->connectionType & ConnectionTypeDownload) && !request->premiumFloodWait && !request->failedByFloodWait &&
@@ -1704,7 +1796,7 @@ void ConnectionsManager::processRequestQueueEngine() {
                 break;
         }
 
-        EngineSession *session = getEngineSession(datacenter, request->connectionType);
+        EngineSession *session = getEngineSession(datacenter, engineConnectionType(request));
         if (session == nullptr) {
             iter++;
             continue;
@@ -1814,6 +1906,10 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             }
             if (event.kind == MTEventKindCompleted) {
                 session.connectedInVain = 0;
+                if (session.aside) {
+                    session.heardAt = getCurrentTimeMonotonicMillis();
+                    engine->asideInVain = 0;
+                }
             }
             onEngineRequestEvent(session, event);
             break;
@@ -1873,6 +1969,13 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
         case MTEventKindConnectionState: {
             // The home datacenter's key maker stands for the main session before login (no permanent key, no main).
             bool homeKeyMaker = session.keyMaker && session.datacenterId == currentDatacenterId;
+            if (session.aside) {
+                bool connected = (event.flags & MTConnectionStateConnected) != 0;
+                if (connected && !session.connected) {
+                    session.heardAt = getCurrentTimeMonotonicMillis();
+                }
+                session.connected = connected;
+            }
             if (!session.main && !homeKeyMaker) {
                 break;
             }
@@ -1889,9 +1992,6 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             // engineSetPaused shows the latest on wake.
             if (!engine->paused) {
                 engineApplyConnectionState((uint32_t) engine->mainStateFlags);
-                if (connectionState == ConnectionStateConnected) {
-                    engine->attemptsInVain = 0;
-                }
                 if (engine->sparing) {
                     engineTellOnline();
                 }
@@ -2042,14 +2142,12 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                 if (session.main && (event.text == "ping_timeout" || event.text == "read_timeout" || event.text == "request_timeout" || event.text == "probe_timeout")) {
                     engineNoteSilence();
                 }
-                if (session.main && connectionState != ConnectionStateConnected) {
-                    engine->attemptsInVain++;
-                    if (engine->sparing) {
-                        engineTellOnline();
-                    }
+                if (session.aside) {
+                    session.connected = false;
+                    engineNoteAsideInVain(session);
                 }
                 engineAnswerCutOff(session);
-                if (session.main) {
+                if (session.main || session.aside) {
                     engineHoldForPages(session);
                 }
             }
