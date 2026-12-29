@@ -38,7 +38,7 @@ jobs:
 
       - name: Read the request
         run: |
-          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS|API_LEVEL|ANIMATIONS|NETLAB|NETLAB_COUNTRIES|IRAN_VARIANT|MOCK|MOCK_CHATS|MOCK_WEIGHT|MOCK_FOLDERS|MOCK_ORDER|MOCK_UPDATES|AUTO_TEST|CASES|ENGINES|SECONDS_EACH|TIMES)=' .github/emulator/request.env >> "$GITHUB_ENV"
+          grep -E '^(BUILD_RUN_ID|BASELINE_RUN_ID|LIST_LINK|SCENARIOS|API_LEVEL|ANIMATIONS|NETLAB|NETLAB_COUNTRIES|IRAN_VARIANT|MOCK|MOCK_CHATS|MOCK_WEIGHT|MOCK_FOLDERS|MOCK_ORDER|MOCK_UPDATES|MOCK_NEWS|AUTO_TEST|CASES|ENGINES|SECONDS_EACH|TIMES)=' .github/emulator/request.env >> "$GITHUB_ENV"
           cat .github/emulator/request.env
 
       - name: Download the APK of the build run
@@ -132,6 +132,7 @@ jobs:
           mkdir -p out/mock
           nohup python3 -I -u .github/emulator/mock/api.py out/mock "${MOCK_CHATS:-1000}" > out/mock/api.log 2>&1 &
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:9501/health && break; sleep 1; done
+          if [ -n "${MOCK_NEWS:-}" ]; then export MOCK_UPDATES="5,hex:$(python3 -I .github/emulator/mock/api.py news)"; fi
           nohup engine/target/release/mock-telegram 127.0.0.1:9443 127.0.0.1:9500 \
             127.0.0.1:7101 dd000102030405060708090a0b0c0d0e0f \
             127.0.0.1:7102 ee000102030405060708090a0b0c0d0e0f7777772e6d6963726f736f66742e636f6d > out/mock/server.log 2>&1 &
