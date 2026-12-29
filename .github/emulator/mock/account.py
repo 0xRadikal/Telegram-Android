@@ -601,10 +601,12 @@ def goes_through(lc, title, host, seconds=45):
         ups = [t for t, l in lc.lines_since(t0, STATE % '3')]
         if ups and any(c.get('host') == host and c.get('down', 0) > 300 for c in conns):
             at = ups[0] - t0
+        elif not lc.lines_since(t0, STATE % r'\d') and sum(c.get('down', 0) for c in conns if c.get('host') == host) > 1500:
+            at = d.device_ms() - t0                              # tgnet's own connection may change over so quickly that no other state is told
     time.sleep(10)
     states = [re.search(r'(\d)(?: \(|$)', l.strip()).group(1) for t, l in lc.lines_since(t0, STATE % r'\d')]
     conns = [c for c in d.lab_since(since)[0] if c.get('host') == host]
-    return {'after_s': at and round(at / 1000, 1), 'still': states[-1:] == ['3'], 'drops': max(0, states.count('3') - 1),
+    return {'after_s': at and round(at / 1000, 1), 'still': states[-1:] == ['3'] if states else sum(c.get('down', 0) for c in conns) > 1500, 'drops': max(0, states.count('3') - 1),
             'connections': len(conns), 'brought': sum(c.get('down', 0) for c in conns)}
 
 
