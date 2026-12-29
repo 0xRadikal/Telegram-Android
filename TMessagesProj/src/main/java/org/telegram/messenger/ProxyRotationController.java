@@ -606,6 +606,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         final long now = SystemClock.elapsedRealtime();
         final boolean answered = scheduler.resultCount(roundProxy) > verdictCount;
         final boolean failing;
+        boolean dead = currentIsDead();
         if (answered) {
             breakingRound = scheduler.lastResultOk(roundProxy) && scheduler.breaksOff(roundProxy);
         }
@@ -631,7 +632,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
                 return;
             }
             // No answer, and no end of its check in time, or it has not even begun: that is no silence, only the connection tells.
-            failing = !connected();
+            failing = dead = !connected();
         } else {
             failing = false; // no answer at all (the check could not run): nothing tells it is down
         }
@@ -682,7 +683,7 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             }
         }
         // From a dead one to the first that works: the search for one that lasts goes on from there (GO_ON_MS).
-        if (best == null && dropping != null && (currentIsDead() || !waiting && !notAsked && !unstableRound && (!breakingRound || isLessBad(dropping)))) {
+        if (best == null && dropping != null && (dead || !waiting && !notAsked && !unstableRound && (!breakingRound || isLessBad(dropping)))) {
             best = dropping;
             bestPing = droppingPing;
         }
@@ -707,6 +708,9 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         // One long check may break off for the network's sake, too.
         if (answered && !unstableRound && !askedAgain && (scheduler.mayHaveFailedInAnOutage(roundProxy) || tooSoon || longAgo || breakingRound)) {
             askedAgain = true;
+            // Its second check decides now, and waits for nobody: behind a filter that cuts every connection the first who answers is one that "drops", for
+            // which nobody was let go above. In a new list the check stood behind two hundred others, and the dead one stayed in use for minutes (REVIEW R276).
+            scheduler.failoverNeedsNoMore(roundProxy);
             final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(roundProxy.settings), false);
             final long usual = Math.max(bestPing, meta == null ? 0 : meta.lastGoodLatencyMs);
             checkCurrent(Math.min(VERDICT_WAIT_MS, Math.max(SECOND_VERDICT_WAIT_MS, 4 * usual))); // they answer now: if it does too, it is kept (R193)
