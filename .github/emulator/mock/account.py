@@ -74,6 +74,9 @@ CASES = {
     'cut24k': (GOOD, profile('cut24k', {'delay_ms': 80, 'stop_down': {'bytes': 24000, 'how': 'silent'}})),
     'cut8k': (GOOD, profile('cut8k', {'delay_ms': 80, 'stop_down': {'bytes': 8000, 'how': 'silent'}})),
     'cut16k': (GOOD, profile('cut16k', {'delay_ms': 80, 'stop_down': {'bytes': 16000, 'how': 'silent'}})),
+    # Both at once, a slow link and connections that fall silent: how soon is a silence noticed there? (round 22, private run p66)
+    'cut40k_edge': (GOOD, profile('cut40k_edge', {'delay_ms': 250, 'stop_down': {'bytes': 40000, 'how': 'silent'}}, shared=EDGE)),
+    'cut40k_weak': (GOOD, profile('cut40k_weak', {'delay_ms': 200, 'stop_down': {'bytes': 40000, 'how': 'silent'}}, shared={'down_bps': 40000, 'up_bps': 15000})),
     'flap': (GOOD, profile('flap', {'delay_ms': 80}, flap={'up_s': 12, 'down_s': 6})),
     'silent': (GOOD, profile('silent', {'action': 'blackhole'})),
 }
@@ -125,6 +128,12 @@ def title():
     return [x for x in t if re.search(r'Connecting|Updating|Waiting|Telegram|Chats', x)][:4], t[:14]
 
 
+def silences(conns):
+    """How long the app kept each connection after the lab had cut it, in seconds, in the order of the cuts; None: until the end of the case."""
+    cut = sorted((c['t0'] + c['cut_ms'], c) for c in conns if c.get('cut_ms') is not None and (c.get('down') or 0) >= 8000)
+    return [round((c['client_end_ms'] - c['cut_ms']) / 1000, 1) if c.get('client_end_ms') is not None else None for _, c in cut][:60]
+
+
 def chats_case(lc, net, engine, seconds):
     name = f'{net}-{engine}'
     proxy, prof = CASES[net]
@@ -170,7 +179,7 @@ def chats_case(lc, net, engine, seconds):
     moving = last is not None and d.device_ms() - t0 - last <= 60_000
     d.step('chats', net=net, engine=engine, ok=total >= 400 or (net.startswith('cut') and moving), last_page_s=last and round(last / 1000, 1), first100_s=first and round(first / 1000, 1), all400_s=four and round(four / 1000, 1), chats=total,
            pages=len(pages), asked=len(asked), stored=db, connections=len(via), ended=ended, engine_failures=fails[:4], titles=[x[1] for x in said][:8],
-           states=states[:14], alive=ran)
+           states=states[:14], alive=ran, silences=silences(via))
     d.RESULTS.setdefault('calls', {})[name] = sorted({c['call'] + (' ' + c['error'][:4] if c.get('error') else '') for c in calls})
     d.save_results()
     return total

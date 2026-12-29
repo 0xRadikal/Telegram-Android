@@ -492,6 +492,7 @@ class Lab:
                         rec['end'] = 'stalled'
                         continue
                 if not passed:
+                    if not state['stalled']: rec['cut_ms'] = now_ms() - rec['t0']   # from here on nothing passes: what is left of dur_ms is the silence
                     state['stalled'] = True; rec['end'] = 'count'
                     continue
                 if stop and rec['down'] + len(data) >= int(stop['bytes']):
@@ -499,7 +500,7 @@ class Lab:
                     writer.write(data)
                     await writer.drain()
                     rec['down'] += len(data)
-                    rec['end'] = 'stop_down'
+                    rec['end'] = 'stop_down'; rec['cut_ms'] = now_ms() - rec['t0']
                     if stop.get('how') == 'reset':
                         for t in transports:
                             self._reset(t)
