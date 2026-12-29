@@ -784,7 +784,8 @@ def scenario_closed(lc, engines, seconds):
             r['pages'] = [(round((t - t1) / 1000, 1), n) for t, n in got][:40]
             r['then'] = stored()
             d.screenshot(name)
-            d.step('closed', ok=(r['then'].get('chats') or 0) >= 400, **r)
+            # The app goes on by itself until it has counted 400, and a chat that two pages have counts twice (R257: up to five of a hundred do).
+            d.step('closed', ok=(r['then'].get('chats') or 0) >= 380, **r)
 
 
 def until(found, seconds):
