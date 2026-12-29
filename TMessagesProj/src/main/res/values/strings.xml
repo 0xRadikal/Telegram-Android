@@ -12282,6 +12282,7 @@
     <string name="ProxyListSwitchWhenDown">Switch when the proxy is down for</string>
     <string name="ProxyListPreferFastest">Prefer the fastest</string>
     <string name="ProxyListPreferFastestInfo">Also moves to a proxy that is clearly faster, after checking both once more.</string>
+    <string name="VoipNotThroughProxy">Calls can\'t go through a proxy. This network may be blocking them.</string>
     <string name="ProxyListAutoTest">Auto-test proxies</string>
     <string name="ProxyListAutoTestWhen">Tests while this screen is open</string>
     <string name="ProxyListAutoTestOpenList">Open list</string>
