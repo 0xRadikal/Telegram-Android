@@ -1,0 +1,5 @@
+# Worlds of the random search in which something was wrong once: "<seed> <what>". run.sh runs them all, and a mutant whose name has "world <seed>" is judged by it.
+3082468 auto-switch left a proxy that had failed in an outage and worked again, because its connection had dropped a moment before its time was up (R276)
+3029330 auto-switch left a proxy that breaks off for another one like it: nobody had asked it, and that counted as silence (R276)
+1020331 a second try that was dropped from the queue counted as had
+1040215 with Auto-test and Auto-switch off, and a dead proxy in use, only that one is asked, once a minute (R258)
