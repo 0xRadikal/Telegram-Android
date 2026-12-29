@@ -299,6 +299,10 @@ public final class CheckQueue {
         inFront = new HashSet<>(ids);
     }
 
+    public Set<String> inFront() {
+        return inFront;
+    }
+
     public boolean isInFront(String id) {
         return inFront.contains(id);
     }
@@ -386,6 +390,23 @@ public final class CheckQueue {
         for (Iterator<Item> it = queued.values().iterator(); it.hasNext(); ) {
             if (it.next().priority == priority) it.remove();
         }
+    }
+
+    /**
+     * Drops the queued requests of one priority but those of {@code kept} (REVIEW R258: the user has left the list, and only the one that
+     * is open is tested by itself).
+     * @return the ids that were dropped
+     */
+    public List<String> cancelAllBut(Priority priority, Set<String> kept) {
+        final List<String> dropped = new ArrayList<>();
+        for (Iterator<Item> it = queued.values().iterator(); it.hasNext(); ) {
+            final Item item = it.next();
+            if (item.priority == priority && !kept.contains(item.id)) {
+                it.remove();
+                dropped.add(item.id);
+            }
+        }
+        return dropped;
     }
 
     /** Drops the request for one proxy, if it has not started: the proxy is gone. */

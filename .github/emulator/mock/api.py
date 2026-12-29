@@ -195,8 +195,11 @@ def answer(name, body):
     if name in ('TL_messages_getPeerDialogs', 'TL_users_getUsers'):
         body = body[4:]                  # the vector's own number
         n, uids = i32(), []
-        for _ in range(n):               # inputDialogPeer with an inputPeerUser, or an inputUser
-            p[0] += 8 if name.endswith('Dialogs') else 4
+        for _ in range(n):               # inputDialogPeer with an inputPeerUser, or an inputUser; the user themself has no number in it
+            p[0] += 4 if name.endswith('Dialogs') else 0
+            kind = i32() & 0xffffffff
+            if kind in (0x7da07ec9, 0xf7c1b13f):        # inputPeerSelf, inputUserSelf
+                continue
             uids.append(struct.unpack('<q', body[p[0]:p[0] + 8])[0])
             p[0] += 16
         rows = [chats[u - 6000000000] for u in uids if 0 <= u - 6000000000 < CHATS]

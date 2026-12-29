@@ -875,10 +875,9 @@ def scenario_folders(lc, engines, nets, seconds):
                 d.tap_timed(there)
                 time.sleep(3)
                 d.screenshot(name + '-people')
-                t1, (w, h) = d.device_ms(), d.SCREEN
+                t1 = d.device_ms()
                 while (d.device_ms() - t1) / 1000 < seconds:
-                    for _ in range(5):
-                        d.shell(f'input swipe {w // 2} {int(h * .8)} {w // 2} {int(h * .2)} 120')
+                    r['scrolled'] = d.scroll_safely(5)[-90:]
                     time.sleep(3)
                     x = in_folders(truth)
                     course.append([round((d.device_ms() - t1) / 1000), x.get('chats'), x.get('gaps'), x.get('People', {}).get('members')])

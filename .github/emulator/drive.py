@@ -751,6 +751,17 @@ def swipe_up():
     time.sleep(1.5)
 
 
+def scroll_safely(times):
+    """Scrolls the list down, and can never tap a row. `input swipe` can: when the app needs longer for the first touch than the swipe lasts, no movement is
+    sent, and what is left is a tap (private runs p101 to p104, round 23: a chat was opened, and once a choice was made in its menu). A script for monkey has
+    every movement in it, whatever the app does. Returns monkey's last words."""
+    w, h = SCREEN
+    body = ''.join(f'Drag({w * .5:.0f},{h * .78:.0f},{w * .5:.0f},{h * .3:.0f},12)\nUserWait(350)\n' for _ in range(times))
+    script = f'type= raw events\ncount= {times * 15}\nspeed= 1.0\nstart data >>\n{body}'
+    subprocess.run(['adb', 'shell', 'cat > /data/local/tmp/scroll.txt'], input=script.encode(), timeout=60)
+    return shell('monkey -f /data/local/tmp/scroll.txt 1 2>&1 | tail -3', timeout=120).strip()
+
+
 def swipe_up_small():
     """A short, slow swipe (a quarter of the screen): every bubble of the card preview is wholly on screen in some dump.
     Run 50759631316: one swipe_up (more than half the screen, with its fling) went from the forward's bubble cut at the
