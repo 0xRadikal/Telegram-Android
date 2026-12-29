@@ -130,7 +130,7 @@ public class PageSizeTest {
     @Test public void whoKnowsIsBelieved() {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
-        for (int i = 0; i < 11; i++) {
+        for (int i = 0; i < 29; i++) {
             p.lost(39 * KB);
             assertFalse("others went first", p.lost(page, 39 * KB, 0, true));
         }
@@ -143,7 +143,7 @@ public class PageSizeTest {
     @Test public void nobodyIsBelievedForEver() {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
-        for (int i = 0; i < 11; i++) {
+        for (int i = 0; i < 29; i++) {
             p.lost(80 * KB);
             assertFalse(p.lost(page, 80 * KB, 0, true));
         }

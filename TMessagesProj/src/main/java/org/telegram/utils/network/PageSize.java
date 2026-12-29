@@ -34,6 +34,8 @@ public final class PageSize {
     static final long ROOM_FOR_BOTH = 48 * 1024;
     /** So many connections that nobody can say anything about, and a page is taken for too long, though it might have fitted (REVIEW R259, R271). */
     static final int UNTOLD = 4;
+    /** The same where the client would know, and says that others went first: with tgnet's own connection they do, again and again, during a login behind Iran's filter. */
+    static final int BELIEVED = 30;
     /**
      * So many pages in a row have to come before a larger one is asked for again, and twice as many each time that was too much (REVIEW R271).
      * Half of what does not fit fills most of a connection: there is little to gain, and what is lost by asking are some connections.
@@ -157,7 +159,7 @@ public final class PageSize {
             // chats many weigh more than a connection carries, and it was a dozen for each of them.
             // Who knows is believed that others went first, but not for ever: a server might pack the page together with them.
             final boolean never = needs > best();
-            if (++page.untold < (knows ? 4 * CROWDED : never ? 2 : UNTOLD)) {
+            if (++page.untold < (knows ? BELIEVED : never ? 2 : UNTOLD)) {
                 return false;
             }
             if (!never) {
