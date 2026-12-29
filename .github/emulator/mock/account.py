@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
-SCENARIOS: verdict (what Check Now says of ten kinds of proxies, against what Telegram gets through them), chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
+SCENARIOS: autotest (which proxies are tested by themselves, by the user's choice), verdict (what Check Now says of ten kinds of proxies, against what Telegram gets through them), chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
 miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
 newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
@@ -1149,6 +1149,82 @@ def scenario_firstlist(lc, engines):
         d.step('firstlist', engine=e, ok=r.get('connected_after_tap_s') is not None, **r)
 
 
+def scenario_autotest(lc, engines):
+    """Which proxies are tested by themselves (REVIEW R258). Three lists come while it is off: nobody is asked, and the rows say so. "Connect to the fastest" tests the list
+    that is open, and that one alone. "Open list": the next tab is tested when it is opened, the third is not. "All lists": now that one is, too. After a restart the choice is there."""
+    base = 'https://raw.githubusercontent.com/%s/%s/.github/emulator/mock/' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'])
+    alive = ['203.0.113.%d' % i for i in range(121, 139)]
+    dead = ['203.0.113.%d' % (100 + i) for i in range(1, 11)]
+    rules = [{'id': 'dead', 'hosts': dead, 'action': 'hang'}, {'id': 'alive', 'hosts': alive, 'action': 'direct', 'to': DOORS[GOOD[0]], 'delay_ms': 60}] + profile('x', {'delay_ms': 60})['rules']
+    for e in engines:
+        name = 'autotest-' + e
+        d.netlab('/profile', {'name': name, 'default': {'action': 'direct'}, 'rules': rules, 'dns': []})
+        d.netlab('/kill', {})
+        fresh(e, GOOD, name)
+        _, xml = d.read_prefs()
+        d.push_prefs('mainconfig', xml.replace('</map>', '<int name="proxy_auto_test" value="2" />\n</map>').encode())
+        t0, r = d.device_ms(), {}
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        until(lambda: lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'), 60)
+        for f, n in (('list.txt', 'One'), ('list2.txt', 'Two'), ('list3.txt', 'Three')):
+            r['added_' + n] = add_by_link('tg://proxy?list=' + urllib.parse.quote(base + f, safe='') + '&name=' + n, f'{name}-sheet-{n}')
+            time.sleep(6)
+        t1 = d.device_ms()
+        time.sleep(15)
+        state = d.dump_state(d.read_prefs()[1], name)
+        tags = {}
+        for l in state.get('lists', []):
+            if l.get('sourceType') == 'url':
+                tags[l['title']] = {d.check_tag(m) for m in d.list_members(state, l['id'])[0]} - {d.check_tag('mtproto|%s|%s|||%s' % GOOD)}
+        asked = lambda since: {k: len(v & d.started_tags(lc, since)) for k, v in tags.items()}
+        texts = lambda: d.ui_texts(d.ui_nodes())
+        r['lists'] = {k: len(v) for k, v in tags.items()}
+        r['off_asked'] = asked(t0)
+        x = texts()
+        r['off_screen'] = [v for v in x if re.search(r'Auto-test|^Off$|Not tested|^\d+ proxies|fastest|Unavailable|Checking', v)][:9]
+        d.screenshot(name + '-1-off')
+        t2 = d.device_ms()                                                              # the last one added is the one that is open
+        d.page_to_top()
+        r['tapped_fastest'] = d.tap_label('Connect to the fastest', attempts=3) is not None
+        until(lambda: asked(t2).get('Three', 0) >= len(tags.get('Three', [1])), 40)
+        time.sleep(4)
+        r['fastest_asked'] = asked(t2)
+        d.screenshot(name + '-2-tested')
+
+        def choose(what, shot):
+            d.page_to_top()
+            t = d.device_ms()
+            ok = d.tap_label('Auto-test proxies', attempts=3) is not None
+            time.sleep(1.5)
+            d.screenshot(shot)
+            r['menu'] = [v for v in texts() if v in ('Open list', 'All lists', 'Off') or 'shows your IP' in v or 'while this screen' in v]
+            return t if ok and d.tap_label(what, attempts=3, exact=True) is not None else None
+        t3 = choose('Open list', name + '-3-menu')
+        time.sleep(6)
+        d.tap_tab('Two')
+        until(lambda: asked(t3 or t2).get('Two', 0) >= len(tags.get('Two', [1])), 40)
+        time.sleep(8)
+        r['open_list_asked'] = asked(t3 or t2)
+        d.screenshot(name + '-4-open-list')
+        t4 = choose('All lists', name + '-5-menu')
+        until(lambda: asked(t4 or t3 or t2).get('One', 0) >= len(tags.get('One', [1])), 60)
+        time.sleep(3)
+        r['all_lists_asked'] = asked(t4 or t3 or t2)
+        d.shell(f'am force-stop {d.PKG}')
+        time.sleep(1)
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        time.sleep(6)
+        r['screen_again'] = open_proxies()
+        x = texts()
+        r['after_restart'] = [v for v in x if re.search(r'Auto-test|All lists|Open list|^Off$', v)][:4]
+        d.screenshot(name + '-6-restarted')
+        n = r['lists']
+        ok = (len(n) == 3 and not any(r['off_asked'].values()) and any('Not tested' in v for v in r['off_screen']) and r['fastest_asked'] == {'One': 0, 'Two': 0, 'Three': n.get('Three')}
+              and t3 is not None and r['open_list_asked'].get('Two') == n.get('Two') and r['open_list_asked'].get('One') == 0 and t4 is not None and r['all_lists_asked'].get('One') == n.get('One')
+              and any('All lists' in v for v in r['after_restart']))
+        d.step('autotest', engine=e, ok=ok, **r)
+
+
 def main():
     lc = None
     code = 0
@@ -1178,6 +1254,8 @@ def main():
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
         if 'dnsmenu' in d.SCENARIOS:
             scenario_dnsmenu(lc, engines)
+        if 'autotest' in d.SCENARIOS:
+            scenario_autotest(lc, engines)
         if 'verdict' in d.SCENARIOS:
             scenario_verdict(lc, engines)
         if 'leaves' in d.SCENARIOS:

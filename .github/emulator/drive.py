@@ -435,6 +435,11 @@ def setup(lc_holder):
     step('install', apk=os.path.basename(apks[0]), output=out[-300:])
     if 'Success' not in out:
         raise RuntimeError('install failed: ' + out[-300:])
+    # Until round 23 every list was tested by itself while the proxy screen was open; now it is a choice (REVIEW R258), and these scenarios are about "All lists".
+    # The app's own choice, the open list only: AUTO_TEST=0, and ci/mock's `autotest`.
+    if os.environ.get('AUTO_TEST', '1') != '0':
+        shell(f"run-as {PKG} sh -c 'mkdir -p shared_prefs'")
+        push_prefs('mainconfig', b"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n<int name=\"proxy_auto_test\" value=\"1\" />\n</map>\n")
     lc = Logcat()
     lc_holder.append(lc)
     t0 = device_ms()
