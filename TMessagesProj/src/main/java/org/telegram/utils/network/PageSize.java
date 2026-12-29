@@ -37,7 +37,7 @@ public final class PageSize {
     public static final class Page {
         public final int rows;
         final Object path;
-        private int lost, cut;
+        private int lost, cut, untold;
 
         Page(int rows, Object path) {
             this.rows = rows;
@@ -132,10 +132,20 @@ public final class PageSize {
             }
             return tooLong(page);
         }
-        if (bytes >= TOLD_FROM) {
-            return false; // others went first
-        }
         final long needs = (long) page.rows * weight;
+        if (bytes >= TOLD_FROM) {
+            // Others went first. Or the server sends the page before all else over every connection, in one packet with whatever it has kept, and
+            // the engine cannot say what was on its way (REVIEW R259: a page of 100 was asked for again and again, and 63 chats were all there
+            // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if a dozen did not bring it.
+            final boolean never = needs > best();
+            if (++page.untold < (never ? 2 : 4 * CROWDED)) {
+                return false;
+            }
+            if (!never) {
+                atMost = Math.max(1, page.rows / 2);
+            }
+            return tooLong(page);
+        }
         if (needs > 2 * bytes || needs > bytes && page.lost >= 2) {
             return tooLong(page);
         }
@@ -144,6 +154,12 @@ public final class PageSize {
             return tooLong(page);
         }
         return false;
+    }
+
+    private long best() {
+        long best = 0;
+        for (long bytes : carried) best = Math.max(best, bytes);
+        return best;
     }
 
     private boolean tooLong(Page page) {

@@ -180,6 +180,8 @@ public class ProxyListPage extends FrameLayout {
                     final SharedConfig.ProxyInfo best = ProxyCheckScheduler.getInstance().fastestOf(members);
                     if (best != null && SharedConfig.proxyList.contains(best)) {
                         delegate.connectTo(best);
+                    } else if (best == null && countPending() == 0) {
+                        testAll(); // which one is the fastest? Nobody was asked (R258), or nobody answered
                     }
                     break;
                 }
@@ -526,7 +528,7 @@ public class ProxyListPage extends FrameLayout {
         final int colorKey;
         if (best == null) {
             textRes = R.string.ProxyListConnectFastest;
-            value = getString(countPending() > 0 ? R.string.Checking : R.string.ProxyListNoAnswer);
+            value = getString(countPending() > 0 ? R.string.Checking : countDone() == 0 ? R.string.ProxyListNotTested : R.string.ProxyListNoAnswer);
             colorKey = Theme.key_windowBackgroundWhiteGrayText2;
         } else if (best == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
             final int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
@@ -552,6 +554,13 @@ public class ProxyListPage extends FrameLayout {
             rebuild(true);
         } else {
             resortPending = true;
+        }
+    }
+
+    private void testAll() {
+        if (!members.isEmpty()) {
+            ProxyCheckScheduler.getInstance().recheck(new ArrayList<>(members), onScreen());
+            scheduleCountsUpdate();
         }
     }
 
@@ -962,10 +971,7 @@ public class ProxyListPage extends FrameLayout {
             // Round 13: every proxy of the list checked again now (the owner: "Test all, in place of Sort"). Always
             // there: a proxy already being checked is not checked twice (CheckQueue), the others go again.
             testAllButton = button(context, v -> {
-                if (!members.isEmpty()) {
-                    ProxyCheckScheduler.getInstance().recheck(new ArrayList<>(members), onScreen());
-                    scheduleCountsUpdate();
-                }
+                testAll();
             });
             editButton = button(context, v -> {
                 if (listId != null) {
@@ -1172,8 +1178,9 @@ public class ProxyListPage extends FrameLayout {
                 statsView.setText(LocaleController.formatString(R.string.ProxyListCheckingOf, done, count));
                 ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteBlueText4);
             } else {
-                statsView.setText(LocaleController.formatPluralString("ProxyListProxyCount", count)
-                        + " · " + LocaleController.formatString(R.string.ProxyListOnline, countOnline()));
+                final String proxies = LocaleController.formatPluralString("ProxyListProxyCount", count);
+                statsView.setText(countOnline() == 0 && countDone() == 0 ? proxies // none was asked yet (R258): that is not "0 online"
+                        : proxies + " · " + LocaleController.formatString(R.string.ProxyListOnline, countOnline()));
                 ThemeBind.textColor(statsView, Theme.key_windowBackgroundWhiteGrayText2);
             }
             progressView.set(count == 0 ? 0f : done / (float) count, pending > 0);

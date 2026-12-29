@@ -86,6 +86,7 @@ import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ProxyAutoTestMenu;
 import org.telegram.ui.Components.ProxyDnsMenu;
 import org.telegram.ui.Components.ProxyRowMenu;
 import org.telegram.ui.Components.RecyclerListView;
@@ -138,6 +139,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int proxyAddRow;
     private int proxyShadowRow;
     private int rotationRow;           // Proxy Lists (round 12): one row, its timeout and "Prefer the fastest" in a menu
+    private int autoTestRow;           // Proxy Lists (R258)
     private int dnsRow;                // Proxy Lists (R235): there if a proxy has a name instead of an address
     private int deleteAllRow;
     private int removeUnavailableRow;  // Proxy Lists (round 16, H4): "Remove N Unavailable Proxies", above Delete All
@@ -362,6 +364,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     status = getString(R.string.Available);
                     showPing = currentInfo.ping != 0;
                     colorKey = Theme.key_windowBackgroundWhiteGreenText;
+                } else if (ProxyCheckScheduler.getInstance().isUntested(currentInfo)) {
+                    status = getString(R.string.ProxyListNotTested);
+                    colorKey = Theme.key_windowBackgroundWhiteGrayText2;
                 } else {
                     status = getString(R.string.Unavailable);
                     colorKey = Theme.key_text_RedRegular;
@@ -669,6 +674,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 } else {
                     showAutoSwitchOptions(view);
                 }
+            } else if (position == autoTestRow) {
+                ProxyAutoTestMenu.show(this, view, () -> {
+                    if (autoTestRow != -1) { // a list's update may have taken the last proxies, while the menu was open
+                        commonAdapter.notifyItemChanged(autoTestRow);
+                    }
+                    if (listAdapter != null) {
+                        listAdapter.notifyDataSetChanged(); // the rows on screen ask first
+                    }
+                    forEachListPage(ProxyListPage::onResume);
+                    checkProxyList();
+                });
             } else if (position == dnsRow) {
                 ProxyDnsMenu.show(this, view, () -> {
                     if (dnsRow != -1) { // a list's update may have taken the last proxy that needs it, while a dialog was open
@@ -1260,6 +1276,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         } else {
             rotationRow = -1;
         }
+        autoTestRow = ProxyAutoTestMenu.isNeeded() ? commonRowCount++ : -1;
         dnsRow = useProxySettings && SharedConfig.currentProxy != null && ProxyDnsMenu.isNeeded() ? commonRowCount++ : -1;
         useProxyShadowRow = commonRowCount++;
         boundaryRow = commonRowCount++;
@@ -1411,12 +1428,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         // rest is swept on every change of the rows: a proxy once per 30 s window, but a new one (a list just added) at
         // once (REVIEW R181); 8 checks at once with the MTProto engine, 4 without, WEB proxies one at a time.
         listInFront(viewPager != null ? viewPager.getCurrentPosition() : initialPage());
-        ProxyCheckScheduler.getInstance().requestSweep(SharedConfig.proxyList); // every proxy, lists included
     }
 
-    /** The proxies of the tab in front of the user are checked before the other lists' (REVIEW R203). */
+    /** The proxies of the tab in front of the user are checked before the other lists' (REVIEW R203), or they alone (R258: the user's choice). */
     private void listInFront(int page) {
         ProxyCheckScheduler.getInstance().onListShown(page > 0 && page <= pageLists.size() ? pageLists.get(page - 1) : ListMerger.MY_PROXIES);
+        ProxyCheckScheduler.getInstance().requestSweep(SharedConfig.proxyList); // of all lists, those that are to be tested now
     }
 
     /** My Proxies (PLAN §3.1): proxies added by hand, or kept after their list dropped them. */
@@ -1432,7 +1449,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     }
 
     /** The connected proxy first, then available ones by ping (those whose connection is known to last before the others, and the
-     *  unstable ones after them), then those being checked, then the rest. */
+     *  unstable ones after them), then those being checked, those nobody has asked yet, and the rest. */
     private static int listRank(SharedConfig.ProxyInfo info) {
         if (info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled()) {
             return 0;
@@ -1440,7 +1457,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         if (info.available) {
             return 2 + ProxyCheckScheduler.getInstance().standing(info);
         }
-        return info.checking ? 4 : 5;
+        return info.checking ? 4 : ProxyCheckScheduler.getInstance().isUntested(info) ? 5 : 6;
     }
 
     static void sortForList(List<SharedConfig.ProxyInfo> proxies) {
@@ -1881,7 +1898,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             cell.setChecked(on);
             cell.setValue(value);
         } else {
-            cell.setTextAndValueAndCheck(getString(R.string.UseProxyRotation), value, on, dnsRow != -1);
+            cell.setTextAndValueAndCheck(getString(R.string.UseProxyRotation), value, on, autoTestRow != -1 || dnsRow != -1);
         }
     }
 
@@ -1935,7 +1952,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             VIEW_TYPE_TEXT_CHECK = 3,
             VIEW_TYPE_BOUNDARY = 8,
             VIEW_TYPE_AUTO_SWITCH = 9,
-            VIEW_TYPE_DNS = 10;
+            VIEW_TYPE_MENU_ROW = 10;
 
         private final Context mContext;
 
@@ -1952,7 +1969,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             final int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow || position == dnsRow;
+            return position == useProxyRow || position == rotationRow || position == autoTestRow || position == dnsRow;
         }
 
         @Override
@@ -1963,8 +1980,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return VIEW_TYPE_TEXT_CHECK;
             } else if (position == rotationRow) {
                 return VIEW_TYPE_AUTO_SWITCH;
-            } else if (position == dnsRow) {
-                return VIEW_TYPE_DNS;
+            } else if (position == autoTestRow || position == dnsRow) {
+                return VIEW_TYPE_MENU_ROW;
             }
             return VIEW_TYPE_SHADOW;
         }
@@ -1975,6 +1992,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -4;
             } else if (position == rotationRow) {
                 return -19; // a new id: the row is a different cell now (round 12)
+            } else if (position == autoTestRow) {
+                return -21;
             } else if (position == dnsRow) {
                 return -20;
             } else if (position == useProxyShadowRow) {
@@ -2001,7 +2020,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     view = new AutoSwitchCell(mContext);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
-                case VIEW_TYPE_DNS:
+                case VIEW_TYPE_MENU_ROW:
                     view = new ProxyRowMenu.MenuRowCell(mContext);
                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
                     break;
@@ -2020,15 +2039,19 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_TEXT_CHECK: {
                     TextCheckCell checkCell = (TextCheckCell) holder.itemView;
                     if (position == useProxyRow) {
-                        checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1 || dnsRow != -1);
+                        checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1 || autoTestRow != -1 || dnsRow != -1);
                     }
                     break;
                 }
                 case VIEW_TYPE_AUTO_SWITCH:
                     bindAutoSwitch((NotificationsCheckCell) holder.itemView, false);
                     break;
-                case VIEW_TYPE_DNS:
-                    ((TextSettingsCell) holder.itemView).setTextAndValue(getString(R.string.ProxyListDns), ProxyDnsMenu.value(), false);
+                case VIEW_TYPE_MENU_ROW:
+                    if (position == autoTestRow) {
+                        ((TextSettingsCell) holder.itemView).setTextAndValue(getString(R.string.ProxyListAutoTest), ProxyAutoTestMenu.value(), dnsRow != -1);
+                    } else {
+                        ((TextSettingsCell) holder.itemView).setTextAndValue(getString(R.string.ProxyListDns), ProxyDnsMenu.value(), false);
+                    }
                     break;
             }
         }
@@ -2138,7 +2161,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_INFO: {
                     TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
                     if (position == addListInfoRow) {
-                        cell.setText(getString(R.string.ProxyListAddListInfo));
+                        cell.setText(getString(ProxyListsController.isAutoTestOff() ? R.string.ProxyListAddListInfoNoTest : R.string.ProxyListAddListInfo));
                     }
                     break;
                 }

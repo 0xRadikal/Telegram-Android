@@ -195,7 +195,7 @@ public class ProxyListAddSheet extends BottomSheetWithRecyclerListView {
 
     private String infoText() {
         if (preview != null) {
-            return LocaleController.formatString(R.string.ProxyListConsent, preview.host());
+            return LocaleController.formatString(ProxyListsController.isAutoTestOff() ? R.string.ProxyListConsentNoTest : R.string.ProxyListConsent, preview.host());
         }
         if (existing != null) {
             return LocaleController.formatString(R.string.ProxyListAlreadyAdded, ProxyListsController.displayTitle(existing));

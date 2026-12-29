@@ -37,13 +37,31 @@ public class PageSizeTest {
         PageSize p = chats();
         PageSize.Page page = p.of(100, false, A);
         for (int i = 0; i < 11; i++) {
-            assertEquals("others went first", 0, lost(p, page, 60 * KB, 0));
+            if (i % 2 == 0) assertEquals("others went first", 0, lost(p, page, 60 * KB, 0));
             assertEquals("it was cut, and would have fitted alone", 0, lost(p, page, 80 * KB, 51 * KB));
-            assertEquals("the connection had little to carry", 0, lost(p, page, 33 * KB, 0));
+            if (i % 3 == 0) assertEquals("the connection had little to carry", 0, lost(p, page, 33 * KB, 0));
             assertEquals("or nothing: an outage", 0, lost(p, page, 7 * KB, 0));
         }
         assertEquals(100, p.of(100, false, A).rows);
         assertEquals("a dozen times: with what comes beside it, it does not fit, by a hair", 50, lost(p, page, 80 * KB, 51 * KB));
+    }
+
+    /** The server sends it first over every connection, in one packet with other answers: nobody knows that the connection ended in the middle of it. */
+    @Test public void nobodyKnowsWhatWasOnItsWay() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        assertEquals("others may have gone first", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("100 chats weigh 49 KB at least, and no connection has carried that", 39, lost(p, page, 39 * KB, 0));
+        page = p.of(100, false, A);
+        assertEquals(39, page.rows);
+        for (int i = 0; i < 11; i++) assertEquals("these would fit", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("a dozen connections did not bring them", 19, lost(p, page, 39 * KB, 0));
+
+        p = chats();
+        page = p.of(100, false, A);
+        assertEquals(0, lost(p, page, 80 * KB, 0));
+        for (int i = 0; i < 7; i++) assertEquals("one has carried more: these may have had little to bring", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("not one of the last eight has", 39, lost(p, page, 39 * KB, 0));
     }
 
     @Test public void anOutageSaysNothing() {

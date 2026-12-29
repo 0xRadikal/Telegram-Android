@@ -1918,6 +1918,8 @@ public class MessagesController extends BaseController implements NotificationCe
                 sendLoadPeersRequest(req3, requests, pinnedDialogs, pinnedRemoteDialogs, users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, onDone);
             }
 
+            // The pinned chats of nine folders were 85 KB (REVIEW R260): more than a connection carries through some proxies, and no folder is shown before all are there.
+            final int peersAtOnce = SharedConfig.isProxyEnabled() ? 20 : 100;
             TLRPC.TL_messages_getPeerDialogs req4 = null;
             for (HashMap.Entry<Long, TLRPC.InputPeer> entry : dialogsToLoadMap.entrySet()) {
                 if (req4 == null) {
@@ -1927,7 +1929,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 TLRPC.TL_inputDialogPeer inputDialogPeer = new TLRPC.TL_inputDialogPeer();
                 inputDialogPeer.peer = entry.getValue();
                 req4.peers.add(inputDialogPeer);
-                if (req4.peers.size() == 100) {
+                if (req4.peers.size() == peersAtOnce) {
                     sendLoadPeersRequest(req4, requests, pinnedDialogs, pinnedRemoteDialogs, users, chats, filtersToSave, filtersToDelete, filtersOrder, filterDialogRemovals, filtersUnreadCounterReset, onDone);
                     req4 = null;
                 }
@@ -10642,7 +10644,8 @@ public class MessagesController extends BaseController implements NotificationCe
                     req.offset_peer = new TLRPC.TL_inputPeerEmpty();
                 }
             }
-            chatPages.send(req, count, req.offset_peer instanceof TLRPC.TL_inputPeerEmpty, (response, error) -> {
+            // The server gives 100 at most. A folder's tab asks for 500: that is for the cache, and 100 of 500 were taken for the last page (REVIEW R261).
+            chatPages.send(req, Math.min(count, 100), req.offset_peer instanceof TLRPC.TL_inputPeerEmpty, (response, error) -> {
                 if (error == null) {
                     TLRPC.messages_Dialogs dialogsRes = (TLRPC.messages_Dialogs) response;
                     processLoadedDialogs(dialogsRes, null, null, folderId, 0, req.limit, 0, false, false, false);

@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.ProxyCheckScheduler;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
@@ -234,6 +235,9 @@ public class ProxyRowCell extends FrameLayout implements Theme.Colorable, ItemOp
             key = Theme.key_windowBackgroundWhiteGreenText;
             status = getString(R.string.Available);
             showPing = info.ping != 0;
+        } else if (ProxyCheckScheduler.getInstance().isUntested(info)) {
+            key = Theme.key_windowBackgroundWhiteGrayText2;
+            status = getString(R.string.ProxyListNotTested);
         } else {
             key = Theme.key_text_RedRegular;
             status = getString(R.string.Unavailable);

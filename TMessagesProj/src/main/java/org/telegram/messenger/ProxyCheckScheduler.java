@@ -294,6 +294,66 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
     };
 
+    /**
+     * REVIEW R258 (the owner: "sometimes it suddenly goes and tests the proxies of all lists"; a user may not want that, or no test that
+     * they did not ask for): which proxies are tested by themselves while a proxy screen is open. Whatever is chosen here, Test All and
+     * Check Now test what the user asks for, the proxy in use is asked when Telegram does not get through it, and auto-switch, which has
+     * a switch of its own, asks those it needs.
+     */
+    public static final int AUTO_TEST_OPEN_LIST = 0, AUTO_TEST_ALL_LISTS = 1, AUTO_TEST_OFF = 2;
+    private int autoTest = MessagesController.getGlobalMainSettings().getInt("proxy_auto_test", AUTO_TEST_OPEN_LIST);
+    /** The list in front of the user. */
+    private String shownList;
+    /** What Test All asked for and has no result yet: that is tested to its end, whichever list is open. */
+    private final Set<String> askedByUser = new HashSet<>();
+    private boolean userTested; // since the screen opened
+
+    public int autoTest() {
+        return autoTest;
+    }
+
+    public void setAutoTest(int mode) {
+        autoTest = mode;
+        MessagesController.getGlobalMainSettings().edit().putInt("proxy_auto_test", mode).apply();
+        dropUnwanted();
+    }
+
+    /** Whether the app may test this one by itself, or does already: then a row that comes on screen only moves it forward. */
+    private boolean mayTest(String id, boolean onScreen) {
+        return autoTest == AUTO_TEST_ALL_LISTS || autoTest == AUTO_TEST_OPEN_LIST && (onScreen || queue.isInFront(id)) || isWaitedFor(id);
+    }
+
+    /** What has not started yet, and nobody wants any more: another list is open now, or the user has chosen otherwise. */
+    private void dropUnwanted() {
+        if (autoTest == AUTO_TEST_ALL_LISTS) {
+            return;
+        }
+        final Set<String> kept = new HashSet<>(askedByUser);
+        if (autoTest == AUTO_TEST_OPEN_LIST) {
+            kept.addAll(queue.inFront());
+        }
+        final List<String> dropped = queue.cancelAllBut(CheckQueue.Priority.VISIBLE, kept);
+        dropped.addAll(queue.cancelAllBut(CheckQueue.Priority.SWEEP, kept));
+        if (dropped.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < dropped.size(); i++) {
+            sweptIds.remove(dropped.get(i)); // the user may come back to it at once
+            othersAsked.remove(dropped.get(i));
+        }
+        forgetDropped();
+        tellScreens();
+    }
+
+    /** Nobody has asked it yet: its row says so, and not that it is unavailable. */
+    public boolean isUntested(SharedConfig.ProxyInfo info) {
+        if (info == null || info.settings == null || info.available || info.checking || resultCount(info) > 0) {
+            return false;
+        }
+        final ListsState.ProxyMeta meta = ProxyListsStore.meta(ProxyListsStore.identity(info.settings), false);
+        return meta == null || meta.lastCheckAt == 0;
+    }
+
     private ProxyCheckScheduler() {
         FileLog.d("proxy lists: up to " + queue.maxInFlight() + " checks at once, " + queue.urgentExtra() + " more for failover and Check Now");
         for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
@@ -772,10 +832,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private void proveTheFastest() {
         final long now = SystemClock.elapsedRealtime();
         final boolean busy = queue.runningCount() > 0 || queue.queuedCount() > 0;
-        if (screen == null || busy && pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE) {
+        if (screen == null || busy && pace != null && pace.limit() < CheckQueue.MAX_IN_FLIGHT_ENGINE || autoTest == AUTO_TEST_OFF && !userTested) {
             return; // on a slow link the checks that show whether a proxy answers at all come first
         }
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < (autoTest == AUTO_TEST_ALL_LISTS ? 2 : 1); pass++) {
             final List<SharedConfig.ProxyInfo> some = new ArrayList<>();
             int missing = ENOUGH_LASTING;
             for (int i = 0; i < SharedConfig.proxyList.size(); i++) {
@@ -850,7 +910,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * Asks for a check of one proxy.
      * @param force the user asked (Update): a young result is not reused
      * @return true if it is queued, running or waiting for its second try; false if a result young enough for who
-     * asks is reused
+     * asks is reused, or the user does not want it tested by itself (R258)
      */
     public boolean request(SharedConfig.ProxyInfo info, CheckQueue.Priority priority, boolean force) {
         final boolean asked = ask(info, priority, force);
@@ -874,6 +934,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             return false;
         }
         final String id = ProxyListsStore.identity(info.settings);
+        final boolean onScreen = priority == CheckQueue.Priority.VISIBLE;
+        if (!force && (onScreen || priority == CheckQueue.Priority.SWEEP) && !mayTest(id, onScreen)) {
+            return false;
+        }
         final Retry waiting = retries.get(id);
         if (waiting != null) {
             if (priority != CheckQueue.Priority.FAILOVER && !(force && waiting.shown)) {
@@ -1007,8 +1071,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final boolean newFirst = nothingAnswers();
         for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
             final String id = ProxyListsStore.identity(info.settings);
-            if (!sweptIds.add(id)) {
-                continue; // asked for by this window's sweep already
+            if (!mayTest(id, false) || !sweptIds.add(id)) {
+                continue; // not by itself (R258: by the user's choice, or not yet: its list is not open), or asked for by this window's sweep already
             }
             // A list has been updated where nothing answers (R195): what is new in it does not wait for a hundred dead ones.
             final ListsState.ProxyMeta meta = newFirst ? ProxyListsStore.meta(id, false) : null;
@@ -1018,9 +1082,14 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         pumpSoon(); // once all are queued: one by one, the free places went to whatever comes first in the list (R198)
     }
 
-    /** The proxy screen shows this list, one of its tabs: of what the screens ask for, its proxies go first (REVIEW R203). */
+    /**
+     * The proxy screen shows this list, one of its tabs: of what the screens ask for, its proxies go first (REVIEW R203), and unless the
+     * user wants all lists tested, they are the only ones (R258). A sweep is to follow.
+     */
     public void onListShown(String listId) {
+        shownList = listId;
         queue.setInFront(ProxyListsStore.membersOf(listId));
+        dropUnwanted();
     }
 
     /**
@@ -1046,7 +1115,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             }
         }
         for (SharedConfig.ProxyInfo info : SharedConfig.proxyList) {
-            if (info.available && info != SharedConfig.currentProxy && !isPending(info) && !(inVain && isDoubted(info))) {
+            if (info.available && info != SharedConfig.currentProxy && !isPending(info) && !(inVain && isDoubted(info))
+                    && (autoTest == AUTO_TEST_ALL_LISTS || queue.isInFront(ProxyListsStore.identity(info.settings)))) { // nobody asks the others now
                 return false;
             }
         }
@@ -1063,7 +1133,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         for (SharedConfig.ProxyInfo info : likelyFirst(proxies)) {
             ask(info, CheckQueue.Priority.SWEEP, true);
+            askedByUser.add(ProxyListsStore.identity(info.settings));
         }
+        userTested = true;
         pump();
     }
 
@@ -1145,6 +1217,10 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         }
         lastSweepAt = 0; // the next visit looks at every proxy's age again
         sweptIds.clear();
+        askedByUser.clear();
+        userTested = false;
+        queue.setInFront(Collections.emptySet());
+        shownList = null;
         queue.cancel(CheckQueue.Priority.USER);
         queue.cancel(CheckQueue.Priority.VISIBLE);
         queue.cancel(CheckQueue.Priority.SWEEP);
@@ -1529,13 +1605,20 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             judge(id, priority, infos, true, worked, connected, silent);
             show(id, infos, -1);
         }
+        if (!retries.containsKey(id)) {
+            askedByUser.remove(id);
+        }
         pump();
         if (!retries.isEmpty() && queue.runningCount() == 0 && queue.queuedCount() == 0) {
             scheduleRetryPoll(0); // nothing left that could show the network works: look for it now (R192)
         }
         if (time == -1 && priority != CheckQueue.Priority.FAILOVER && nothingAnswers()) {
             // R195: the lists' sources may have others. (Auto-switch, off unless turned on, does this by rules of its own.)
-            ProxyListsController.getInstance().onNothingAnswers(false);
+            if (autoTest == AUTO_TEST_ALL_LISTS) {
+                ProxyListsController.getInstance().onNothingAnswers(false);
+            } else {
+                ProxyListsController.getInstance().updateEarly(shownList); // what another one brings would not be tested now
+            }
             lookAtTheOthers();
         }
         if (inUseFailed && attemptSince == attempt) { // and auto-switch has not found another meanwhile
@@ -1636,6 +1719,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             appeals.put(id, r);
         }
         oneMoreTry.remove(id);
+        askedByUser.remove(id);
         unstoredFailures.remove(id);
         store(id, System.currentTimeMillis(), -1);
     }
