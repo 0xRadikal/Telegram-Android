@@ -2570,10 +2570,12 @@ def scenario_round13(state, lc):
     # done by then). Whether every proxy was checked is read from the app's own log below.
     screenshot('71-test-all')
     r['test_all_checking'] = card_checking()  # information
-    end = time.time() + 180
-    while time.time() < end and card_checking() is not None:
+    # One look without it is not the end: run 52461774483 looked in between, called it done, and saw "Checking" a moment later. So: twice in a row.
+    end, without = time.time() + 180, 0
+    while time.time() < end and without < 2:
+        without = without + 1 if card_checking() is None else 0
         time.sleep(4)
-    r['test_all_done'] = card_checking() is None
+    r['test_all_done'] = without >= 2
     r['test_all_checks'] = sched_checks(lc, t0)
     r['members'] = len(members)
     tags = started_tags(lc, t0)
@@ -6228,6 +6230,8 @@ def scenario_changes(state, lc):
             if row is not None:
                 break
             log('changes: no proxy to delete among', [n['text'].strip() for n in rows][:12], '| on screen:', ui_texts(ui_nodes())[:12])
+            if look:
+                swipe_up()                                      # the public list has its names and its twins on top at times (run 52461738175)
             time.sleep(2)
         if row is None:
             break
