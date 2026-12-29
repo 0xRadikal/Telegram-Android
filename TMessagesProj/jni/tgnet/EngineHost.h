@@ -122,6 +122,9 @@ struct EngineSession {
     bool aside = false;
     bool connected = false;
     bool used = false;
+    // engineLine: when this connection was there, and how many bytes a second it has brought
+    int64_t connectedAt = 0;
+    int32_t speed = 0;
     // engineBeginAnew: whether this connection has brought anything whole that was new, and how many in a row have not, though they brought a good deal
     bool brought = false;
     int32_t broughtNothing = 0;
@@ -173,8 +176,9 @@ struct EngineState {
     std::vector<int64_t> refusedPermanentKeys;
     bool online = true;
     bool paused = false;
-    // The main session's pings over this network and proxy (ms, 0: none yet; engineHurries)
-    int32_t ping = 0;
+    // engineLine: the main session's last pings over this network and proxy (ms), and how many bytes a second the last connections that had something to bring have brought
+    std::deque<int32_t> pings;
+    std::deque<int32_t> speeds;
     // Connections of the sessions beside it that brought nothing, in a row, while it had one, and when that was (engineConnectionType)
     int32_t asideInVain = 0;
     int64_t asideInVainAt = 0;

@@ -883,11 +883,42 @@ static const int64_t ENGINE_SILENT_AT_MOST = 16000;
 // after some 8 s then, and an offline session's after 40. A proxy that had been silent for three quarters of a minute worked again, and Telegram sat on such an attempt.
 //
 // But on a slow line that is full the first answer needs longer. On 12 kbit/s, while proxies were being checked, it came after 25 to 83 s: sixteen attempts in five minutes
-// were given up after 11 to 20 s each, and there was no connection until the end (REVIEW R272, emulator run 52513893785). So not where the last pings were slow.
-static const int32_t ENGINE_SLOW_PING = 2000;
+// were given up after 11 to 20 s each, and there was no connection until the end (REVIEW R272, emulator run 52513893785). So not where the line has shown that it is slow.
+//
+// What shows it is how much a connection has brought in its first seconds. The last ping says little: it waits in the same queue as all that was asked with it, and was more than 4 s
+// where a connection had brought 60 KB in two seconds, so that Telegram was patient with dead connections (private run p118). But where not even one of the last pings was short the
+// line is slow, whatever it carries.
+static const int32_t ENGINE_QUICK_LINE = 15000;
+static const int32_t ENGINE_SHORT_PING = 2500;
+
+// 1: quick, -1: slow, 0: no connection has had enough to bring yet
+int32_t ConnectionsManager::engineLine() {
+    if (engine->pings.size() > 1 && *std::min_element(engine->pings.begin(), engine->pings.end()) >= ENGINE_SHORT_PING) {
+        return -1;
+    }
+    int32_t most = 0;
+    for (int32_t speed : engine->speeds) {
+        most = std::max(most, speed);
+    }
+    for (auto &iter : engine->sessions) {
+        most = std::max(most, iter.second.speed);
+    }
+    return most == 0 ? 0 : most > ENGINE_QUICK_LINE ? 1 : -1;
+}
+
+void ConnectionsManager::engineNoteConnected(EngineSession &session) {
+    session.heardAt = session.connectedAt = getCurrentTimeMonotonicMillis();
+    if (session.speed != 0) {
+        engine->speeds.push_back(session.speed);
+        if (engine->speeds.size() > 4) {
+            engine->speeds.pop_front();
+        }
+        session.speed = 0;
+    }
+}
 
 bool ConnectionsManager::engineHurries() {
-    return connectionState != ConnectionStateConnected && engine->ping < ENGINE_SLOW_PING;
+    return connectionState != ConnectionStateConnected && engineLine() >= 0;
 }
 
 void ConnectionsManager::engineTellOnline() {
@@ -921,8 +952,8 @@ void ConnectionsManager::engineNoteSilence() {
 // there after 200 s behind the filter in Iran (private run p116): each connection of the main session brought 10 to 60 updates and some small answers within a second or two,
 // was silent then, and never brought a page of chats. Alone on a fresh connection the same 100 chats, 52 KB, came every time, within a second: 63 times, through five proxies, of
 // which four let no connection last. So where connections do not last, such requests go beside the main session: over sessions of their own, which get no updates, and each over
-// a connection that has carried nothing yet. The pages of chats over one of them, the pinned chats over the other. For that one silence is sign enough, if the line is not slow:
-// the second one was noticed 14 s after the first, and until then nobody had seen a chat (private run p117).
+// a connection that has carried nothing yet. The pages of chats over one of them, the pinned chats over the other. For that one silence is sign enough: the second one was noticed
+// 14 s after the first, and until then nobody had seen a chat (private run p117).
 //
 // Where connections last nothing changes. And if a proxy does not let another connection through beside the main one, all goes over that again, for some minutes.
 static const int32_t ENGINE_ASIDE_IN_VAIN = 3;
@@ -934,7 +965,7 @@ uint32_t ConnectionsManager::engineConnectionType(Request *request) {
         return request->connectionType;
     }
     int64_t now = getCurrentTimeMonotonicMillis();
-    bool silence = !engine->silences.empty() && now - engine->silences.back() < ENGINE_SILENCES_WITHIN && engine->ping < ENGINE_SLOW_PING;
+    bool silence = !engine->silences.empty() && now - engine->silences.back() < ENGINE_SILENCES_WITHIN;
     if ((!engine->sparing && !silence) || (engine->asideInVain >= ENGINE_ASIDE_IN_VAIN && now - engine->asideInVainAt < ENGINE_ASIDE_AGAIN)) {
         return request->connectionType;
     }
@@ -1011,7 +1042,11 @@ void ConnectionsManager::engineForgetSilences() {
     engine->carried.clear();
     engine->sparing = false;
     engine->smallPieces = false;
-    engine->ping = 0;
+    engine->pings.clear();
+    engine->speeds.clear();
+    for (auto &iter : engine->sessions) {
+        iter.second.speed = 0;
+    }
     engine->asideInVain = 0;
     engineTellOnline();
     for (auto &request : runningRequests) {
@@ -1060,8 +1095,8 @@ static const int64_t ENGINE_USED_UP_SILENT = 3000;
 
 bool ConnectionsManager::engineIsUsedUp(EngineSession &session) {
     std::deque<int64_t> &carried = engine->carried;
-    return engine->sparing && !carried.empty() && engine->ping < ENGINE_SLOW_PING && session.received >= averageOf(carried) / 2 &&
-           session.received <= *std::max_element(carried.begin(), carried.end()) * 3;
+    return engine->sparing && !carried.empty() && session.received >= averageOf(carried) / 2 && session.received <= *std::max_element(carried.begin(), carried.end()) * 3 &&
+           engineLine() > 0;
 }
 
 void ConnectionsManager::engineSpare(int64_t now) {
@@ -1091,9 +1126,10 @@ void ConnectionsManager::engineWatch(EngineSession &session, bool connected, int
     session.waitsSince = !waits ? 0 : session.waitsSince == 0 ? now : session.waitsSince;
     if (waits) {
         // As long as the engine gives an online session on a link with this ping. Longer if new connections bring next to nothing either: the server may be slow.
-        int64_t silentFor = !engine->sparing ? ENGINE_SILENT_AT_MOST : std::min(ENGINE_SILENT_AT_MOST, std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500));
+        int64_t ping = engineLine() > 0 ? std::min(currentPingTimeLive, 1500) : currentPingTimeLive;
+        int64_t silentFor = !engine->sparing ? ENGINE_SILENT_AT_MOST : std::min(ENGINE_SILENT_AT_MOST, std::max(ENGINE_SILENT_FOR, ping * 15 / 4 + 1500));
         if (engineIsUsedUp(session)) {
-            silentFor = std::min(silentFor, std::max(ENGINE_USED_UP_SILENT, (int64_t) engine->ping * 3 / 2 + 1000));
+            silentFor = ENGINE_USED_UP_SILENT;
         }
         silentFor <<= std::min(session.connectedInVain, 2);
         bool judged = engine->sparing || session.received >= ENGINE_NEXT_TO_NOTHING;
@@ -2005,7 +2041,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             if (session.aside) {
                 bool connected = (event.flags & MTConnectionStateConnected) != 0;
                 if (connected && !session.connected) {
-                    session.heardAt = getCurrentTimeMonotonicMillis();
+                    engineNoteConnected(session);
                 }
                 session.connected = connected;
             }
@@ -2013,7 +2049,7 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                 break;
             }
             if ((event.flags & MTConnectionStateConnected) != 0 && (engine->mainStateFlags == -1 || (engine->mainStateFlags & MTConnectionStateConnected) == 0)) {
-                session.heardAt = getCurrentTimeMonotonicMillis(); // connected: the server has answered. What the last connection did not bring is not counted here.
+                engineNoteConnected(session); // the server has answered. What the last connection did not bring is not counted here.
             }
             engine->mainStateFlags = event.flags;
             if (!engine->paused && networkAvailable) {
@@ -2037,13 +2073,19 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
                 // Java takes it off download times for the bandwidth estimate, as tgnet's own ping (ms).
                 auto rtt = (int32_t) lround(event.value1 * 1000);
                 currentPingTimeLive = currentPingTimeLive == 0 ? rtt : (rtt + currentPingTimeLive) / 2;
-                engine->ping = engine->ping == 0 ? rtt : (rtt + engine->ping) / 2;
+                engine->pings.push_back(rtt);
+                if (engine->pings.size() > 8) {
+                    engine->pings.pop_front();
+                }
             }
             break;
         case MTEventKindNetworkUsage:
             session.received += (int64_t) event.integer1;
             if (event.integer1 > 0) {
                 session.heardAt = getCurrentTimeMonotonicMillis();
+                if ((session.main || session.aside) && session.connectedAt != 0 && session.received >= ENGINE_NEXT_TO_NOTHING) {
+                    session.speed = std::max(session.speed, (int32_t) std::min<int64_t>(session.received * 1000 / std::max<int64_t>(session.heardAt - session.connectedAt, 500), INT32_MAX));
+                }
             }
             if (delegate != nullptr) {
                 if (event.integer2 > 0) {

@@ -191,6 +191,8 @@ private:
     void engineMakeWay(EngineSession &session, int64_t began);
     void engineTellOnline();
     bool engineHurries();
+    int32_t engineLine();
+    void engineNoteConnected(EngineSession &session);
     void engineWatch(EngineSession &session, bool connected, int64_t now);
     uint32_t engineConnectionType(Request *request);
     bool engineWaitsFor(EngineSession &session);
