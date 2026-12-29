@@ -132,7 +132,9 @@ public final class CheckPace {
             slowly = took > QUICK_MS;
             lastOnes = Math.min(LAST_ONES, lastOnes + 1);
             quickOnes = (quickOnes << 1 | (took > RATHER_QUICK_MS ? 0 : 1)) & (1 << LAST_ONES) - 1;
-            if (!slowly) {
+            // One quick answer may be luck where a slow one has lowered the pace a moment ago: then half of the last ones have to be quick. On EDGE, while another
+            // app loaded something, one of them brought eight at once back, and 13 of 100 working proxies were called dead for a while (REVIEW R250, run 52429535885).
+            if (!slowly && (now - cutAt >= TRUST_MS || 2 * Integer.bitCount(quickOnes) >= lastOnes)) {
                 linkIsQuick(now);
                 return;
             }
