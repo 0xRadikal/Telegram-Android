@@ -115,9 +115,10 @@ public final class PageSize {
     /**
      * @param bytes what the connection had carried
      * @param cut   the size of the page, if the connection has ended in the middle of it, and the client knows; else 0
+     * @param knows the client would know, whatever else was in the packet: tgnet's own connection does, the MTProto engine does not
      * @return whether this page should be asked for again, smaller
      */
-    public synchronized boolean lost(Page page, long bytes, long cut) {
+    public synchronized boolean lost(Page page, long bytes, long cut, boolean knows) {
         if (!page.path.equals(path) || bytes < NEXT_TO_NOTHING) {
             return false;
         }
@@ -134,7 +135,10 @@ public final class PageSize {
         }
         final long needs = (long) page.rows * weight;
         if (bytes >= TOLD_FROM) {
-            // Others went first. Or the server sends the page before all else over every connection, in one packet with whatever it has kept, and
+            if (knows) {
+                return false; // others went first
+            }
+            // Others went first, or the server sends the page before all else over every connection, in one packet with whatever it has kept, and
             // the engine cannot say what was on its way (REVIEW R259: a page of 100 was asked for again and again, and 63 chats were all there
             // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if a dozen did not bring it.
             final boolean never = needs > best();

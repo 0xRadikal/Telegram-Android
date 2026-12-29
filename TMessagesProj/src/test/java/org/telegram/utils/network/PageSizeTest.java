@@ -17,7 +17,7 @@ public class PageSizeTest {
     /** The connection was lost with this page on its way: is it asked for again, and how many then? */
     private static int lost(PageSize p, PageSize.Page page, long bytes, long cut) {
         p.lost(bytes);
-        return p.lost(page, bytes, cut) ? p.of(100, false, A).rows : 0;
+        return p.lost(page, bytes, cut, false) ? p.of(100, false, A).rows : 0;
     }
 
     @Test public void asTelegramDoes() {
@@ -62,6 +62,19 @@ public class PageSizeTest {
         assertEquals(0, lost(p, page, 80 * KB, 0));
         for (int i = 0; i < 7; i++) assertEquals("one has carried more: these may have had little to bring", 0, lost(p, page, 39 * KB, 0));
         assertEquals("not one of the last eight has", 39, lost(p, page, 39 * KB, 0));
+    }
+
+    /** tgnet's own connection sees from its first bytes which answer comes: if it says nothing, the page had not begun. */
+    @Test public void whoKnowsIsBelieved() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 50; i++) {
+            p.lost(39 * KB);
+            assertFalse("others went first", p.lost(page, 39 * KB, 0, true));
+        }
+        p.lost(39 * KB);
+        assertTrue("and what it says counts", p.lost(page, 39 * KB, 51 * KB, true));
+        assertEquals(38, p.of(100, false, A).rows);
     }
 
     @Test public void anOutageSaysNothing() {
@@ -166,7 +179,7 @@ public class PageSizeTest {
         PageSize.Page page = p.of(100, false, A);
         assertEquals(16, lost(p, page, 16 * KB, 0));
         assertEquals(100, p.of(100, false, B).rows);
-        assertFalse(p.lost(page, 16 * KB, 0));
+        assertFalse(p.lost(page, 16 * KB, 0, false));
         p.arrived(page);
         assertEquals(100, p.of(100, false, B).rows);
         assertEquals("back again: from the start", 100, p.of(100, false, A).rows);

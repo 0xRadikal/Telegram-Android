@@ -1,6 +1,7 @@
 package org.telegram.utils.network;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.AppGlobalConfig;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.SharedConfig;
@@ -115,7 +116,7 @@ public final class ChatPages {
             for (Waited w : new ArrayList<>(waited)) {
                 if (w.asked != session) {
                     w.drop();
-                } else if (size.lost(w.page, bytes, cut)) {
+                } else if (size.lost(w.page, bytes, cut, !AppGlobalConfig.mtprotoEngineAtStart(account))) {
                     w.again();
                 }
             }
