@@ -840,7 +840,9 @@ def in_folders(truth):
         c = sqlite3.connect(path)
         there = {x[0] - 6000000000 for x in c.execute('select did from dialogs')}
         pins = {i: [p - 6000000000 for _, p in sorted((n, p) for j, p, n in c.execute('select id, peer, pin from dialog_filter_pin_v2 where pin >= 0') if j == i)] for i in (2, 3)}   # pin < 0: a member, not pinned
-        r = {'chats': len(there), 'tabs': c.execute('select count(*) from dialog_filter where id > 1').fetchone()[0]}
+        main = [x[0] - 6000000000 for x in c.execute('select did from dialogs where pinned > 0 order by pinned desc') if 0 <= x[0] - 6000000000 < 100000]
+        r = {'chats': len(there), 'tabs': c.execute('select count(*) from dialog_filter where id > 1').fetchone()[0],
+             'main_pins': 'all, in order' if main == PINNED else str(main)}
         c.close()
         apart = set(PINNED) | {i for f in truth for i in f['pins']}
         plain = {i for i in there if 0 <= i < 100000 and i not in apart}
@@ -898,7 +900,7 @@ def scenario_folders(lc, engines, nets, seconds):
             asked = [(c.get('limit'), c.get('rows')) for c in calls if c['call'] == 'TL_messages_getDialogs' and c.get('folder') != 1]
             # A drag on a slow emulator may begin with a long press, and then it moves a pinned chat (run 52525631589): the tool's doing, and never on a real account.
             r['the_tool_moved_a_pin'] = any('updateDialogFilter' in c['call'] for c in calls)
-            d.step('folders', ok=bool(there) and x.get('gaps') == 0 and (x.get('People', {}).get('pins') == 'all, in order' or r['the_tool_moved_a_pin']) and x.get('Bots', {}).get('pins') == 'all, in order' and x.get('chats', 0) >= (900 if net in ('proxy', 'direct', 'far') else 450),
+            d.step('folders', ok=bool(there) and x.get('gaps') == 0 and (x.get('main_pins') == 'all, in order' or r['the_tool_moved_a_pin']) and (x.get('People', {}).get('pins') == 'all, in order' or r['the_tool_moved_a_pin']) and x.get('Bots', {}).get('pins') == 'all, in order' and x.get('chats', 0) >= (900 if net in ('proxy', 'direct', 'far') else 450),
                    course=course[:40], pages=len(asked), asked=asked[:60], **r)
             d.save_results()
 

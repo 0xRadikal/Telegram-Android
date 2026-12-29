@@ -94,7 +94,7 @@ for c in chats:
     c['bot'] = c['i'] == BOT or FOLDERS and c['i'] not in PINNED and rnd.random() > (.08 if c['i'] < 400 else .75)
 people, bots = [[c for c in chats if c['bot'] == b and c['i'] != BOT] for b in (False, True)]
 deep = [c for c in people if c['i'] >= 300]
-FILTERS = [{'id': 2, 'title': 'People', 'flags': 3, 'pins': [deep[k * len(deep) // 9] for k in (5, 2, 7, 1, 8, 3, 6, 4)], 'include': [bots[k * len(bots) // 22] for k in range(1, 21)]},
+FILTERS = [{'id': 2, 'title': 'People', 'flags': 3, 'pins': [deep[k * len(deep) // 9] for k in (5, 2, 7, 1)] + [chats[412]] + [deep[k * len(deep) // 9] for k in (8, 3, 6, 4)] + [chats[57]], 'include': [bots[k * len(bots) // 22] for k in range(1, 21)]},
            {'id': 3, 'title': 'Bots', 'flags': 16, 'pins': [bots[k * len(bots) // 41] for k in range(40, 0, -1)], 'include': []}] if FOLDERS else []
 
 
@@ -187,7 +187,7 @@ def answer(name, body):
     if name == 'TL_messages_getPinnedDialogs':
         rows = [c for c in chats if c['pinned']] if i32() == 0 else []
         return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(),
-                {'rows': len(rows)})
+                {'rows': len(rows), **({'later': 400} if FOLDERS else {})})             # after the folders, before their pinned chats: then those took the places of these (REVIEW R275)
     if name == 'TL_messages_getDialogFilters':
         peer = lambda c: C(0xdde8a54c) + L(c['uid']) + L(c['uid'] * 7919 % (1 << 62))
         return C(0x2ad93719) + I(0) + V(([C(0x363293ae)] if FILTERS else []) + [C(0xaa472651) + I(f['flags']) + I(f['id']) + C(0x751f3146) + S(f['title']) + V([])
@@ -205,7 +205,7 @@ def answer(name, body):
         rows = [chats[u - 6000000000] for u in uids if 0 <= u - 6000000000 < CHATS]
         if name == 'TL_users_getUsers':
             return V([a_user(c) for c in rows]), {'rows': len(rows)}
-        return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(), {'rows': len(rows)})
+        return (C(0xa749f3e5) + I(0) + V([dialog(c) for c in rows]) + V([message(c) for c in rows]) + V([]) + V([a_user(c) for c in rows]) + state(), {'rows': len(rows), **({'later': 1500} if FOLDERS and n > 1 else {})})
     if name == 'TL_upload_getFile':      # an avatar, 8 KB
         return C(0x096a18d5) + C(0x7efe0e) + I(START) + S(JPEG + random.randbytes(8192 - len(JPEG))), None
     if name == 'TL_updates_getState':
