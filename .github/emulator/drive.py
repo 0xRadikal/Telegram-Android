@@ -1135,11 +1135,13 @@ def first_list_proxy_row(nodes):
     top = next((n['b'][3] for n in nodes if 'to the fastest' in (n['text'] or '')), None)
     if top is None:
         return None
-    for n in nodes:
-        t = (n['text'] or '').strip()
-        if ADDR_RX.match(t) and n['b'][1] > top:
-            return n
-    return None
+    # Once the page is scrolled its tabs stay at the top, and the rows go under them: a finger on such a row lands on the tabs (runs lab859, lab885: no menu).
+    bar = tab_node(nodes, 'New List') or tab_node(nodes, 'My Proxies')
+    under = [n for n in nodes if ADDR_RX.match((n['text'] or '').strip()) and n['b'][1] > top]
+    free = [n for n in under if not bar or n['b'][1] >= bar['b'][3]]
+    if free != under:
+        log('rows under the tabs, which end at', bar['b'][3], ':', [(n['text'], n['b'][1]) for n in under if n not in free][:4])
+    return free[0] if free else None
 
 
 def scenario_menu(state, lc):
@@ -1179,6 +1181,7 @@ def scenario_menu(state, lc):
                 break
     r['h7_row'] = row['text'] if row else None
     if row is not None:
+        r['h7_row_at'] = row['b'][1]
         long_press(row)
         screenshot('32-proxy-menu')
         t = texts_now()

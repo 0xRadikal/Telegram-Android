@@ -229,6 +229,8 @@ def answer(name, body):
         return C(0x5d75a138) + I(int(time.time())) + I(1), None
     if name == 'TL_contacts_getContacts':
         return C(0xeae87e42) + V([]) + I(0) + V([]), None
+    if name == 'TL_help_getNearestDc':   # the app asks for it over Telegram's own connection while the proxy in use is checked (REVIEW R264)
+        return C(0x8e1a1775) + S('DE') + I(2) + I(2), None
     if name in ('TL_account.updateStatus', 'TL_account.registerDevice', 'TL_messages_readHistory'):
         return TRUE, None
     if name in ('TL_messages_requestMainWebView', 'TL_messages_requestWebView', 'TL_messages_requestAppWebView'):
