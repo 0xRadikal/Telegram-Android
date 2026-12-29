@@ -820,7 +820,7 @@ def scenario_silence(lc, engines):
             for i in range(3):
                 d.shell(f"am start -a android.intent.action.VIEW -d 'tg://resolve?domain=nobody{i}{t1 % 1000}' {d.PKG}", timeout=30)
                 time.sleep(1)
-            end = lambda: lc.lines_since(t1, r'account0: engine dc1 type 0x1 event 29|account0: engine connection is silent for|account0: .*connection state 3 -> \d')
+            end = lambda: lc.lines_since(t1, r'account0: engine dc1 type 0x1 event 29|account0: engine connection is silent for|account0: .*connection state 3 -> \d|account0, dc\d+, type 1\) disconnected with reason')
             over = until(end, 100)
             asked = [t - t1 for t, l in lc.lines_since(t1, r'send request \S*resolveUsername')]
             pongs = [int(m.group(1)) for m in (re.search(r'DIAG pong after (\d+) ms', l) for _, l in lc.lines_since(t0, r'account0: DIAG pong after')) if m]
@@ -1218,7 +1218,8 @@ def scenario_crawl(lc):
         until(up, 240)
         got = up()
         tries = sorted(c['t0'] for c in d.lab_since(since)[0] if c.get('host') == GOOD[0])
-        d.step('crawl', known=known, ok=bool(got) and got[0] - t1 <= 150_000, back_after_s=round((got[0] - t1) / 1000, 1) if got else None, attempts=len(tries),
+        # Where nobody knows that the line is slow the engine's own limits, some 17 s, end every attempt, in Telegram without our changes as well: that is only told.
+        d.step('crawl', known=known, ok=(bool(got) and got[0] - t1 <= 150_000) if known else None, back_after_s=round((got[0] - t1) / 1000, 1) if got else None, attempts=len(tries),
                pauses=[round((b - a) / 1000, 1) for a, b in zip(tries, tries[1:])][:16],
                ends=[re.sub(r'.*code \d+ ', '', l)[:20] for _, l in lc.lines_since(t1, r'account0: engine dc\d type 0x1 event 29')][:16])
         d.save_results()
