@@ -117,6 +117,7 @@ public final class ProxyRowMenu {
                 .addIf(!current, R.drawable.msg_link, getString(R.string.ConnectingConnectProxy), connect)
                 // Round 13: this proxy alone, checked again now; the answer comes in a bulletin.
                 .add(R.drawable.msg_speed, getString(R.string.ProxyListCheckNow), () -> checkNow(fragment, info, name))
+                .addIf(ProxyReport.isThere(), R.drawable.msg_log, "Copy report (test build)", () -> ProxyReport.copy(fragment, info))
                 .addIf(onSelect != null, R.drawable.msg_select, getString(R.string.Select), onSelect)
                 .addGap()
                 // Round 13: kept in My Proxies too, so it stays when its list drops it.
