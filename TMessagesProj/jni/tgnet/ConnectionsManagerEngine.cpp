@@ -933,12 +933,15 @@ uint32_t ConnectionsManager::engineConnectionType(Request *request) {
     return ConnectionTypeGeneric | (((request->requestFlags & RequestFlagNotHeldBack) != 0 ? 1u : 2u) << 16);
 }
 
-// Before something is asked beside the main session: over a connection that nothing has been asked over, unless others wait for their answers there.
-void ConnectionsManager::engineFreshConnection(EngineSession &session) {
-    bool waits = std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
+bool ConnectionsManager::engineWaitsFor(EngineSession &session) {
+    return std::any_of(runningRequests.begin(), runningRequests.end(), [&session](const std::unique_ptr<Request> &request) {
         return request->engineRequestId != 0 && request->engineSession == session.handle && !request->cancelled;
     });
-    if (session.used && session.connected && !waits && !session.paused && engine->heldSession != session.handle) {
+}
+
+// Before something is asked beside the main session: over a connection that nothing has been asked over, unless others wait for their answers there.
+void ConnectionsManager::engineFreshConnection(EngineSession &session) {
+    if (session.used && session.connected && !engineWaitsFor(session) && !session.paused && engine->heldSession != session.handle) {
         mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 1);
         mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 0);
         session.connected = false;
@@ -969,10 +972,10 @@ void ConnectionsManager::engineSortRequests() {
     }
 }
 
-// A connection beside the main one has ended and had brought next to nothing, though the main one has heard from the server a moment ago.
+// A connection beside the main one has ended and had brought next to nothing of what waits, though the main one has heard from the server a moment ago.
 void ConnectionsManager::engineNoteAsideInVain(EngineSession &session) {
     int64_t now = getCurrentTimeMonotonicMillis();
-    if (session.received >= ENGINE_NEXT_TO_NOTHING || now - engine->lastSignOfLife > 10000) {
+    if (session.received >= ENGINE_NEXT_TO_NOTHING || now - engine->lastSignOfLife > 10000 || !engineWaitsFor(session)) {
         return;
     }
     if (engine->asideInVain >= ENGINE_ASIDE_IN_VAIN) {
