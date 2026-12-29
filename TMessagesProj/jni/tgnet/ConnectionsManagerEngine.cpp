@@ -854,10 +854,11 @@ bool ConnectionsManager::engineRefusePiece(Request *request) {
 // minute, and keeps the receipts for the first packet of the next connection. Then the main session is asked from here when it has heard nothing for
 // 19 s, as tgnet does it. And while requests wait, a silence is noticed from here, sooner than the engine would (7 s), and it connects anew.
 //
-// Before that, the first two silences are the engine's to notice. How long it waits grows with the ping, and there is no end to it. Right after a login, while
-// 300 proxies were being checked, it waited 44 and then 47 s for connections that were dead (private run p66), and on a line of 12 KB/s a ping took up to 49 s
-// in such a minute (p73). tgnet never waits longer than 16 s while requests wait (Connection::currentTimeout), so no longer than that is waited here. And not
-// shorter: connections that were alive said nothing for 10 s on GPRS, and for 13 s on that line.
+// Before that, the first two silences are the engine's to notice, and it waits the longer the longer its pings took: 4 s after pings of 0.3 s, 14 s after pings of
+// 12.5 s (emulator run 52456573139), and 44 and 47 s right after a login, while 300 proxies were being checked (private run p66). On a line of 12 KB/s a ping took
+// up to 49 s in such a minute (p73). tgnet gives its main connection 16 s at most while requests wait (Connection::currentTimeout), and one that has brought a good
+// deal and then nothing gets no more here either. Not less: connections that were alive said nothing for 10 s on GPRS, and for 13 s on that line. One that has
+// brought nothing yet is left to the engine: on GPRS the questions of a start alone need ten seconds to get out.
 static const int64_t ENGINE_SILENCES_WITHIN = 180000;
 static const size_t ENGINE_SILENCES = 2;
 static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
@@ -929,7 +930,8 @@ void ConnectionsManager::engineSpare(int64_t now) {
         // As long as the engine gives an online session on a link with this ping. Longer if new connections bring next to nothing either: the server may be slow.
         int64_t silentFor = !engine->sparing ? ENGINE_SILENT_AT_MOST : std::min(ENGINE_SILENT_AT_MOST, std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500));
         silentFor <<= std::min(session.connectedInVain, 2);
-        if (now - std::max(session.heardAt, session.waitsSince) >= silentFor) {
+        bool judged = engine->sparing || session.received >= ENGINE_NEXT_TO_NOTHING;
+        if (judged && now - std::max(session.heardAt, session.waitsSince) >= silentFor) {
             if (LOGS_ENABLED) DEBUG_D("account%d: engine connection is silent for %" PRId64 " ms, and requests wait: a new one", instanceNum, now - std::max(session.heardAt, session.waitsSince));
             session.heardAt = now;
             session.connectedInVain = session.received < ENGINE_NEXT_TO_NOTHING ? session.connectedInVain + 1 : 0;
