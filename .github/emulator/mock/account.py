@@ -16,6 +16,7 @@ silence (the answers come later and later, up to ten or twenty seconds, then the
 folders (a login with folders and pins from far below: do the tabs, the pins and all chats come? MOCK_FOLDERS=1).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
+import contextlib
 import http.server
 import json
 import os
@@ -1151,19 +1152,23 @@ def scenario_firstlist(lc, engines):
 
 def scenario_recovers(lc, engines):
     """The proxy in use says nothing for a while, as when a filter or a congested line lets nothing through, and then works again. The phone notices no change of its network. Auto-switch
-    is off. How long after that is Telegram connected again? (Private run p109: the pauses between the engine's attempts grew to 48 s.)"""
+    is off. How long after that is Telegram connected again? In the middle of its work, and `new`: the first time, right after a login, when it has no temporary key yet (private
+    run p109, REVIEW R265: the pauses between the key exchanges grew to 48 s, three minutes in all)."""
     good, silent = CASES['proxy'][1], CASES['silent'][1]
-    for e in engines:
-        for quiet in [int(x) for x in os.environ.get('CASES', '').split(',') if x.isdigit()] or [15, 45, 120, 240]:
-            name = f'recovers-{quiet}-{e}'
-            d.netlab('/profile', good)
+    times = [int(x) for x in os.environ.get('CASES', '').split(',') if x.isdigit()] or [45, 120]
+    for e, new, quiet in [(e, n, q) for e in engines for n in (True, False) for q in times]:
+        with contextlib.nullcontext():
+            name = f'recovers-{"new-" if new else ""}{quiet}-{e}'
+            d.netlab('/profile', silent if new else good)
             d.netlab('/kill', {})
             fresh(e, GOOD, name)
             t0 = d.device_ms()
-            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
-            until(lambda: lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'), 60)
-            time.sleep(8)
             since = d.netlab('/log?since=0')['next'] - 1
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            if not new:
+                until(lambda: lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'), 60)
+                time.sleep(8)
+                since = d.netlab('/log?since=0')['next'] - 1
             d.netlab('/profile', silent)
             d.netlab('/kill', {})
             t1 = d.device_ms()
@@ -1176,7 +1181,7 @@ def scenario_recovers(lc, engines):
             tries = sorted(round((c['t0'] - t1) / 1000 + (0), 1) for c in d.lab_since(since)[0] if c.get('host') == GOOD[0])
             # the lab's clock and the device's are not the same: only the distances between the attempts say something
             gaps = [round(b - a, 1) for a, b in zip(tries, tries[1:])]
-            d.step('recovers', engine=e, quiet_s=quiet, ok=bool(got) and got[0] - t2 <= 15_000, back_after_s=round((got[0] - t2) / 1000, 1) if got else None, attempts=len(tries), longest_pause_s=max(gaps or [0]), pauses=gaps[-12:])
+            d.step('recovers', engine=e, new=new, quiet_s=quiet, ok=bool(got) and got[0] - t2 <= 15_000, back_after_s=round((got[0] - t2) / 1000, 1) if got else None, attempts=len(tries), longest_pause_s=max(gaps or [0]), pauses=gaps[-12:])
             d.save_results()
 
 
