@@ -107,6 +107,32 @@ public class CheckPaceTest {
         assertEquals(5, p.limit());
     }
 
+    @Test public void afterSlowAnswersOneQuickOneMayBeLuck() { // REVIEW R250, emulator run 52429535885: EDGE, and another app that loads something
+        CheckPace p = new CheckPace(8);
+        for (int i = 0; i < 4; i++) p.finished(i, 3_500 + i, true, PLAIN, NEW);
+        p.finished(5, 6_005, true, PLAIN, NEW);
+        assertEquals("a slow one halves the pace", 4, p.limit());
+        p.finished(7_000, 8_000, true, PLAIN, NEW);
+        assertEquals("one quick one among six", 4, p.limit());
+        assertFalse(p.isQuick(8_000));
+        for (int i = 1; i < 4; i++) p.finished(7_000 + i, 8_000 + i, true, PLAIN, NEW);
+        assertFalse("four of nine: the first is forgotten, four of eight are half", p.limit() == 4 && !p.isQuick(8_003));
+        assertEquals(8, p.limit());
+        CheckPace q = new CheckPace(8);
+        for (int i = 0; i < 5; i++) q.finished(i, 6_000 + i, true, PLAIN, NEW);
+        assertTrue(q.limit() < 8);
+        final long end = 6_000 + CheckPace.TRUST_MS;
+        q.finished(end - 1_001, end - 1, true, PLAIN, NEW);
+        assertFalse("not until three minutes after the slow one", q.isQuick(end - 1));
+        q.finished(end - 1_000, end, true, PLAIN, NEW);
+        assertTrue("then it is another time", q.isQuick(end));
+        CheckPace d = new CheckPace(8);
+        silentRound(d, 0);
+        assertTrue(d.limit() < 8);
+        d.finished(10_000, 11_000, true, PLAIN, NEW);
+        assertEquals("silence is no slowness: one quick one is enough", 8, d.limit());
+    }
+
     @Test public void aQuickAnswerProvesTheLinkForThreeMinutes() {
         CheckPace p = new CheckPace(8);
         p.finished(0, 6_000, true, PLAIN, NEW);
