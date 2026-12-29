@@ -334,6 +334,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
             if (secure) {
                 scheduleSave();
             }
+            if (host.equals(usedHost) && usedAddress.isEmpty() && known > 0) {
+                // tgnet has nothing but the phone's DNS, which may lie; whether the proxy answers there it finds out as quickly as a check does (REVIEW R262)
+                goTo(host, addressNow(host), true);
+            }
         }
         if (secure && ips != SecureServers.NOT_ASKED) {
             if (ips != null) {
@@ -451,7 +455,7 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
         void onAnswer(String ip, long time) {
             if (time >= 0) {
                 noteWorked(host, ip, network); // also when the check is over: the next one begins with it
-                goTo(host, ip);
+                goTo(host, ip, false);
             }
             if (over) {
                 return;
@@ -690,10 +694,10 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     }
 
     /** The proxy has answered at this address, whoever asked: if it is the one in use, and tgnet does not get through to it, it goes there. */
-    private void goTo(String host, String ip) {
+    private void goTo(String host, String ip, boolean first) {
         final boolean lasts = switching && SystemClock.elapsedRealtime() - chosenAt < SWITCH_MS;
         if (host.equals(usedHost) && !ip.equals(usedAddress) && (lasts || !connected())) {
-            FileLog.d("proxy names: tgnet goes to another address of " + tag(host));
+            FileLog.d("proxy names: tgnet goes to " + (first ? "the first" : "another") + " address of " + tag(host));
             usedAddress = ip;
             ConnectionsManager.setProxyHostAddress(host, ip);
         }
@@ -702,6 +706,12 @@ public final class ProxyHosts implements NotificationCenter.NotificationCenterDe
     /** The user is back in the app. */
     public void onAppResumed() {
         AndroidUtilities.runOnUIThread(this::lookAnew);
+    }
+
+    private String addressNow(String host) {
+        synchronized (book) {
+            return book.order(host, network(), now()).get(0);
+        }
     }
 
     /** For the debug log: no name, no address. */
