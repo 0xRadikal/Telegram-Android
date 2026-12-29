@@ -708,7 +708,7 @@ def in_folders(truth):
     try:
         c = sqlite3.connect(path)
         there = {x[0] - 6000000000 for x in c.execute('select did from dialogs')}
-        pins = {i: [p - 6000000000 for _, p in sorted((n, p) for j, p, n in c.execute('select id, peer, pin from dialog_filter_pin_v2') if j == i)] for i in (2, 3)}
+        pins = {i: [p - 6000000000 for _, p in sorted((n, p) for j, p, n in c.execute('select id, peer, pin from dialog_filter_pin_v2 where pin >= 0') if j == i)] for i in (2, 3)}   # pin < 0: a member, not pinned
         r = {'chats': len(there), 'tabs': c.execute('select count(*) from dialog_filter where id > 1').fetchone()[0]}
         c.close()
         apart = set(PINNED) | {i for f in truth for i in f['pins']}
@@ -875,7 +875,8 @@ def what_is_kept(tag):
 
 def scenario_update(lc, engines, seconds):
     """This version over the one the user has. There the list of chats had come only in part, or not at all, and connections carry 16 KB; or
-    (reset, on an ordinary network) that version had thrown all but the first page away after a long absence, and never fetched the others.
+    (reset, on an ordinary network) that version had thrown all but the first page away after a long absence, and never fetched the others, or
+    (short, REVIEW R257) it had taken its list for complete at the first chat that shows an old message, and stored that.
     Do the account, the lists, the proxy in use and the chats stay, and do the other chats come now? Telegram goes on by itself with a list
     whose end is on the screen, or whose last page came in this start (DialogsActivity.checkListLoad); a longer one has to be scrolled."""
     import glob
@@ -894,7 +895,7 @@ def scenario_update(lc, engines, seconds):
             d.adb('uninstall', d.PKG, timeout=120)
             i = d.adb('install', '-r', '-g', old[0], timeout=300)
             r['old_installed'] = 'Success' in (i.stdout + i.stderr).decode('utf-8', 'replace')
-            cut = {**CASES['proxy' if case == 'reset' else 'cut16k'][1], 'default': out}
+            cut = {**CASES['proxy' if case in ('reset', 'short') else 'cut16k'][1], 'default': out}
             d.netlab('/profile', {**CASES['edge'][1], 'default': out} if case == 'part' else cut)
             d.netlab('/kill', {})
             fresh(e, GOOD, name)
@@ -906,6 +907,11 @@ def scenario_update(lc, engines, seconds):
                 if case == 'part' and sum(got) > 0 or case == 'reset' and sum(got) >= 400:
                     break
                 time.sleep(0.7)
+            if case == 'short':
+                for _ in range(60):
+                    d.shell('input swipe %d %d %d %d 120' % (d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.8), d.SCREEN[0] // 2, int(d.SCREEN[1] * 0.2)))
+                    time.sleep(0.6)
+                r['had_all'] = stored()
             if case == 'reset':
                 time.sleep(3)
                 r['had_all'] = stored()
