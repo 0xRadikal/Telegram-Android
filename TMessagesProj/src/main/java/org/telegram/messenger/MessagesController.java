@@ -11093,7 +11093,8 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             }
 
-            getMessagesStorage().resetDialogs(resetDialogsAll, messagesCount, seq, newPts, date, qts, new_dialogs_dict, new_dialogMessage, lastMessage, dialogsCount);
+            final TLRPC.Message next = whereNextPageBegins(resetDialogsAll, dialogsCount);
+            getMessagesStorage().resetDialogs(resetDialogsAll, messagesCount, seq, newPts, date, qts, new_dialogs_dict, new_dialogMessage, next != null ? next : lastMessage, dialogsCount);
             resetDialogsPinned = null;
             resetDialogsAll = null;
         }
@@ -11405,6 +11406,34 @@ public class MessagesController extends BaseController implements NotificationCe
     private int DIALOGS_LOAD_TYPE_UNKNOWN = 3;
     public static final int DIALOGS_LOAD_TYPE_FILTER_CACHE = 4;
 
+    /**
+     * Where the next page of the list begins: after the latest message of the page's last chats. It used to begin after the oldest message of the page. But some chats show a message that is
+     * much older than their place in the server's list (groups and channels, 21 of the first 400 in one account), and the server goes on from the message's date: all chats in between were never
+     * asked for. A login into that account, with 4,435 chats, stopped at 470 of them. The very last chat may be such a one, too. So a few are looked at, and those come again.
+     * @param count so many chats of the list are the page's, from the first on
+     */
+    private static TLRPC.Message whereNextPageBegins(TLRPC.messages_Dialogs page, int count) {
+        TLRPC.Message latest = null;
+        for (int a = count - 1, left = Math.max(Math.min(3, (count + 1) / 2), count / 20); a >= 0 && left > 0; a--) {
+            final TLRPC.Dialog dialog = page.dialogs.get(a);
+            if (!(dialog instanceof TLRPC.TL_dialog)) {
+                continue; // the row of the archive
+            }
+            final long dialogId = DialogObject.getPeerDialogId(dialog.peer);
+            for (int b = 0; b < page.messages.size(); b++) {
+                final TLRPC.Message message = page.messages.get(b);
+                if (message.id == dialog.top_message && message.date != 0 && DialogObject.getPeerDialogId(message.peer_id) == dialogId) {
+                    left--;
+                    if (latest == null || message.date > latest.date) {
+                        latest = message;
+                    }
+                    break;
+                }
+            }
+        }
+        return latest;
+    }
+
     public void processLoadedDialogs(final TLRPC.messages_Dialogs dialogsRes, ArrayList<TLRPC.EncryptedChat> encChats, ArrayList<TLRPC.UserFull> fullUsers, int folderId, int offset, int count, int loadType, boolean resetEnd, boolean migrate, boolean fromCache) {
         Utilities.stageQueue.postRunnable(() -> {
             if (!firstGettingTask) {
@@ -11511,7 +11540,12 @@ public class MessagesController extends BaseController implements NotificationCe
                 arrayList.add(messageObject);
                 new_dialogMessage.put(did, arrayList);
             }
+            final TLRPC.Message oldestMessage = lastMessage;
             if (!fromCache && !migrate && dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId] != -1 && loadType == 0) {
+                final TLRPC.Message next = whereNextPageBegins(dialogsRes, dialogsRes.dialogs.size());
+                if (next != null) {
+                    lastMessage = next;
+                }
                 int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(folderId);
                 int dialogsLoadOffsetId;
                 int dialogsLoadOffsetDate = 0;
@@ -11673,7 +11707,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 AndroidUtilities.runOnUIThread(() -> checkChatInviter(chat.id, true));
             }
 
-            TLRPC.Message lastMessageFinal = lastMessage;
+            TLRPC.Message lastMessageFinal = oldestMessage;
             AndroidUtilities.runOnUIThread(() -> {
                 if (loadType == DIALOGS_LOAD_TYPE_FILTER_CACHE) {
                     filterCachePreloaded = true;
