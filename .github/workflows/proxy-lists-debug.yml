@@ -11,7 +11,7 @@ name: proxy-lists debug build
 
 on:
   push:
-    branches: [ci-baseline, proxy-lists]
+    branches: [ci-baseline, proxy-lists, proxy-lists-r23, proxy-lists-r23b]
   workflow_dispatch:
     inputs:
       abis:
