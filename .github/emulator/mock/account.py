@@ -131,8 +131,8 @@ def title():
 
 def silences(conns):
     """How long the app kept each connection after the lab had cut it, in seconds, in the order of the cuts; None: until the end of the case."""
-    cut = sorted((c['t0'] + c['cut_ms'], c) for c in conns if c.get('cut_ms') is not None and (c.get('down') or 0) >= 8000)
-    return [round((c['client_end_ms'] - c['cut_ms']) / 1000, 1) if c.get('client_end_ms') is not None else None for _, c in cut][:60]
+    cut = sorted((c for c in conns if c.get('cut_ms') is not None and (c.get('down') or 0) >= 8000), key=lambda c: c['t0'] + c['cut_ms'])
+    return [round((c['client_end_ms'] - c['cut_ms']) / 1000, 1) if c.get('client_end_ms') is not None else None for c in cut][:60]
 
 
 def chats_case(lc, net, engine, seconds):

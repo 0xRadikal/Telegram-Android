@@ -444,10 +444,13 @@ class Lab:
             if 'left' not in state: return True
             state['left'] -= 1 if upward else max(1, -(-len(data) // 2800))
             return state['left'] >= 0
+        # What the client acknowledges is what has reached it. On a slow line that is not yet what the server has sent: counted when read, a connection ended after 10 KB of
+        # the 100 that it had room for (private runs p74 to p76, p81).
+        on_arrival = link is not None and not upward and 'left' in state
         async def read_ahead():
             try:
                 while True:
-                    data = await reader.read(16384); passed = count(data) if data else True
+                    data = await reader.read(16384); passed = count(data) if data and not on_arrival else True
                     await ahead.put((data, time.monotonic(), passed, None))
                     if not data: return
             except (ConnectionError, OSError) as e: await ahead.put((b'', time.monotonic(), True, e))
@@ -531,6 +534,14 @@ class Lab:
                         await writer.drain()
                         rec[key] += len(data[i:i + step])
                         await asyncio.sleep(every)
+                    continue
+                if on_arrival:
+                    for i in range(0, len(data), 2800):
+                        if state['stalled']:
+                            break
+                        await link.send(writer, data[i:i + 2800], rec, key)
+                        if not count(data[i:i + 2800]) and not state['stalled']:
+                            rec['cut_ms'] = now_ms() - rec['t0']; state['stalled'] = True; rec['end'] = 'count'
                     continue
                 if link is not None:
                     await link.send(writer, data, rec, key)
