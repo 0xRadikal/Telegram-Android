@@ -1169,7 +1169,8 @@ def scenario_autotest(lc, engines):
         for f, n in (('list.txt', 'One'), ('list2.txt', 'Two'), ('list3.txt', 'Three')):
             r['added_' + n] = add_by_link('tg://proxy?list=' + urllib.parse.quote(base + f, safe='') + '&name=' + n, f'{name}-sheet-{n}')
             time.sleep(6)
-        t1 = d.device_ms()
+        r['screen'] = open_proxies()
+        d.tap_tab_scrolling('Three')
         time.sleep(15)
         state = d.dump_state(d.read_prefs()[1], name)
         tags = {}
@@ -1183,7 +1184,7 @@ def scenario_autotest(lc, engines):
         x = texts()
         r['off_screen'] = [v for v in x if re.search(r'Auto-test|^Off$|Not tested|^\d+ proxies|fastest|Unavailable|Checking', v)][:9]
         d.screenshot(name + '-1-off')
-        t2 = d.device_ms()                                                              # the last one added is the one that is open
+        t2 = d.device_ms()
         d.page_to_top()
         r['tapped_fastest'] = d.tap_label('Connect to the fastest', attempts=3) is not None
         until(lambda: asked(t2).get('Three', 0) >= len(tags.get('Three', [1])), 40)
@@ -1201,7 +1202,7 @@ def scenario_autotest(lc, engines):
             return t if ok and d.tap_label(what, attempts=3, exact=True) is not None else None
         t3 = choose('Open list', name + '-3-menu')
         time.sleep(6)
-        d.tap_tab('Two')
+        d.tap_tab_scrolling('Two')
         until(lambda: asked(t3 or t2).get('Two', 0) >= len(tags.get('Two', [1])), 40)
         time.sleep(8)
         r['open_list_asked'] = asked(t3 or t2)
