@@ -564,11 +564,10 @@ public class ProxyListPage extends FrameLayout {
         }
     }
 
-    /** Not those that answer a question or two and fall silent (REVIEW R263): their rows say Unstable. */
     private int countOnline() {
         int online = 0;
         for (SharedConfig.ProxyInfo info : members) {
-            if (info.available && !ProxyCheckScheduler.getInstance().isWeak(info)) {
+            if (info.available) {
                 online++;
             }
         }
@@ -625,7 +624,7 @@ public class ProxyListPage extends FrameLayout {
         }
         final List<SharedConfig.ProxyInfo> working = new ArrayList<>();
         for (SharedConfig.ProxyInfo info : ProxyListsController.members(l.id)) {
-            if (info.available && !ProxyCheckScheduler.getInstance().isWeak(info)) {
+            if (info.available) {
                 working.add(info);
             }
         }

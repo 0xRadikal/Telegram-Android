@@ -161,10 +161,13 @@ public final class ProxyRowMenu {
             if (fragment.getParentActivity() == null || fragment.getFragmentView() == null) {
                 return;
             }
+            final long briefly = ms != null && ms == -1 ? ProxyCheckScheduler.getInstance().answeredBriefly(info) : 0;
             if (ms != null && ms != -1 && ProxyCheckScheduler.getInstance().breaksOff(info)) {
                 BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedUnstable, title, ms)).setDuration(Bulletin.DURATION_LONG).show();
             } else if (ms != null && ms != -1) { // as the scheduler counts it: -1 is no answer, anything else a ping (0 too)
                 BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, sentence(R.string.ProxyListCheckedOk, title, ms)).show();
+            } else if (briefly > 0) { // it is Unavailable all the same: nothing gets through (REVIEW R263)
+                BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedUnstable, title, briefly)).setDuration(Bulletin.DURATION_LONG).show();
             } else if (ProxyHosts.getInstance().isUnknown(info.settings)) { // nobody was asked: no DNS has its address (REVIEW R262)
                 BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedNoAddress, title)).setDuration(Bulletin.DURATION_LONG).show();
             } else {

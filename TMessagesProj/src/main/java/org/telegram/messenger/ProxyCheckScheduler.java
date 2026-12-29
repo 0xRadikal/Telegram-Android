@@ -664,7 +664,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
                 connected = info; // it works, whatever becomes of its check
                 continue;
             }
-            final int itsDoubt = standing > 0 ? 2 + standing : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse ? bestStanding() : standing; // the one in use has its 10 s
+            final int itsDoubt = standing > 0 ? 3 : info.checking && !(inUse && inUseAnswered) ? 2 : !inUse && isDoubted(info) ? 1 : inUse ? bestStanding() : standing; // the one in use has its 10 s
             if ((best == null || itsDoubt < bestDoubt || itsDoubt == bestDoubt && info.ping < best.ping) && !hasFailedOnce(info)) {
                 best = info;
                 bestDoubt = itsDoubt;
@@ -681,10 +681,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private final Map<String, Long> dropping = new HashMap<>();
     /** What the long checks have shown on this kind of network (REVIEW R250), and when: the connection breaks off, or it lasts. */
     private final Map<String, Long> breaking = new HashMap<>(), lasting = new HashMap<>();
-    /** Those that answer, and whose connection does not even get through a plain check (REVIEW R263). */
-    private final Map<String, Long> weak = new HashMap<>();
-    /** Those of them that wait for their second try: the first answer's time, and when that was. */
-    private final Map<String, long[]> answeredABit = new HashMap<>();
+    /** Those that answered, and fell silent before the check was through: when, and how long the first answer took (REVIEW R263). */
+    private final Map<String, long[]> brief = new HashMap<>();
     /** What has been answered over Telegram's own connection: when, and how long it took (REVIEW R264). */
     private final Map<String, long[]> answeredOver = new HashMap<>();
     private long inUseSince = NEVER; // the proxy, as far as is known
@@ -722,7 +720,6 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             droppingOn = network;
             dropping.clear();
             breaking.clear();
-            weak.clear();
             lasting.clear();
             unbroken.clear();
             mostBeforeBreaking = 0;
@@ -771,13 +768,12 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             final String id = ProxyListsStore.identity(info.settings);
             dropping.remove(id);
             breaking.remove(id);
-            weak.remove(id);
         }
     }
 
     /** It answers, but its connection does not last: Telegram's own kept dropping lately, or a long check's broke off. */
     public boolean isDropping(SharedConfig.ProxyInfo info) {
-        return isKnown(dropping, info, DROPPING_MS) || isKnown(breaking, info, DROPPING_MS) || isWeak(info);
+        return isKnown(dropping, info, DROPPING_MS) || isKnown(breaking, info, DROPPING_MS);
     }
 
     /**
@@ -786,21 +782,16 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
      * with that the sixteenth in speed was "the fastest" (REVIEW R255).
      */
     public int standing(SharedConfig.ProxyInfo info) {
-        return isWeak(info) ? 2 : isDropping(info) ? 1 : lasts(info) ? bestStanding() : 0;
+        return isDropping(info) ? 1 : lasts(info) ? bestStanding() : 0;
     }
 
     private int bestStanding() {
         return theyBreakOffHere && SystemClock.elapsedRealtime() - brokeOffAt < DROPPING_MS ? -1 : 0;
     }
 
-    /** Its connection does not last, says a long check (REVIEW R250), or even a plain one: not what became of Telegram's own. */
+    /** Its connection does not last, says a long check (REVIEW R250): not what became of Telegram's own. */
     public boolean breaksOff(SharedConfig.ProxyInfo info) {
-        return isKnown(breaking, info, DROPPING_MS) || isWeak(info);
-    }
-
-    /** It answers, and falls silent after a few answers, each time: the last choice, and not one of those that are "online" (REVIEW R263). */
-    public boolean isWeak(SharedConfig.ProxyInfo info) {
-        return isKnown(weak, info, DROPPING_MS);
+        return isKnown(breaking, info, DROPPING_MS);
     }
 
     /** A long check has shown lately that its connection lasts. */
@@ -1559,12 +1550,9 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         final CheckQueue.Priority priority = queue.runningPriority(id), others = othersAsked.remove(id);
         final boolean secondTry = secondTries.remove(id);
         final boolean longCheck = longChecks.remove(id), breaks = CheckAnswer.breaks(answer);
-        final long weakPing = priority == CheckQueue.Priority.FAILOVER || answer >= 0 || breaks ? -1 : weakPing(id, answer, secondTry); // failover has no use for it
-        final long time = weakPing != -1 ? weakPing : breaks || answer >= 0 ? CheckAnswer.ping(answer) : -1;
-        if (time != -1 && weakPing == -1) {
-            weak.remove(id);
-        }
-        if (longCheck && time != -1 && weakPing == -1) {
+        final long time = breaks || answer >= 0 ? CheckAnswer.ping(answer) : -1;
+        noteBriefAnswer(id, answer, time != -1);
+        if (longCheck && time != -1) {
             noteLongCheck(id, answer);
         }
         final long[] ran = runningSince.remove(id);
@@ -1726,29 +1714,23 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     }
 
     /**
-     * A check has failed, though not without an answer: one to four came, now or at the first try a moment ago (REVIEW R263). That may
-     * happen to any proxy once, so it has its second try as others do. If that is no better, it is a weak one, and not one that does not answer.
-     * @return its ping, if that is the verdict; -1: it is not, or not yet
+     * A check has failed, though not without an answer (REVIEW R263): one to four came, now or at the first try a moment ago, and then the connection
+     * was silent. Telegram gets nothing through such a proxy (none of 34 answers in three minutes, behind the filter in Iran), so it is Unavailable;
+     * but whoever asks with Check Now is not told that it does not answer.
      */
-    private long weakPing(String id, long answer, boolean secondTry) {
-        final long now = SystemClock.elapsedRealtime();
-        final long[] before = answeredABit.remove(id);
-        final Long known = weak.get(id);
-        final boolean again = secondTry && before != null && now - before[1] < WATCHDOG_MS;
-        if (!CheckAnswer.isWeak(answer) && !again) {
-            return -1;
+    private void noteBriefAnswer(String id, long answer, boolean ok) {
+        final long[] before = brief.get(id);
+        if (CheckAnswer.isWeak(answer)) {
+            brief.put(id, new long[]{SystemClock.elapsedRealtime(), CheckAnswer.ping(answer)});
+        } else if (ok || before != null && SystemClock.elapsedRealtime() - before[0] >= WATCHDOG_MS) {
+            brief.remove(id);
         }
-        final long ping = CheckAnswer.isWeak(answer) ? CheckAnswer.ping(answer) : before[0];
-        if (!secondTry && !knownToFail(id) && (known == null || now - known >= DROPPING_MS)) {
-            answeredABit.put(id, new long[]{ping, now});
-            return -1;
-        }
-        forgetWhatWasOnAnother();
-        weak.put(id, now);
-        lasting.remove(id);
-        unbroken.remove(id);
-        FileLog.d("proxy lists: the connection through " + tag(id) + " breaks off after " + Math.max(1, CheckAnswer.answered(answer)) + " answers: it is weak");
-        return ping;
+    }
+
+    /** How long the first answer took of a proxy whose last check failed, and that had answered before its connection fell silent; 0: it did not. */
+    public long answeredBriefly(SharedConfig.ProxyInfo info) {
+        final long[] answer = info == null || info.available ? null : brief.get(ProxyListsStore.identity(info.settings));
+        return answer != null && SystemClock.elapsedRealtime() - answer[0] < WATCHDOG_MS ? Math.max(1, answer[1]) : 0;
     }
 
     private void onAnswer(String id, List<SharedConfig.ProxyInfo> infos, long time) {

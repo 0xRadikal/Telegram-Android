@@ -50,8 +50,8 @@ public final class CheckAnswer {
     }
 
     /**
-     * It answered, and its connection fell silent before the check was through: after one to four answers. Telegram does connect through it, for a
-     * moment each time, and short messages pass. That is not "no answer" (REVIEW R263).
+     * It answered, and its connection fell silent before the check was through: after one to four answers. Nothing of use gets through such a
+     * proxy, but that is not "no answer" (REVIEW R263).
      */
     public static boolean isWeak(long answer) {
         return !passed(answer) && answered(answer) > 0 && answered(answer) < QUESTIONS;
