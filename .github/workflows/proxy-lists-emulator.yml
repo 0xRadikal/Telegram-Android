@@ -98,7 +98,7 @@ jobs:
           grep -qi "${XRAY_ZIP_SHA256}" /tmp/nl/xray.zip.dgst
           unzip -q -o /tmp/nl/xray.zip xray -d /tmp/nl/xray
           install -m 755 /tmp/nl/xray/xray "$HOME/.local/bin/xray"
-          "$HOME/.local/bin/xray" version | head -1
+          "$HOME/.local/bin/xray" version | sed -n 1p   # not head: with pipefail the step failed when xray was still writing (141)
           sudo nohup python3 .github/emulator/netlab.py --out out/netlab --xray "$HOME/.local/bin/xray" \
             --xray-knife "$HOME/.local/bin/xray-knife" > out/netlab/daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:18119/health && break; sleep 1; done
