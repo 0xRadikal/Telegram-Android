@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
-SCENARIOS: autotest (which proxies are tested by themselves, by the user's choice), verdict (what Check Now says of ten kinds of proxies, against what Telegram gets through them), chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
+SCENARIOS: recovers (a proxy that is silent for a while: how soon is Telegram back?), autotest (which proxies are tested by themselves, by the user's choice), verdict (what Check Now says of ten kinds of proxies, against what Telegram gets through them), chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
 miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
 newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
@@ -1149,6 +1149,37 @@ def scenario_firstlist(lc, engines):
         d.step('firstlist', engine=e, ok=r.get('connected_after_tap_s') is not None, **r)
 
 
+def scenario_recovers(lc, engines):
+    """The proxy in use says nothing for a while, as when a filter or a congested line lets nothing through, and then works again. The phone notices no change of its network. Auto-switch
+    is off. How long after that is Telegram connected again? (Private run p109: the pauses between the engine's attempts grew to 48 s.)"""
+    good, silent = CASES['proxy'][1], CASES['silent'][1]
+    for e in engines:
+        for quiet in [int(x) for x in os.environ.get('CASES', '').split(',') if x.isdigit()] or [15, 45, 120, 240]:
+            name = f'recovers-{quiet}-{e}'
+            d.netlab('/profile', good)
+            d.netlab('/kill', {})
+            fresh(e, GOOD, name)
+            t0 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            until(lambda: lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'), 60)
+            time.sleep(8)
+            since = d.netlab('/log?since=0')['next'] - 1
+            d.netlab('/profile', silent)
+            d.netlab('/kill', {})
+            t1 = d.device_ms()
+            time.sleep(quiet)
+            d.netlab('/profile', good)
+            t2 = d.device_ms()
+            up = lambda: [t for t, l in lc.lines_since(t2, UP)]
+            until(up, 120)
+            got = up()
+            tries = sorted(round((c['t0'] - t1) / 1000 + (0), 1) for c in d.lab_since(since)[0] if c.get('host') == GOOD[0])
+            # the lab's clock and the device's are not the same: only the distances between the attempts say something
+            gaps = [round(b - a, 1) for a, b in zip(tries, tries[1:])]
+            d.step('recovers', engine=e, quiet_s=quiet, ok=bool(got) and got[0] - t2 <= 15_000, back_after_s=round((got[0] - t2) / 1000, 1) if got else None, attempts=len(tries), longest_pause_s=max(gaps or [0]), pauses=gaps[-12:])
+            d.save_results()
+
+
 def scenario_autotest(lc, engines):
     """Which proxies are tested by themselves (REVIEW R258). Three lists come while it is off: nobody is asked, and the rows say so. "Connect to the fastest" tests the list
     that is open, and that one alone. "Open list": the next tab is tested when it is opened, the third is not. "All lists": now that one is, too. After a restart the choice is there."""
@@ -1255,6 +1286,8 @@ def main():
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
         if 'dnsmenu' in d.SCENARIOS:
             scenario_dnsmenu(lc, engines)
+        if 'recovers' in d.SCENARIOS:
+            scenario_recovers(lc, engines)
         if 'autotest' in d.SCENARIOS:
             scenario_autotest(lc, engines)
         if 'verdict' in d.SCENARIOS:
