@@ -8622,6 +8622,7 @@
     <string name="WebErrorInfo">Failed to load page.</string>
     <string name="WebErrorInfoDomain">Failed to load **%s**.</string>
     <string name="WebErrorInfoBot">Failed to load **%s**.</string>
+    <string name="WebErrorInfoNotThroughProxy">Mini apps don\'t go through the proxy. This network may be blocking this one.</string>
     <string name="WebDownloading">Downloading...</string>
     <string name="WebDownloadingFile">Downloading %s...</string>
     <string name="WebDownloadAlertTitle">Download file</string>

@@ -16661,7 +16661,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             descriptionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP,  15);
             descriptionView.setTextColor(0xFFFFFFFF);
             descriptionView.setSingleLine(false);
-            descriptionView.setMaxLines(3);
+            descriptionView.setMaxLines(6);
             layout.addView(descriptionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT, 0, 0, 0, 1));
 
             codeView = new TextView(context);
@@ -16702,7 +16702,11 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
 
         public void set(String botName, String description) {
             titleView.setText(getString(R.string.WebErrorTitle));
-            descriptionView.setText(AndroidUtilities.replaceTags(formatString(R.string.WebErrorInfoBot, botName)));
+            CharSequence info = AndroidUtilities.replaceTags(formatString(R.string.WebErrorInfoBot, botName));
+            if (SharedConfig.isProxyEnabled()) { // Proxy Lists (REVIEW R268): the chats come, through the proxy, and this does not
+                info = TextUtils.concat(info, "\n", getString(R.string.WebErrorInfoNotThroughProxy));
+            }
+            descriptionView.setText(info);
             codeView.setText(description);
         }
 
