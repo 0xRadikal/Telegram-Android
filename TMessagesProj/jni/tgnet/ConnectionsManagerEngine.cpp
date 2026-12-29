@@ -728,6 +728,9 @@ void ConnectionsManager::engineSetOnline(bool online) {
 // is loading, one that is longer than what the connections carried on average makes way at once. Not what a screen waits for, or what the app has
 // missed: that is asked for again after ten seconds, then twenty. A connection that had received next to nothing when it ended says nothing.
 //
+// A login asks for eight long answers about stickers, reactions and effects, 54 to 190 KB. One after the other, each of them cost a connection, five to eight
+// seconds, before it was held back, and the chats came in between. So while the list of chats is loading these make way together (engineMakeWay).
+//
 // Two kinds are asked for again in another size instead: the pages of chats (ChatPages.java), and pieces of files. Those of a story, of a video that is
 // being played or of a large file have 128 KB, and did not arrive at all. The app has a way to ask for 32 KB, for when a server refuses the size.
 static const int32_t ENGINE_HOLD_BACK_MAX = 600;
@@ -742,8 +745,10 @@ static int64_t averageOf(const std::deque<int64_t> &carried) {
 void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     uint64_t id = session.arriving;
     int64_t received = session.received;
+    int64_t began = session.since;
     session.arriving = 0;
     session.received = 0;
+    session.since = getCurrentTimeMonotonicMillis();
     if (session.main && received > 0) {
         bool notHeldBack = id != 0 && std::any_of(runningRequests.begin(), runningRequests.end(), [id](const std::unique_ptr<Request> &request) {
             return request->engineRequestId == id && (request->requestFlags & RequestFlagNotHeldBack) != 0;
@@ -775,7 +780,16 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
             carried.pop_front();
         }
     }
-    if (cutOff == runningRequests.end() || !engine->sparing || carried.empty()) {
+    if (!engine->sparing || carried.empty()) {
+        return;
+    }
+    bool loadsChats = std::any_of(runningRequests.begin(), runningRequests.end(), [](const std::unique_ptr<Request> &request) {
+        return request->engineRequestId != 0 && !request->cancelled && (request->requestFlags & RequestFlagNotHeldBack) != 0;
+    });
+    if (loadsChats && session.main) {
+        engineMakeWay(session, began);
+    }
+    if (cutOff == runningRequests.end() || (*cutOff)->heldBack) {
         return;
     }
     Request *request = cutOff->get();
@@ -783,25 +797,41 @@ void ConnectionsManager::engineAnswerCutOff(EngineSession &session) {
     if (request->cancelled || (request->requestFlags & (RequestFlagInvokeAfter | RequestFlagNotHeldBack)) != 0 || baseType == ConnectionTypeDownload || baseType == ConnectionTypeUpload) {
         return;
     }
-    bool loadsChats = std::any_of(runningRequests.begin(), runningRequests.end(), [](const std::unique_ptr<Request> &request) {
-        return request->engineRequestId != 0 && !request->cancelled && (request->requestFlags & RequestFlagNotHeldBack) != 0;
-    });
     bool waitedFor = (request->requestFlags & RequestFlagWaitedFor) != 0 || guidsByRequests.find(request->requestToken) != guidsByRequests.end();
     bool makesWay = loadsChats && !waitedFor;
     int64_t average = averageOf(carried);
     int64_t most = *std::max_element(carried.begin(), carried.end());
-    int32_t times = request->timesHeldBack > 0 ? 1 : session.arrivingBytes <= (makesWay ? average : most) ? 3 : makesWay ? 1 : 2;
+    int32_t times = request->timesHeldBack > 0 || (makesWay && (request->requestFlags & RequestFlagMakesWay) != 0) ? 1 : session.arrivingBytes <= (makesWay ? average : most) ? 3 : makesWay ? 1 : 2;
     if (LOGS_ENABLED) DEBUG_D("account%d: engine connection ended after %" PRId64 " KB, in the middle of %" PRId64 " KB (token %d); on average they carried %" PRId64 " KB, at most %" PRId64 "%s%s", instanceNum, received / 1024, session.arrivingBytes / 1024, request->requestToken, average / 1024, most / 1024, loadsChats ? "; chats are loading" : "", waitedFor ? "; waited for" : "");
     if (++request->answersCutOff < times) {
         return;
     }
     int32_t seconds = std::min(ENGINE_HOLD_BACK_MAX, (waitedFor ? 10 : 60) << std::min(request->timesHeldBack, 6));
     if (LOGS_ENABLED) DEBUG_D("account%d: engine answer of %" PRId64 " KB to %s (token %d) does not fit into a connection: held back for %d s", instanceNum, session.arrivingBytes / 1024, typeid(*request->rawRequest).name(), request->requestToken, seconds);
+    engineHoldBack(request, seconds);
+}
+
+void ConnectionsManager::engineHoldBack(Request *request, int32_t seconds) {
     engineCancelRequest(request);
     request->answersCutOff = 0;
     request->timesHeldBack++;
     request->heldBack = true;
     request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000) + seconds;
+}
+
+// Those that have been waiting since before the connection that has just ended: they had their time. A small one that was asked for a moment ago is let through.
+void ConnectionsManager::engineMakeWay(EngineSession &session, int64_t began) {
+    int32_t count = 0;
+    for (auto &iter : runningRequests) {
+        Request *request = iter.get();
+        if (request->engineRequestId == 0 || request->engineSession != session.handle || request->cancelled || (request->requestFlags & RequestFlagMakesWay) == 0 ||
+            request->startTimeMillis >= began || guidsByRequests.find(request->requestToken) != guidsByRequests.end()) {
+            continue;
+        }
+        engineHoldBack(request, std::min(ENGINE_HOLD_BACK_MAX, 60 << std::min(request->timesHeldBack, 6)));
+        count++;
+    }
+    if (LOGS_ENABLED && count > 0) DEBUG_D("account%d: engine chats are loading: %d answers about stickers make way", instanceNum, count);
 }
 
 // A large piece of a file ends as if the server had refused its size (FileLoadOperation.processRequestResult): the app asks for smaller ones.

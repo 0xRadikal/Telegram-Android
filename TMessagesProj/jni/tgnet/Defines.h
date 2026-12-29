@@ -192,7 +192,8 @@ enum RequestFlag {
     RequestFlagDownloadByteBudget = 262144,
     RequestFlagNotHeldBack = 524288, // these three: engineAnswerCutOff
     RequestFlagWaitedFor = 1048576,
-    RequestFlagInSmallerPieces = 2097152
+    RequestFlagInSmallerPieces = 2097152,
+    RequestFlagMakesWay = 4194304
 };
 
 inline std::string to_string_int32(int32_t value) {
