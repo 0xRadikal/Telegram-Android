@@ -68,6 +68,8 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     private static final int IMPATIENT_MS = 5_000;
     /** An answer over Telegram's own connection that took longer may have come after a reconnection, and says nothing about a ping. */
     private static final long OVER_THE_CONNECTION_MS = 10_000;
+    /** Telegram's own connection has answered, and this long after that the check of the proxy in use still has no end: then that answer counts. */
+    private static final long WITNESSED_MS = 20_000;
     /** The screen asks for a sweep on every change of its rows: one pass over the proxies per this time is enough. */
     private static final long SWEEP_DEBOUNCE_MS = 30_000;
     /** A second try comes at least this long after the first failure (a lost packet, a moment without network). */
@@ -1510,7 +1512,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
         FileLog.d("proxy lists: check " + tag(id) + " started (running " + queue.runningCount() + ", queued " + queue.queuedCount() + ")" + (secondTries.contains(id) ? ", second try" : ""));
         final ProxySettings settings = infos.get(0).settings;
         if (queue.runningPriority(id) != CheckQueue.Priority.FAILOVER && isInUse(id) && connectionUp()) {
-            askTheConnection(id, null);
+            askTheConnection(id, () -> AndroidUtilities.runOnUIThread(() -> onWatchdog(id, token), WITNESSED_MS));
         }
         final boolean longCheck = askedAtLength.remove(id) | queue.runningPriority(id) == CheckQueue.Priority.FAILOVER | checkNowPending.contains(id);
         if (longCheck) {
@@ -2194,11 +2196,20 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
             return;
         }
         tokens.remove(id);
-        runningSince.remove(id);
+        final long[] ran = runningSince.remove(id);
         secondTries.remove(id);
         othersAsked.remove(id);
         final List<SharedConfig.ProxyInfo> infos = pending.remove(id);
+        // Without the engine the check of a proxy that lets nobody have a second connection has no end: it connects again and again, and never gets to ask.
+        // The connection that Telegram has through it is the witness then, too (REVIEW R264).
+        final long over = ran == null || infos == null || infos.isEmpty() || queue.runningPriority(id) == CheckQueue.Priority.FAILOVER ? 0 : overTheConnection(id, ran[0]);
         queue.finished(id);
+        if (over > 0) {
+            FileLog.d("proxy lists: check " + tag(id) + " has no end, and Telegram's own connection through it answers");
+            onAnswer(id, infos, over);
+            pump();
+            return;
+        }
         FileLog.d("proxy lists: no answer to a proxy check within " + WATCHDOG_MS + " ms");
         answered(id, -1);
         if (infos != null) {
