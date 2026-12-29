@@ -1222,7 +1222,8 @@ def scenario_recovers(lc, engines):
             tries = sorted(round((c['t0'] - t1) / 1000 + (0), 1) for c in d.lab_since(since)[0] if c.get('host') == GOOD[0])
             # the lab's clock and the device's are not the same: only the distances between the attempts say something
             gaps = [round(b - a, 1) for a, b in zip(tries, tries[1:])]
-            d.step('recovers', engine=e, new=new, quiet_s=quiet, ok=bool(got) and got[0] - t2 <= 15_000, back_after_s=round((got[0] - t2) / 1000, 1) if got else None, attempts=len(tries), longest_pause_s=max(gaps or [0]), pauses=gaps[-12:])
+            d.step('recovers', engine=e, new=new, quiet_s=quiet, ok=bool(got) and got[0] - t2 <= (15_000 if new else 21_000),   # the engine's longest pause in the middle of its work: 17 to 20 s (six runs)
+                    back_after_s=round((got[0] - t2) / 1000, 1) if got else None, attempts=len(tries), longest_pause_s=max(gaps or [0]), pauses=gaps[-12:])
             d.save_results()
 
 
