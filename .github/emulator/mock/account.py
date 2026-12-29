@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The app logged in to the mock account (api.py), on networks of choice, behind the mock's own MTProxies. Uses the helpers of drive.py.
-SCENARIOS: chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
+SCENARIOS: verdict (what Check Now says of ten kinds of proxies, against what Telegram gets through them), chats (the list of chats on every network, with both engines), state (what the app says about a proxy that takes connections and
 passes nothing on), names (proxies with a name on networks as in Iran: blocked addresses, DNS that lies, secure DNS that is blocked),
 miniapp (how long a mini app takes to open where telegram.org, which has its script, is blocked and its own site is not),
 newinstall (the first start after the installation, where Telegram is blocked: no key, no account, six proxies, the last two work),
@@ -84,7 +84,7 @@ CASES = {
 }
 
 
-def fresh(engine, proxy, name):
+def fresh(engine, proxy, name, proxies=None):
     """The app as after a new installation that is logged in already: no chats stored, no keys."""
     d.shell(f'am force-stop {d.PKG}')
     time.sleep(1)
@@ -95,6 +95,8 @@ def fresh(engine, proxy, name):
     if proxy:
         main += ['<string name="proxy_ip">%s</string>' % proxy[0], '<int name="proxy_port" value="%d" />' % proxy[1], '<string name="proxy_secret">%s</string>' % proxy[2],
                  '<int name="proxy_type" value="1" />', '<boolean name="proxy_enabled" value="true" />']
+    if proxies:
+        main += ['<string name="proxy_list">%s</string>' % proxy_list(proxies)]
     d.push_prefs('mainconfig', ('\n'.join(main + ['</map>']) + '\n').encode())
     listed = d.shell(f"run-as {d.PKG} ls -la shared_prefs").strip()
     d.log(name, 'prefs:', listed.replace('\n', ' | ')[:300])
@@ -506,6 +508,131 @@ def scenario_dnsmenu(lc, engines):
     time.sleep(1)
     r['after_cancel'] = saved()
     d.step('dnsmenu', ok=r['row'] is not None and r.get('cloudflare', [0, [0]])[1][0] == '2' and r['own'][2][0] == '4', **r)
+
+
+# Round 23, the owner: "some Unavailable proxies connect, and work well, and however often I check one it says No answer". Kinds of proxies, by
+# what the network does to them. `silent_of`, `at_most`, `syn_ms`: netlab.py.
+KINDS = {
+    'quick': {},
+    'port-3s': {'syn_ms': 3200},                                 # two of its first packets are lost, and the phone sends them again
+    'port-7s': {'syn_ms': 7200},                                 # three of them
+    'far': {'syn_ms': 2600, 'delay_ms': 1300},                   # 2.6 s there and back
+    'first-silent': {'silent_of': [1, 2]},                       # of two connections the first says nothing
+    'two-silent': {'silent_of': [2, 3]},
+    'only-one': {'at_most': 1},                                  # one connection at a time
+    'few-answers': {'stop_down': {'bytes': 1500, 'how': 'silent'}},
+    'dead': {'action': 'hang'},
+}
+# Proxies with a name that the phone's DNS lies about: what secure DNS does
+NAMED = {
+    'lie': [],                                                   # its servers that are silent
+    'lie-late': DOH[:2],
+    'lie-lost': DOH,                                             # all of them, but only while the screen's own checks run
+}
+
+
+def row_of(title):
+    """The proxy's row, where a finger can reach it."""
+    for again in range(2):
+        for _ in range(5):
+            nodes = d.ui_nodes()
+            n = next((x for x in nodes if (x['text'] or '').strip() == title and d.SCREEN[1] * .2 < x['b'][1] < d.SCREEN[1] - 200), None)
+            if n:
+                return nodes, n
+            d.swipe_up()
+        d.page_to_top()
+    return nodes, None
+
+
+def check_now(lc, title, tag):
+    _, n = row_of(title)
+    if not n:
+        return 'no row'
+    d.long_press(n)
+    t0 = d.device_ms()
+    if d.tap_label('Check Now', attempts=2, exact=True) is None:
+        d.shell('input keyevent KEYCODE_BACK')
+        return 'no menu'
+    end, said = time.time() + 50, []
+    while time.time() < end:                                     # its answer, in the app's own words: "ok, 12 ms", or "failed", after a second try "failed again"
+        time.sleep(1)
+        said = [l.split(tag, 1)[1].strip() for _, l in lc.lines_since(t0, r'proxy lists: check %s ' % tag)]
+        if any(x.startswith('ok') or x.startswith('failed again') or x == 'failed' for x in said):
+            break
+    return {'s': round((d.device_ms() - t0) / 1000), 'said': [x[:44] for x in said]}
+
+
+def goes_through(lc, title, host, seconds=45):
+    """The user chooses it: when does Telegram hear from its server through it, and is it connected 10 s later?"""
+    _, n = row_of(title)
+    if not n:
+        return 'no row'
+    since, t0 = d.netlab('/log?since=0')['next'] - 1, d.device_ms()
+    d.tap_timed(n)
+    end, at = time.time() + seconds, None
+    while time.time() < end and at is None:
+        time.sleep(.7)
+        conns, _ = d.lab_since(since)
+        ups = [t for t, l in lc.lines_since(t0, r'account0: .*connection state \d -> 3')]
+        if ups and any(c.get('host') == host and c.get('down', 0) > 300 for c in conns):
+            at = ups[0] - t0
+    time.sleep(10)
+    states = [re.search(r'-> (\d)', l).group(1) for t, l in lc.lines_since(t0, r'account0: .*connection state \d -> \d')]
+    conns = [c for c in d.lab_since(since)[0] if c.get('host') == host]
+    return {'after_s': at and round(at / 1000, 1), 'still': states[-1:] == ['3'], 'drops': max(0, states.count('3') - 1),
+            'connections': len(conns), 'brought': sum(c.get('down', 0) for c in conns)}
+
+
+def scenario_verdict(lc, engines):
+    """What Check Now says of a proxy, against what Telegram itself does with it. Whoever gets through is no proxy without an answer."""
+    quick = ['203.0.113.%d' % i for i in (31, 32, 33)]
+    only = [x for x in os.environ.get('CASES', '').split(',') if x]
+    for e in engines:
+        for part in ('address', *NAMED):
+            kinds = {k: ('203.0.113.%d' % (41 + i), v) for i, (k, v) in enumerate(KINDS.items())} if part == 'address' else {part: ('203.0.113.60', {})}
+            if only and part not in only and not (part == 'address' and set(only) & set(kinds)):
+                continue
+            name = f'verdict-{part}-{e}'
+            host = {k: ip if part == 'address' else f'{part}-{e}-{int(time.time())}.{ip}.nip.io' for k, (ip, _) in kinds.items()}
+            rules = [{'id': k, 'hosts': [ip], 'action': 'direct', 'to': DOORS[GOOD[0]], 'delay_ms': 60, **v} for k, (ip, v) in kinds.items()]
+            rules += [{'id': 'quick ones', 'hosts': quick, 'action': 'direct', 'to': DOORS[GOOD[0]], 'delay_ms': 60}, {'id': 'lie', 'hosts': [LIE], 'action': 'hang'}]
+            rules += profile('x', {'delay_ms': 60})['rules']
+            doh = lambda shut: [{'id': 'doh shut', 'hosts': shut, 'action': 'hang'}] * bool(shut) + [{'id': 'doh', 'hosts': DOH, 'action': 'direct'}]
+            prof = lambda shut: {'name': name, 'default': {'action': 'refuse'}, 'rules': doh(shut) + rules, 'dns': [{'name': r'.*nip\.io', 'action': 'poison', 'ip': LIE}]}
+            d.netlab('/profile', prof(NAMED.get(part, [])))
+            d.netlab('/kill', {})
+            listed = [GOOD] + [(h, 443, GOOD[2]) for h in quick + list(host.values())]
+            fresh(e, GOOD, name, listed)
+            t0 = d.device_ms()
+            d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+            came = until(lambda: lc.lines_since(t0, r'loaded folderId 0 loadType 0 count \d+'), 60)
+            opened = open_proxies()
+            t1, last = d.device_ms(), d.device_ms()
+            while d.device_ms() - t1 < 150_000 and d.device_ms() - last < 14_000:      # the screen checks them all by itself; until that is over
+                time.sleep(2)
+                last = max([last] + [t for t, _ in lc.lines_since(t1, r'proxy lists: check ')])
+            d.screenshot(name + '-tested')
+            if part == 'lie-lost':
+                d.netlab('/profile', prof([]))
+            for k, (ip, v) in kinds.items():
+                if only and k not in only and part not in only:
+                    continue
+                title, tag = f'{host[k]}:443', d.check_tag('mtproto|%s|443|||%s' % (host[k], GOOD[2]))
+                nodes, n = row_of(title)
+                r = {'row': n and d.row_status(nodes, n)}
+                r['by_the_screen'] = [l.split(tag, 1)[1].strip()[:44] for t, l in lc.lines_since(t1, r'proxy lists: check %s ' % tag)]
+                r['check_now'] = [check_now(lc, title, tag) for _ in range(2)]
+                r['telegram'] = goes_through(lc, title, ip)
+                d.screenshot(f'{name}-{k}-in-use')
+                r['check_now_in_use'] = check_now(lc, title, tag)
+                back = goes_through(lc, f'{GOOD[0]}:443', GOOD[0])
+                nodes, n = row_of(title)
+                r['row_afterwards'] = n and d.row_status(nodes, n)
+                word = lambda x: isinstance(x, dict) and any(y.startswith('ok') for y in x['said'])
+                through = isinstance(r['telegram'], dict) and bool(r['telegram']['after_s']) and r['telegram']['still']
+                d.step('verdict', engine=e, kind=k, ok=all(word(x) == through for x in r['check_now']) and (not through or word(r['check_now_in_use'])),
+                       says=[word(x) for x in r['check_now']], telegram_gets_through=through, chats=bool(came), opened=opened, back=isinstance(back, dict) and back['after_s'], **r)
+                d.save_results()
 
 
 def scenario_leaves(lc, engines, seconds):
@@ -1052,6 +1179,8 @@ def main():
             scenario_names(lc, engines, int(os.environ.get('SECONDS_EACH', '90')))
         if 'dnsmenu' in d.SCENARIOS:
             scenario_dnsmenu(lc, engines)
+        if 'verdict' in d.SCENARIOS:
+            scenario_verdict(lc, engines)
         if 'leaves' in d.SCENARIOS:
             scenario_leaves(lc, engines, int(os.environ.get('SECONDS_EACH', '240')))
         if 'reset' in d.SCENARIOS:

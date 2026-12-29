@@ -15,7 +15,8 @@ connection is matched against the current profile, which decides what the app se
 and, on a path that carries data: delay_ms/jitter_ms per chunk (order kept), bps (both directions), stall_after (bytes
 from the client: after them nothing more passes either way, the sockets stay open), reset_after (then both sides are
 reset), stop_down {bytes, how} (so many bytes from the server, then silent or reset: a filter that lets a connection carry
-only so much), lag {from_s, to_s, ms, rate} (what comes from the server while the connection is that old arrives later and later, `rate` seconds more for every
+only so much), syn_ms (the port opens so much later, as when its first packets are lost), silent_of [n, m] (of every m connections of the rule the
+first n are open and silent), at_most n (so many connections at once, more are silent), lag {from_s, to_s, ms, rate} (what comes from the server while the connection is that old arrives later and later, `rate` seconds more for every
 second, up to `ms`: a queue that fills), to [host, port] (the connection goes there instead: a mock server), trickle (after `after_down` bytes from the server, `bytes` every `every_s` seconds), die_after_s.
 
 Rules can match the destination at CONNECT time (cidr, ports, hosts) or its first bytes (sni, proto: tls/opaque/http),
@@ -234,6 +235,7 @@ class Lab:
         self.active = {}          # id -> (record, list of transports)
         self.states = {}          # id -> the state its two pipes share, while bytes pass
         self.next_id = 1
+        self.seen, self.open_now = {}, {}   # rule -> connections so far, and those open now (silent_of, at_most)
         self.dns_log = []
         self.egress = {}          # name -> {'port', 'link', 'outbound'|None, 'error'|None}
         self.xray = None
@@ -258,6 +260,8 @@ class Lab:
         finally:
             rec['dur_ms'] = now_ms() - rec['t0']
             self.active.pop(cid, None)
+            if '_counted' in rec:
+                self.open_now[rec.pop('_counted')] -= 1
             for t in transports:
                 try:
                     t.close()
@@ -313,6 +317,8 @@ class Lab:
             else:
                 await self._hang(reader, rec, float(spec.get('hang_s', 600)))
             return
+        if rule != 'pending' and spec.get('syn_ms'):      # the first packets are lost: the port opens so much later
+            await asyncio.sleep(float(spec['syn_ms']) / 1000)
         if method == 'CONNECT':
             writer.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
             await writer.drain()
@@ -339,6 +345,18 @@ class Lab:
             rec['end'] = 'reset'
             self._reset(writer.transport)
             return
+        if spec.get('silent_of'):                        # [n, m]: of every m connections of this rule the first n are open and silent
+            k = self.seen[rule] = self.seen.get(rule, 0) + 1
+            if (k - 1) % int(spec['silent_of'][1]) < int(spec['silent_of'][0]):
+                spec = dict(spec, action='blackhole')
+                rec['action'] = 'blackhole'
+        if spec.get('at_most'):                          # so many connections at once, the others are silent
+            if self.open_now.get(rule, 0) >= int(spec['at_most']):
+                spec = dict(spec, action='blackhole')
+                rec['action'] = 'blackhole'
+            else:
+                self.open_now[rule] = self.open_now.get(rule, 0) + 1
+                rec['_counted'] = rule
         if spec['action'] == 'blackhole':
             await self._drain_until_eof(reader, rec, 'blackhole_eof')
             return
