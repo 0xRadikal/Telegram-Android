@@ -1417,7 +1417,7 @@ public final class ProxyCheckScheduler implements NotificationCenter.Notificatio
     }
 
     /** A short, stable label of a proxy for the debug log (not its address or secret). */
-    static String tag(String id) {
+    public static String tag(String id) {
         return Integer.toHexString(id.hashCode());
     }
 
