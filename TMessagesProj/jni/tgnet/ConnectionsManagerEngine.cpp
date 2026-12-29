@@ -853,10 +853,16 @@ bool ConnectionsManager::engineRefusePiece(Request *request) {
 // may leave no room for anything else. So after two silent ends in three minutes the sessions are offline ones to the engine. It asks those once a
 // minute, and keeps the receipts for the first packet of the next connection. Then the main session is asked from here when it has heard nothing for
 // 19 s, as tgnet does it. And while requests wait, a silence is noticed from here, sooner than the engine would (7 s), and it connects anew.
+//
+// Before that, the first two silences are the engine's to notice. How long it waits grows with the ping, and there is no end to it. Right after a login, while
+// 300 proxies were being checked, it waited 44 and then 47 s for connections that were dead (private run p66), and on a line of 12 KB/s a ping took up to 49 s
+// in such a minute (p73). tgnet never waits longer than 16 s while requests wait (Connection::currentTimeout), so no longer than that is waited here. And not
+// shorter: connections that were alive said nothing for 10 s on GPRS, and for 13 s on that line.
 static const int64_t ENGINE_SILENCES_WITHIN = 180000;
 static const size_t ENGINE_SILENCES = 2;
 static const int64_t ENGINE_SIGN_OF_LIFE = 19000;
 static const int64_t ENGINE_SILENT_FOR = 4000;
+static const int64_t ENGINE_SILENT_AT_MOST = 16000;
 
 void ConnectionsManager::engineTellOnline() {
     for (auto &iter : engine->sessions) {
@@ -902,13 +908,16 @@ void ConnectionsManager::engineForgetSilences() {
 
 void ConnectionsManager::engineSpare(int64_t now) {
     auto main = std::find_if(engine->sessions.begin(), engine->sessions.end(), [](const auto &iter) { return iter.second.main; });
-    if (main == engine->sessions.end() || !engine->online || engine->paused || main->second.paused) {
+    if (main == engine->sessions.end()) {
         return;
     }
     EngineSession &session = main->second;
     // Connected, or on a connection that has brought a good deal, but no whole answer yet: the engine would wait longer after each of those.
     bool brings = engine->mainStateFlags != -1 && (engine->mainStateFlags & MTConnectionStateConnected) != 0 && session.received >= ENGINE_NEXT_TO_NOTHING;
-    if (connectionState != ConnectionStateConnected && !brings) {
+    if (!engine->online || engine->paused || session.paused || (connectionState != ConnectionStateConnected && !brings)) {
+        // Counted anew when it is there again. The word that the user is gone is on its way when the app is left: when the user came back, minutes later, that would
+        // have been a silence of minutes, and the end of a connection that was alive.
+        session.waitsSince = 0;
         return;
     }
     MTEngine *mtEngine = EngineHost::getInstance()->engine();
@@ -918,7 +927,8 @@ void ConnectionsManager::engineSpare(int64_t now) {
     session.waitsSince = !waits ? 0 : session.waitsSince == 0 ? now : session.waitsSince;
     if (waits) {
         // As long as the engine gives an online session on a link with this ping. Longer if new connections bring next to nothing either: the server may be slow.
-        int64_t silentFor = std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500) << std::min(session.connectedInVain, 2);
+        int64_t silentFor = !engine->sparing ? ENGINE_SILENT_AT_MOST : std::min(ENGINE_SILENT_AT_MOST, std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500));
+        silentFor <<= std::min(session.connectedInVain, 2);
         if (now - std::max(session.heardAt, session.waitsSince) >= silentFor) {
             if (LOGS_ENABLED) DEBUG_D("account%d: engine connection is silent for %" PRId64 " ms, and requests wait: a new one", instanceNum, now - std::max(session.heardAt, session.waitsSince));
             session.heardAt = now;
@@ -930,7 +940,7 @@ void ConnectionsManager::engineSpare(int64_t now) {
                 mt_session_set_paused(mtEngine, session.handle, 0);
             }
         }
-    } else if (now - engine->lastSignOfLife >= ENGINE_SIGN_OF_LIFE) {
+    } else if (engine->sparing && now - engine->lastSignOfLife >= ENGINE_SIGN_OF_LIFE) {
         engine->lastSignOfLife = now;
         MTRequest value{};
         value.id = EngineHost::getInstance()->nextRequestId();
@@ -1818,6 +1828,9 @@ void ConnectionsManager::onEngineEvent(uint64_t handle, EngineEvent &event) {
             bool homeKeyMaker = session.keyMaker && session.datacenterId == currentDatacenterId;
             if (!session.main && !homeKeyMaker) {
                 break;
+            }
+            if ((event.flags & MTConnectionStateConnected) != 0 && (engine->mainStateFlags == -1 || (engine->mainStateFlags & MTConnectionStateConnected) == 0)) {
+                session.heardAt = getCurrentTimeMonotonicMillis(); // connected: the server has answered. What the last connection did not bring is not counted here.
             }
             engine->mainStateFlags = event.flags;
             if (!engine->paused && networkAvailable) {
