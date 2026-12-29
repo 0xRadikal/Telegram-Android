@@ -2077,7 +2077,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         message.unread = value < message.id;
                     }
                 }
-                getMessagesStorage().putDialogs(pinnedRemoteDialogs, 0);
+                getMessagesStorage().putDialogs(pinnedRemoteDialogs, 4);
             }
 
             AndroidUtilities.runOnUIThread(() -> {
@@ -2151,6 +2151,10 @@ public class MessagesController extends BaseController implements NotificationCe
                             }
                             getTranslateController().checkDialogMessage(key);
                         } else {
+                            if (newDialog.pinned && newDialog.pinnedNum == 0) {
+                                // That it is pinned in the main list as well the server says here, but not where: it had lost its place among them (REVIEW R275)
+                                newDialog.pinnedNum = currentDialog.pinnedNum;
+                            }
                             currentDialog.pinned = newDialog.pinned;
                             currentDialog.pinnedNum = newDialog.pinnedNum;
                             ArrayList<MessageObject> oldMsgs = dialogMessage.get(key);
@@ -15674,6 +15678,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                 pinned.add(dialog.pinnedNum);
                             } else {
                                 added = true;
+                                dids.add(dialog.id); // as a pinned chat of a folder it may be stored already, without its place here (REVIEW R275)
+                                pinned.add(dialog.pinnedNum);
                                 dialogs_dict.put(dialog.id, dialog);
                                 ArrayList<MessageObject> messageObjects = new_dialogMessage.get(dialog.id);
                                 dialogMessage.put(dialog.id, messageObjects);

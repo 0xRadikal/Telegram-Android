@@ -18567,6 +18567,13 @@ public class MessagesStorage extends BaseController {
                         }
                         cursor.dispose();
                         cursor = null;
+                    } else if (check == 4) { // as 0, but a pinned one keeps its place
+                        cursor = database.queryFinalized("SELECT pinned FROM dialogs WHERE did = " + dialog.id);
+                        if (cursor.next() && dialog.pinned) {
+                            dialog.pinnedNum = Math.max(dialog.pinnedNum, cursor.intValue(0));
+                        }
+                        cursor.dispose();
+                        cursor = null;
                     } else if (check == 3) {
                         int mid = 0;
                         cursor = database.queryFinalized("SELECT last_mid FROM dialogs WHERE did = " + dialog.id);
