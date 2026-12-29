@@ -1972,6 +1972,11 @@ public final class ProxyListsController {
         return out;
     }
 
+    /** The user wants no proxy tested by itself (REVIEW R258): no text says then that it will be. */
+    public static boolean isAutoTestOff() {
+        return ProxyCheckScheduler.getInstance().autoTest() == ProxyCheckScheduler.AUTO_TEST_OFF;
+    }
+
     /** "Update now" with its bulletins (the list screen and the dialog of an added list's link). */
     public static void updateNow(String listId) {
         final Set<String> before = new HashSet<>(ProxyListsStore.membersOf(listId));
@@ -2173,7 +2178,7 @@ public final class ProxyListsController {
         final String title = !TextUtils.isEmpty(link.name) ? link.name : host;
         new AlertDialog.Builder(activity)
                 .setTitle(LocaleController.getString(R.string.ProxyListAddTitle))
-                .setMessage(LocaleController.formatString(R.string.ProxyListAddText, title, host))
+                .setMessage(LocaleController.formatString(isAutoTestOff() ? R.string.ProxyListAddTextNoTest : R.string.ProxyListAddText, title, host))
                 .setPositiveButton(LocaleController.getString(R.string.ProxyListAddButton), (dialog, which) -> {
                     // With quick retries a bad network can take a while: the spinner offers "Stop" (upstream pattern).
                     final AlertDialog progress = new AlertDialog(activity, AlertDialog.ALERT_TYPE_SPINNER);

@@ -12281,6 +12281,15 @@
     <string name="ProxyListSwitchWhenDown">Switch when the proxy is down for</string>
     <string name="ProxyListPreferFastest">Prefer the fastest</string>
     <string name="ProxyListPreferFastestInfo">Also moves to a proxy that is clearly faster, after checking both once more.</string>
+    <string name="ProxyListAutoTest">Auto-test proxies</string>
+    <string name="ProxyListAutoTestWhen">Tests while this screen is open</string>
+    <string name="ProxyListAutoTestOpenList">Open list</string>
+    <string name="ProxyListAutoTestAllLists">All lists</string>
+    <string name="ProxyListAutoTestInfo">A test shows your IP address to the proxy\'s owner. Auto-switch still tests the proxies it needs.</string>
+    <string name="ProxyListNotTested">Not tested</string>
+    <string name="ProxyListAddTextNoTest">%1$s\nfrom %2$s\n\nChecking a proxy shows your IP address to its owner.</string>
+    <string name="ProxyListConsentNoTest">Telegram will update this list from %1$s. Checking a proxy shows your IP address to its owner.</string>
+    <string name="ProxyListAddListInfoNoTest">A list added by its link stays up to date. A list of your own holds the proxies you add to it, by link or from a proxy\'s menu.</string>
     <string name="ProxyListDns">DNS</string>
     <string name="ProxyListDnsFinds">Find the addresses of proxies with</string>
     <string name="ProxyListDnsAutomatic">Automatic</string>
