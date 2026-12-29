@@ -111,12 +111,19 @@ public final class ChatPages {
         AndroidUtilities.cancelRunOnUIThread(look);
         final long told = ConnectionsManager.getInstance(account).takeLastConnectionBytes();
         if (told > 0 && !waited.isEmpty()) {
-            final long bytes = told & 0xffffffffL, cut = waited.size() == 1 ? told >>> 32 : 0;
+            final long bytes = told & 0xffffffffL, cut = told >>> 32;
+            // In the middle of which of them, when the archive is waited for as well? The longest: the others are soon over (REVIEW R269).
+            Waited longest = null;
+            for (Waited w : waited) {
+                if (longest == null || w.page.rows > longest.page.rows) {
+                    longest = w;
+                }
+            }
             size.lost(bytes);
             for (Waited w : new ArrayList<>(waited)) {
                 if (w.asked != session) {
                     w.drop();
-                } else if (size.lost(w.page, bytes, cut, !AppGlobalConfig.mtprotoEngineAtStart(account))) {
+                } else if (size.lost(w.page, bytes, w == longest ? cut : 0, !AppGlobalConfig.mtprotoEngineAtStart(account))) {
                     w.again();
                 }
             }

@@ -32,6 +32,13 @@ public final class PageSize {
      */
     static final int CROWDED = 3;
     static final long ROOM_FOR_BOTH = 48 * 1024;
+    /** So many connections that nobody can say anything about, and a page of unknown weight is taken for too long, though it might have fitted (REVIEW R259). */
+    static final int UNTOLD = 4;
+    /**
+     * So many pages in a row have to come before a larger one is asked for again, and twice as many each time that was too much (REVIEW R271).
+     * Half of what does not fit fills most of a connection: there is little to gain, and what is lost by asking are some connections.
+     */
+    static final int CALM = 8, CALMEST = 64;
 
     /** A page that is waited for. */
     public static final class Page {
@@ -48,6 +55,7 @@ public final class PageSize {
     private final int max, first;
     private Object path;
     private int weight = LIGHT;
+    private boolean weighed; // it was told, and is no guess
     /** A page was too long for a connection. Until then there is no limit. */
     private boolean limited;
     /** What the last connections had carried that were lost. Some had little to carry: the best show what fits. */
@@ -55,6 +63,8 @@ public final class PageSize {
     private int next;
     private long since; // has come over the present one, in pages alone
     private int atMost; // for now, after a page that would have fitted alone
+    private int came, calm = CALM; // since then
+    private boolean grown;
 
     /** @param first so many when nothing is there yet */
     public PageSize(int max, int first) {
@@ -71,10 +81,14 @@ public final class PageSize {
         if (!path.equals(this.path)) {
             this.path = path;
             weight = LIGHT;
+            weighed = false;
             limited = false;
             Arrays.fill(carried, 0);
             since = 0;
             atMost = max;
+            came = 0;
+            calm = CALM;
+            grown = false;
         }
         return new Page(Math.max(1, Math.min(Math.min(wanted, empty ? first : atMost), fitting(weight))), path);
     }
@@ -99,7 +113,11 @@ public final class PageSize {
     public synchronized void arrived(Page page) {
         if (page.path.equals(path)) {
             since += (long) page.rows * weight;
-            atMost = Math.min(max, 2 * atMost);
+            if (atMost < max && ++came >= calm) {
+                came = 0;
+                grown = true;
+                atMost = Math.min(max, 2 * atMost);
+            }
         }
     }
 
@@ -125,11 +143,12 @@ public final class PageSize {
         page.lost++;
         if (cut > 0) {
             weight = (int) Math.max(LIGHT, Math.min(HEAVIEST, cut / page.rows));
+            weighed = true;
             if (cut <= bytes && ++page.cut < (bytes >= ROOM_FOR_BOTH ? 4 * CROWDED : CROWDED)) {
                 return false;
             }
             if (cut <= bytes) {
-                atMost = Math.max(1, page.rows / 2);
+                half(page);
             }
             return tooLong(page);
         }
@@ -140,13 +159,14 @@ public final class PageSize {
             }
             // Others went first, or the server sends the page before all else over every connection, in one packet with whatever it has kept, and
             // the engine cannot say what was on its way (REVIEW R259: a page of 100 was asked for again and again, and 63 chats were all there
-            // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if a dozen did not bring it.
+            // ever were). Then it is too long if no connection has carried as much as it weighs at least, or if some did not bring it: of 100 real
+            // chats many weigh more than a connection carries, and it was a dozen for each of them.
             final boolean never = needs > best();
-            if (++page.untold < (never ? 2 : 4 * CROWDED)) {
+            if (++page.untold < (never ? 2 : weighed ? 4 * CROWDED : UNTOLD)) {
                 return false;
             }
             if (!never) {
-                atMost = Math.max(1, page.rows / 2);
+                half(page);
             }
             return tooLong(page);
         }
@@ -164,6 +184,15 @@ public final class PageSize {
         long best = 0;
         for (long bytes : carried) best = Math.max(best, bytes);
         return best;
+    }
+
+    private void half(Page page) {
+        if (grown) {
+            calm = Math.min(CALMEST, 2 * calm);
+        }
+        grown = false;
+        came = 0;
+        atMost = Math.max(1, page.rows / 2);
     }
 
     private boolean tooLong(Page page) {

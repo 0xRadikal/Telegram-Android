@@ -54,14 +54,90 @@ public class PageSizeTest {
         assertEquals("100 chats weigh 49 KB at least, and no connection has carried that", 39, lost(p, page, 39 * KB, 0));
         page = p.of(100, false, A);
         assertEquals(39, page.rows);
-        for (int i = 0; i < 11; i++) assertEquals("these would fit", 0, lost(p, page, 39 * KB, 0));
-        assertEquals("a dozen connections did not bring them", 19, lost(p, page, 39 * KB, 0));
+        for (int i = 0; i < 3; i++) assertEquals("these would fit, if they are light", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("four connections did not bring them: they are not", 19, lost(p, page, 39 * KB, 0));
 
         p = chats();
         page = p.of(100, false, A);
         assertEquals(0, lost(p, page, 80 * KB, 0));
-        for (int i = 0; i < 7; i++) assertEquals("one has carried more: these may have had little to bring", 0, lost(p, page, 39 * KB, 0));
-        assertEquals("not one of the last eight has", 39, lost(p, page, 39 * KB, 0));
+        for (int i = 0; i < 2; i++) assertEquals("one has carried more: these may have had little to bring", 0, lost(p, page, 39 * KB, 0));
+        assertEquals("but it was four now, and most carry 39 KB", 39, lost(p, page, 39 * KB, 0));
+    }
+
+    /** The engine has said it once, and so what 100 chats weigh: they fit, and wait for their turn. */
+    @Test public void aKnownWeightIsNoGuess() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        assertEquals(0, lost(p, page, 90 * KB, 51 * KB));
+        for (int i = 0; i < 11; i++) assertEquals("others went first", 0, lost(p, page, 90 * KB, 0));
+        assertEquals("a dozen times", 50, lost(p, page, 90 * KB, 0));
+        p.of(100, false, B);
+        page = p.of(100, false, A);
+        for (int i = 0; i < 3; i++) assertEquals(0, lost(p, page, 90 * KB, 0));
+        assertEquals("another path, and back: it is a guess again", 50, lost(p, page, 90 * KB, 0));
+    }
+
+    /** REVIEW R271: heavy chats. 50 come, 100 never do, and to try cost four connections each time. */
+    @Test public void whatWasTooMuchIsNotTriedAgainAtOnce() {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        int next = 0;
+        for (int i = 0; i < 4; i++) next = lost(p, page, 90 * KB, 0);
+        assertEquals(50, next);
+        for (int calm : new int[] {8, 16, 32, 64, 64}) {
+            for (int i = 0; i < calm; i++) {
+                page = p.of(100, false, A);
+                assertEquals("page " + i + " of " + calm, 50, page.rows);
+                p.arrived(page);
+            }
+            page = p.of(100, false, A);
+            assertEquals("after " + calm, 100, page.rows);
+            for (int i = 0; i < 4; i++) next = lost(p, page, 90 * KB, 0);
+            assertEquals(50, next);
+        }
+    }
+
+    /** From 100 to 12 at one go: that nothing larger fits was learned once, not three times. */
+    @Test public void onlyAStepBackCounts() {
+        PageSize p = chats();
+        for (int rows : new int[] {50, 25, 12}) {
+            final PageSize.Page page = p.of(100, false, A);
+            int next = 0;
+            for (int i = 0; i < 4; i++) next = lost(p, page, 90 * KB, 0);
+            assertEquals(rows, next);
+        }
+        for (int rows : new int[] {12, 24, 48, 96, 100}) {
+            for (int i = 0; i < 8; i++) {
+                final PageSize.Page page = p.of(100, false, A);
+                assertEquals(rows, page.rows);
+                p.arrived(page);
+            }
+        }
+    }
+
+    /** @param tooMuch it had grown there, and that was too much; else it had only just grown */
+    private static void anotherPathBeginsAnew(boolean tooMuch) {
+        PageSize p = chats();
+        PageSize.Page page = p.of(100, false, A);
+        for (int i = 0; i < 4; i++) lost(p, page, 90 * KB, 0);
+        for (int i = 0; i < 8; i++) p.arrived(p.of(100, false, A));
+        page = p.of(100, false, A);
+        assertEquals(100, page.rows);
+        if (tooMuch) for (int i = 0; i < 4; i++) lost(p, page, 90 * KB, 0);
+        assertEquals(100, p.of(100, false, B).rows);
+        page = p.of(100, false, A);
+        assertEquals(100, page.rows);
+        for (int i = 0; i < 4; i++) lost(p, page, 90 * KB, 0);
+        for (int i = 0; i < 8; i++) {
+            assertEquals(50, p.of(100, false, A).rows);
+            p.arrived(p.of(100, false, A));
+        }
+        assertEquals("after eight, not after sixteen", 100, p.of(100, false, A).rows);
+    }
+
+    @Test public void anotherPathBeginsAnew() {
+        anotherPathBeginsAnew(true);
+        anotherPathBeginsAnew(false);
     }
 
     /** tgnet's own connection sees from its first bytes which answer comes: if it says nothing, the page had not begun. */
@@ -145,8 +221,11 @@ public class PageSizeTest {
         assertEquals(5, lost(p, page, 20 * KB, 14_600));
         page = p.of(100, false, A);
         assertEquals(5, page.rows);
-        p.arrived(page);
-        assertEquals("and a little more each time one has come", 7, p.of(100, false, A).rows);
+        for (int i = 0; i < 8; i++) {
+            assertEquals(5, p.of(100, false, A).rows);
+            p.arrived(page);
+        }
+        assertTrue("and more once some have come", p.of(100, false, A).rows >= 7);
     }
 
     @Test public void itGrowsWithWhatHasCome() {
