@@ -37,6 +37,7 @@ import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.Cells.ProxyRowCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.ProxySettingsActivity;
+import org.telegram.utils.proxy.ProxyHosts;
 import org.telegram.utils.proxy.lists.Limits;
 import org.telegram.utils.proxy.lists.ListMerger;
 import org.telegram.utils.proxy.lists.ListsState;
@@ -160,10 +161,15 @@ public final class ProxyRowMenu {
             if (fragment.getParentActivity() == null || fragment.getFragmentView() == null) {
                 return;
             }
+            final long briefly = ms != null && ms == -1 ? ProxyCheckScheduler.getInstance().answeredBriefly(info) : 0;
             if (ms != null && ms != -1 && ProxyCheckScheduler.getInstance().breaksOff(info)) {
                 BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedUnstable, title, ms)).setDuration(Bulletin.DURATION_LONG).show();
             } else if (ms != null && ms != -1) { // as the scheduler counts it: -1 is no answer, anything else a ping (0 too)
                 BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, sentence(R.string.ProxyListCheckedOk, title, ms)).show();
+            } else if (briefly > 0) { // it is Unavailable all the same: nothing gets through (REVIEW R263)
+                BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedUnstable, title, briefly)).setDuration(Bulletin.DURATION_LONG).show();
+            } else if (ProxyHosts.getInstance().isUnknown(info.settings)) { // nobody was asked: no DNS has its address (REVIEW R262)
+                BulletinFactory.of(fragment).createErrorBulletin(sentence(R.string.ProxyListCheckedNoAddress, title)).setDuration(Bulletin.DURATION_LONG).show();
             } else {
                 // Round 15: shown as long as an answer (2.75 s). An error bulletin's own 1.5 s was short for its two
                 // lines, and the answer, the shorter news, stayed almost twice as long.

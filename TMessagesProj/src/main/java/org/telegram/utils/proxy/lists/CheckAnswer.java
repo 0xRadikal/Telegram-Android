@@ -49,6 +49,14 @@ public final class CheckAnswer {
         return !passed(answer) && answered(answer) >= QUESTIONS;
     }
 
+    /**
+     * It answered, and its connection fell silent before the check was through: after one to four answers. Nothing of use gets through such a
+     * proxy, but that is not "no answer" (REVIEW R263).
+     */
+    public static boolean isWeak(long answer) {
+        return !passed(answer) && answered(answer) > 0 && answered(answer) < QUESTIONS;
+    }
+
     /** Its connection has carried more than one that does not last. On a slow link a check has no time for so many questions, and says nothing. */
     public static boolean lasts(long answer) {
         return passed(answer) && answered(answer) >= HOLD_QUESTIONS;
