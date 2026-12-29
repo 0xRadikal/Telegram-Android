@@ -12,7 +12,7 @@ update (this version is installed over an older one, BASELINE_RUN_ID, in which n
 closed (the app is closed while its chats arrive, after the login or after a reset, and started again: do the others come by themselves?),
 gap (the server says differenceTooLong while a page of chats is on its way, and that page comes last: is any chat missing then?),
 stuck (the same differenceTooLong where every connection is cut, CASES=cut16k: does the list ever come? MOCK_WEIGHT=2: chats twice as heavy),
-silence (the answers come later and later, up to ten seconds, then the connection falls silent and something is asked for: how long until there is another?).
+silence (the answers come later and later, up to ten or twenty seconds, then the connection falls silent and something is asked for: how long until there is another?).
 CASES: names of networks for `chats` (default all), ENGINES: rust,classic."""
 import base64
 import http.server
@@ -671,16 +671,16 @@ def scenario_silence(lc, engines):
     """How long the engine waits for a connection that is silent grows with the ping that it has measured (private run p66: 44 and 47 s, during a login). tgnet
     waits for 16 s at most while requests wait, and so does the bridge (R256). LAG 0: as on a quick line."""
     for e in engines:
-        for lag in (0, 10000) * int(os.environ.get('TIMES') or 1):
+        for lag in (0, 10000, 20000) * int(os.environ.get('TIMES') or 1):
             name = f'silence-{e}-{lag}'
-            spec = {'delay_ms': 80, **({'lag': {'from_s': 2, 'to_s': 60, 'ms': lag, 'rate': 0.6}} if lag else {})}
+            spec = {'delay_ms': 80, **({'lag': {'from_s': 2, 'to_s': 90, 'ms': lag, 'rate': 0.6}} if lag else {})}
             d.netlab('/profile', profile(name, spec))
             d.netlab('/kill', {})
             fresh(e, GOOD, name)
             t0 = d.device_ms()
             d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
             up = until(lambda: lc.lines_since(t0, r'account0: .*connection state \d -> 3'), 60)
-            time.sleep(max(0, 26 - (d.device_ms() - (up[0][0] if up else t0)) / 1000))
+            time.sleep(max(0, (45 if lag > 10000 else 26) - (d.device_ms() - (up[0][0] if up else t0)) / 1000))
             before = [(t - t0, l[-90:]) for t, l in lc.lines_since(t0, r'account0: engine dc1 type 0x1 event 29|account0: engine connection is silent for')]
             frozen = d.netlab('/freeze', {}).get('frozen', 0)
             t1 = d.device_ms()
@@ -693,7 +693,7 @@ def scenario_silence(lc, engines):
             asked = [t - t1 for t, l in lc.lines_since(t1, r'send request \S*resolveUsername')]
             pongs = [int(m.group(1)) for m in (re.search(r'DIAG pong after (\d+) ms', l) for _, l in lc.lines_since(t0, r'account0: DIAG pong after')) if m]
             waited = round((over[0][0] - t1) / 1000, 1) if over else None
-            d.step('silence', engine=e, lag_ms=lag, ok=bool(frozen) and waited is not None and waited <= 21, waited_s=waited, by=over[0][1][-80:] if over else None, frozen=frozen,
+            d.step('silence', engine=e, lag_ms=lag, ok=bool(frozen) and waited is not None and waited <= 19.5, waited_s=waited, by=over[0][1][-80:] if over else None, frozen=frozen,
                    asked_after_ms=asked[:3], longest_ping_ms=max(pongs, default=None), ends_before=before[:6])
             d.save_results()
 

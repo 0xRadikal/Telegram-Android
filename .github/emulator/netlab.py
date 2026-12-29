@@ -520,6 +520,8 @@ class Lab:
                     wait = due - time.monotonic()
                     if wait > 0:
                         await asyncio.sleep(wait)
+                    if state['stalled']:
+                        continue   # frozen while this was on its way
                 if trickle and rec['down'] >= int(trickle.get('after_down', 0)):
                     step, every = int(trickle.get('bytes', 100)), float(trickle.get('every_s', 5))
                     for i in range(0, len(data), step):
