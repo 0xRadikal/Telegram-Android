@@ -104,6 +104,8 @@ static bool isEngineTerminalError(const std::string &text) {
 
 // help.getNearestDc: the smallest question that gets an answer.
 static const uint32_t ENGINE_SMALLEST_QUESTION = 0x1fb33026;
+// So long a main connection that is used up may be idle before what is asked next goes over another one (engineIsUsedUp)
+static const int64_t ENGINE_USED_UP_IDLE = 2500;
 
 // Everything a session setup points into, alive until mt_session_create returns.
 struct EngineSetupStorage {
@@ -526,6 +528,9 @@ void ConnectionsManager::engineSendRequest(Request *request, EngineSession *sess
     }
     if (session->aside) {
         engineFreshConnection(*session);
+    } else if (session->main && connectionState == ConnectionStateConnected && engineIsUsedUp(*session) && !engineWaitsFor(*session) && !session->paused &&
+               engine->heldSession != session->handle && getCurrentTimeMonotonicMillis() - session->heardAt >= ENGINE_USED_UP_IDLE) {
+        engineRenew(*session);
     }
     TLObject *body = request->rpcRequest.get();
     NativeByteBuffer *buffer = BuffersStorage::getInstance().getFreeBuffer(body->getObjectSize());
@@ -945,14 +950,21 @@ bool ConnectionsManager::engineWaitsFor(EngineSession &session) {
 // Before something is asked beside the main session: over a connection that nothing has been asked over, unless others wait for their answers there.
 void ConnectionsManager::engineFreshConnection(EngineSession &session) {
     if (session.used && session.connected && !engineWaitsFor(session) && !session.paused && engine->heldSession != session.handle) {
-        mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 1);
-        mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 0);
-        session.connected = false;
-        session.received = 0;
-        session.arriving = 0;
-        session.since = getCurrentTimeMonotonicMillis();
+        engineRenew(session);
     }
     session.used = true;
+}
+
+// Another connection for a session on whose last one nothing waits.
+void ConnectionsManager::engineRenew(EngineSession &session) {
+    mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 1);
+    mt_session_set_paused(EngineHost::getInstance()->engine(), session.handle, 0);
+    session.connected = false;
+    session.brought = false;
+    session.received = 0;
+    session.arriving = 0;
+    session.waitsSince = 0;
+    session.since = getCurrentTimeMonotonicMillis();
 }
 
 // What waits and goes another way from now on is asked for again there.
@@ -1040,6 +1052,18 @@ void ConnectionsManager::engineMakeKeysAgain(int64_t now) {
     }
 }
 
+// REVIEW R274. Behind such a filter a connection has brought all that it ever will after a second or two. What was asked over the main one waited until the silence was noticed, and
+// then for the next one: 5.6 s in the middle, more than 9 for one in four, a message that is being sent as well (private run p117). But by then it is known what connections carry
+// there. One that has brought at least half of that, not many times as much, and is silent now, is at its end: 3 s show it, and if nothing waits on it, what is asked next goes over
+// another one at once. Not on a slow line, where a live one may be silent for longer. (The titles do not show a change that takes a moment: ConnectionsManager.getShownConnectionState.)
+static const int64_t ENGINE_USED_UP_SILENT = 3000;
+
+bool ConnectionsManager::engineIsUsedUp(EngineSession &session) {
+    std::deque<int64_t> &carried = engine->carried;
+    return engine->sparing && !carried.empty() && engine->ping < ENGINE_SLOW_PING && session.received >= averageOf(carried) / 2 &&
+           session.received <= *std::max_element(carried.begin(), carried.end()) * 3;
+}
+
 void ConnectionsManager::engineSpare(int64_t now) {
     for (auto &iter : engine->sessions) {
         EngineSession &session = iter.second;
@@ -1068,6 +1092,9 @@ void ConnectionsManager::engineWatch(EngineSession &session, bool connected, int
     if (waits) {
         // As long as the engine gives an online session on a link with this ping. Longer if new connections bring next to nothing either: the server may be slow.
         int64_t silentFor = !engine->sparing ? ENGINE_SILENT_AT_MOST : std::min(ENGINE_SILENT_AT_MOST, std::max(ENGINE_SILENT_FOR, (int64_t) currentPingTimeLive * 15 / 4 + 1500));
+        if (engineIsUsedUp(session)) {
+            silentFor = std::min(silentFor, std::max(ENGINE_USED_UP_SILENT, (int64_t) engine->ping * 3 / 2 + 1000));
+        }
         silentFor <<= std::min(session.connectedInVain, 2);
         bool judged = engine->sparing || session.received >= ENGINE_NEXT_TO_NOTHING;
         if (judged && now - std::max(session.heardAt, session.waitsSince) >= silentFor) {

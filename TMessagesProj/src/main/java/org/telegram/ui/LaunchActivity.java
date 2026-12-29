@@ -545,7 +545,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         updateCurrentConnectionState(currentAccount);
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.closeOtherAppActivities, this);
 
-        currentConnectionState = ConnectionsManager.getInstance(currentAccount).getConnectionState();
+        currentConnectionState = ConnectionsManager.getInstance(currentAccount).getShownConnectionState();
 
         if (globalObserversGroup != null) {
             globalObserversGroup.removeAllObservers();
@@ -7456,7 +7456,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 finish();
             }
         } else if (id == NotificationCenter.didUpdateConnectionState) {
-            int state = ConnectionsManager.getInstance(account).getConnectionState();
+            int state = ConnectionsManager.getInstance(account).getShownConnectionState();
             if (currentConnectionState != state) {
                 if (BuildVars.LOGS_ENABLED) {
                     FileLog.d("switch to state " + state);
@@ -8498,7 +8498,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         String title = null;
         int titleId = 0;
         Runnable action = null;
-        currentConnectionState = ConnectionsManager.getInstance(currentAccount).getConnectionState();
+        currentConnectionState = ConnectionsManager.getInstance(currentAccount).getShownConnectionState();
         if (currentConnectionState == ConnectionsManager.ConnectionStateWaitingForNetwork) {
             title = "WaitingForNetwork";
             titleId = R.string.WaitingForNetwork;

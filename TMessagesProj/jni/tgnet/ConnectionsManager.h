@@ -194,6 +194,8 @@ private:
     void engineWatch(EngineSession &session, bool connected, int64_t now);
     uint32_t engineConnectionType(Request *request);
     bool engineWaitsFor(EngineSession &session);
+    bool engineIsUsedUp(EngineSession &session);
+    void engineRenew(EngineSession &session);
     void engineFreshConnection(EngineSession &session);
     void engineSortRequests();
     void engineNoteAsideInVain(EngineSession &session);

@@ -2815,7 +2815,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         observersGroup = getNotificationCenter().createObserversGroup(this);
 
         if (searchString == null) {
-            currentConnectionState = getConnectionsManager().getConnectionState();
+            currentConnectionState = getConnectionsManager().getShownConnectionState();
 
             observersGroup.addGlobal(NotificationCenter.emojiLoaded);
             if (!onlySelect) {
@@ -10873,7 +10873,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 searchViewPager.dialogsSearchAdapter.notifyDataSetChanged();
             }
         } else if (id == NotificationCenter.didUpdateConnectionState) {
-            int state = AccountInstance.getInstance(account).getConnectionsManager().getConnectionState();
+            int state = AccountInstance.getInstance(account).getConnectionsManager().getShownConnectionState();
             if (currentConnectionState != state) {
                 currentConnectionState = state;
                 updateProxyButton(true, false);

@@ -653,6 +653,28 @@ public class ConnectionsManager extends BaseController {
         return connectionState;
     }
 
+    /** Through a proxy, a change of connection that takes no longer than this is not shown: behind some filters each lasts for seconds, and the next one is there within one (REVIEW R274). */
+    private static final long CHANGE_UNSEEN_MS = 2_000;
+    private boolean dropUnseen; // UI thread: the last connection has ended a moment ago
+    private final Runnable showDropped = () -> {
+        dropUnseen = false;
+        AccountInstance.getInstance(currentAccount).getNotificationCenter().postNotificationName(NotificationCenter.didUpdateConnectionState);
+    };
+
+    private void connectionStateChanged(int state) {
+        dropUnseen = connectionState == ConnectionStateConnected && state == ConnectionStateConnectingToProxy;
+        connectionState = state;
+        AndroidUtilities.cancelRunOnUIThread(showDropped);
+        if (dropUnseen) {
+            AndroidUtilities.runOnUIThread(showDropped, CHANGE_UNSEEN_MS);
+        }
+    }
+
+    /** For titles: as {@link #getConnectionState()}, but that a connection has ended is said only if there is no other one in a moment. */
+    public int getShownConnectionState() {
+        return dropUnseen ? isUpdating ? ConnectionStateUpdating : ConnectionStateConnected : getConnectionState();
+    }
+
     public void setUserId(long id) {
         native_setUserId(currentAccount, id);
     }
@@ -902,7 +924,7 @@ public class ConnectionsManager extends BaseController {
 
     public static void onConnectionStateChanged(final int state, final int currentAccount) {
         AndroidUtilities.runOnUIThread(() -> {
-            getInstance(currentAccount).connectionState = state;
+            getInstance(currentAccount).connectionStateChanged(state);
             FeedReports.connectionChanged(currentAccount, state); // reads in flight at a drop (O7)
             AccountInstance.getInstance(currentAccount).getNotificationCenter().postNotificationName(NotificationCenter.didUpdateConnectionState);
         });
@@ -1118,7 +1140,7 @@ public class ConnectionsManager extends BaseController {
                 return;
             }
             isUpdating = value;
-            if (connectionState == ConnectionStateConnected) {
+            if (connectionState == ConnectionStateConnected || dropUnseen) {
                 AccountInstance.getInstance(currentAccount).getNotificationCenter().postNotificationName(NotificationCenter.didUpdateConnectionState);
             }
         });
