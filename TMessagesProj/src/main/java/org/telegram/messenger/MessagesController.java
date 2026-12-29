@@ -1940,6 +1940,16 @@ public class MessagesController extends BaseController implements NotificationCe
         });
     }
 
+    /**
+     * Only the list of the pinned chats tells their places. Every other answer says that a chat is pinned, not where, and whichever came last won: a chat for which a message had
+     * come before the list, or which is pinned in a folder as well, lost its place for good (REVIEW R275: 8 and 9 of the 10 pinned chats of a real account had one).
+     */
+    private static void keepPinnedPlace(TLRPC.Dialog known, TLRPC.Dialog said) {
+        if (said.pinned && said.pinnedNum == 0) {
+            said.pinnedNum = known.pinnedNum;
+        }
+    }
+
     protected void processLoadedDialogFilters(ArrayList<DialogFilter> filters, TLRPC.messages_Dialogs pinnedDialogs, TLRPC.messages_Dialogs pinnedRemoteDialogs, ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats, ArrayList<TLRPC.EncryptedChat> encryptedChats, int remote, Runnable onDone) {
         Utilities.stageQueue.postRunnable(() -> {
 
@@ -2077,7 +2087,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         message.unread = value < message.id;
                     }
                 }
-                getMessagesStorage().putDialogs(pinnedRemoteDialogs, 4);
+                getMessagesStorage().putDialogs(pinnedRemoteDialogs, 0);
             }
 
             AndroidUtilities.runOnUIThread(() -> {
@@ -2151,10 +2161,7 @@ public class MessagesController extends BaseController implements NotificationCe
                             }
                             getTranslateController().checkDialogMessage(key);
                         } else {
-                            if (newDialog.pinned && newDialog.pinnedNum == 0) {
-                                // That it is pinned in the main list as well the server says here, but not where: it had lost its place among them (REVIEW R275)
-                                newDialog.pinnedNum = currentDialog.pinnedNum;
-                            }
+                            keepPinnedPlace(currentDialog, newDialog);
                             currentDialog.pinned = newDialog.pinned;
                             currentDialog.pinnedNum = newDialog.pinnedNum;
                             ArrayList<MessageObject> oldMsgs = dialogMessage.get(key);
@@ -11796,6 +11803,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         if (!isCacheLoad) {
                             currentDialog.notify_settings = value.notify_settings;
                         }
+                        keepPinnedPlace(currentDialog, value);
                         currentDialog.pinned = value.pinned;
                         currentDialog.pinnedNum = value.pinnedNum;
                         ArrayList<MessageObject> oldMsgs = dialogMessage.get(key);
@@ -15678,7 +15686,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                 pinned.add(dialog.pinnedNum);
                             } else {
                                 added = true;
-                                dids.add(dialog.id); // as a pinned chat of a folder it may be stored already, without its place here (REVIEW R275)
+                                dids.add(dialog.id); // it may be stored already, without its place (REVIEW R275)
                                 pinned.add(dialog.pinnedNum);
                                 dialogs_dict.put(dialog.id, dialog);
                                 ArrayList<MessageObject> messageObjects = new_dialogMessage.get(dialog.id);
