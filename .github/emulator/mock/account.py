@@ -548,14 +548,32 @@ def row_of(title):
     return nodes, None
 
 
-def check_now(lc, title, tag):
-    _, n = row_of(title)
+def there(title):
+    """The proxy's row, also where the page was left by mistake (lab run lab806: a long press that opened no menu, and the "back" after it): the app starts again, and its proxy page is opened."""
+    nodes, n = row_of(title)
     if not n:
-        return 'no row'
-    d.long_press(n)
-    t0 = d.device_ms()
-    if d.tap_label('Check Now', attempts=2, exact=True) is None:
-        d.shell('input keyevent KEYCODE_BACK')
+        d.log('not on the page:', title, d.ui_texts(nodes)[:12])
+        d.shell(f'am force-stop {d.PKG}')
+        d.shell(f'am start -W -n {d.PKG}/{d.ACTIVITY}', timeout=90)
+        time.sleep(6)
+        open_proxies()
+        time.sleep(4)
+        nodes, n = row_of(title)
+    return nodes, n
+
+
+def check_now(lc, title, tag):
+    for _ in range(3):                                           # a long press gets lost now and then
+        _, n = there(title)
+        if not n:
+            return 'no row'
+        d.long_press(n)
+        t0 = d.device_ms()
+        if d.tap_label('Check Now', attempts=2, exact=True) is not None:
+            break
+        if not any((x['text'] or '').strip() == title for x in d.ui_nodes()):
+            d.shell('input keyevent KEYCODE_BACK')
+    else:
         return 'no menu'
     end, said = time.time() + 50, []
     while time.time() < end:                                     # its answer, in the app's own words: "ok, 12 ms", or "failed", after a second try "failed again"
@@ -566,9 +584,12 @@ def check_now(lc, title, tag):
     return {'s': round((d.device_ms() - t0) / 1000), 'said': [x[:44] for x in said]}
 
 
+STATE = r'(?:account0: .*connection state \d ->|switch to state) %s'      # the engine says the first, tgnet's own connection the second
+
+
 def goes_through(lc, title, host, seconds=45):
     """The user chooses it: when does Telegram hear from its server through it, and is it connected 10 s later?"""
-    _, n = row_of(title)
+    _, n = there(title)
     if not n:
         return 'no row'
     since, t0 = d.netlab('/log?since=0')['next'] - 1, d.device_ms()
@@ -577,11 +598,11 @@ def goes_through(lc, title, host, seconds=45):
     while time.time() < end and at is None:
         time.sleep(.7)
         conns, _ = d.lab_since(since)
-        ups = [t for t, l in lc.lines_since(t0, r'account0: .*connection state \d -> 3')]
+        ups = [t for t, l in lc.lines_since(t0, STATE % '3')]
         if ups and any(c.get('host') == host and c.get('down', 0) > 300 for c in conns):
             at = ups[0] - t0
     time.sleep(10)
-    states = [re.search(r'-> (\d)', l).group(1) for t, l in lc.lines_since(t0, r'account0: .*connection state \d -> \d')]
+    states = [re.search(r'(\d)(?: \(|$)', l.strip()).group(1) for t, l in lc.lines_since(t0, STATE % r'\d')]
     conns = [c for c in d.lab_since(since)[0] if c.get('host') == host]
     return {'after_s': at and round(at / 1000, 1), 'still': states[-1:] == ['3'], 'drops': max(0, states.count('3') - 1),
             'connections': len(conns), 'brought': sum(c.get('down', 0) for c in conns)}
@@ -622,7 +643,7 @@ def scenario_verdict(lc, engines):
                 if only and k not in only and part not in only:
                     continue
                 title, tag = f'{host[k]}:443', d.check_tag('mtproto|%s|443|||%s' % (host[k], GOOD[2]))
-                nodes, n = row_of(title)
+                nodes, n = there(title)
                 r = {'row': n and d.row_status(nodes, n)}
                 r['by_the_screen'] = [l.split(tag, 1)[1].strip()[:44] for t, l in lc.lines_since(t1, r'proxy lists: check %s ' % tag)]
                 r['check_now'] = [check_now(lc, title, tag) for _ in range(2)]
@@ -634,7 +655,8 @@ def scenario_verdict(lc, engines):
                 r['row_afterwards'] = n and d.row_status(nodes, n)
                 word = lambda x: isinstance(x, dict) and any(y.startswith('ok') for y in x['said'])
                 through = isinstance(r['telegram'], dict) and bool(r['telegram']['after_s']) and r['telegram']['still']
-                d.step('verdict', engine=e, kind=k, ok=all(word(x) == through for x in r['check_now']) and (not through or word(r['check_now_in_use'])),
+                measured = isinstance(r['telegram'], dict) and all(isinstance(x, dict) for x in r['check_now'] + [r['check_now_in_use']])
+                d.step('verdict', engine=e, kind=k, measured=measured, ok=measured and all(word(x) == through for x in r['check_now']) and (not through or word(r['check_now_in_use'])),
                        says=[word(x) for x in r['check_now']], telegram_gets_through=through, chats=bool(came), opened=opened, back=isinstance(back, dict) and back['after_s'], **r)
                 d.save_results()
 
